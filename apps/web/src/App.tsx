@@ -30,6 +30,8 @@ import {
 } from './lib/liveApi';
 import { HashwickLogo, HashwickMark } from './components/Logo';
 import { CoverArt } from './components/CoverArt';
+import { AboutPage } from './components/AboutPage';
+import { HowItWorksPage } from './components/HowItWorksPage';
 import { ListingPage } from './components/ListingPage';
 import { PublishPage } from './components/PublishPage';
 import { PurchasesPage } from './components/PurchasesPage';
@@ -49,7 +51,9 @@ type AppRoute =
   | { page: 'listing'; listingId: string; swapId?: string }
   | { page: 'purchases' }
   | { page: 'seller' }
-  | { page: 'publish' };
+  | { page: 'publish' }
+  | { page: 'about' }
+  | { page: 'how-it-works' };
 
 function parseHashRoute(): AppRoute {
   const raw = window.location.hash.replace(/^#/, '') || '/';
@@ -57,6 +61,8 @@ function parseHashRoute(): AppRoute {
   const params = new URLSearchParams(queryPart ?? '');
   const clean = pathPart.replace(/\/+$/, '') || '/';
 
+  if (clean === '/about') return { page: 'about' };
+  if (clean === '/how-it-works') return { page: 'how-it-works' };
   if (clean === '/purchases') return { page: 'purchases' };
   if (clean === '/seller') return { page: 'seller' };
   if (clean === '/publish') return { page: 'publish' };
@@ -73,6 +79,10 @@ function buildHashUrl(route: AppRoute): string {
   switch (route.page) {
     case 'catalog':
       return '#/';
+    case 'about':
+      return '#/about';
+    case 'how-it-works':
+      return '#/how-it-works';
     case 'purchases':
       return '#/purchases';
     case 'seller':
@@ -370,6 +380,17 @@ export const App: React.FC = () => {
           {/* Right page links */}
           <div className="flex items-center gap-1.5 sm:gap-2">
             <button
+              onClick={() => navigate({ page: 'about' })}
+              className={`hidden sm:inline-flex items-center rounded-xl px-3 py-2 text-sm font-medium transition-colors cursor-pointer ${
+                route.page === 'about' || route.page === 'how-it-works'
+                  ? 'text-[var(--hw-accent)] bg-[var(--hw-accent-soft)]'
+                  : 'text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)] hover:bg-[var(--hw-surface-subtle)]'
+              }`}
+            >
+              About
+            </button>
+
+            <button
               onClick={() => navigate({ page: 'purchases' })}
               className={`relative inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-sm font-medium border transition-colors cursor-pointer ${
                 route.page === 'purchases'
@@ -509,6 +530,21 @@ export const App: React.FC = () => {
             orders={liveOrders}
             onRefresh={refreshLiveState}
             onBack={() => navigate({ page: 'catalog' })}
+          />
+        )}
+
+        {route.page === 'about' && (
+          <AboutPage
+            onOpenHowItWorks={() => navigate({ page: 'how-it-works' })}
+            onOpenPublish={() => navigate({ page: 'publish' })}
+            onBack={() => navigate({ page: 'catalog' })}
+          />
+        )}
+
+        {route.page === 'how-it-works' && (
+          <HowItWorksPage
+            onBackToAbout={() => navigate({ page: 'about' })}
+            onBackToMarket={() => navigate({ page: 'catalog' })}
           />
         )}
 
@@ -803,9 +839,23 @@ export const App: React.FC = () => {
       {/* Minimal Footer */}
       <footer className="mt-12 sm:mt-16 border-t border-[var(--hw-border)] bg-[var(--hw-surface)]/50">
         <div className="mx-auto max-w-6xl px-4 sm:px-6 py-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs text-[var(--hw-ink-muted)]">
-          <div className="flex items-center gap-2.5">
-            <HashwickMark className="h-5 w-5" small />
-            <span className="font-medium text-[var(--hw-ink)]">{STOREFRONT_INFO.name}</span>
+          <div className="flex items-center gap-4">
+            <div className="flex items-center gap-2.5">
+              <HashwickMark className="h-5 w-5" small />
+              <span className="font-medium text-[var(--hw-ink)]">{STOREFRONT_INFO.name}</span>
+            </div>
+            <button
+              onClick={() => navigate({ page: 'about' })}
+              className="hover:text-[var(--hw-ink)] transition-colors cursor-pointer"
+            >
+              About
+            </button>
+            <button
+              onClick={() => navigate({ page: 'how-it-works' })}
+              className="hover:text-[var(--hw-ink)] transition-colors cursor-pointer"
+            >
+              How It Works
+            </button>
           </div>
           <span className="text-xs text-[var(--hw-ink-faint)]">
             {STOREFRONT_INFO.listingFeeBch} BCH listing fee · 0% sales cut
