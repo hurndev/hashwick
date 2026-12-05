@@ -69,7 +69,7 @@ export const STOREFRONT_INFO = {
   salesCutPercent: 0,
   listingFeeBch: 0.0025,
   listingFeeUsd: 1.0,
-  feeAddress: 'bchtest:qzm8x7r4k2v9p6n3w5j0y8h4c2f7d9s6a3u5e1t8r2',
+  feeAddress: 'bchtest:qpzw72zqs7ysy23q0q6qy9prmtxhg0fg5g9ugfex0f',
   indexerPolicy: 'Moderated · Non-refundable submission fee · Open protocol',
 };
 

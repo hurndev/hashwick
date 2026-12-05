@@ -17,7 +17,7 @@ const running = await startIndexerServer(
     policy: (process.env.HASHWICK_FEE_POLICY as 'fee' | 'free' | 'burn') ?? 'fee',
     feeAddress:
       process.env.HASHWICK_FEE_ADDRESS ??
-      'bchtest:qzm8x7r4k2v9p6n3w5j0y8h4c2f7d9s6a3u5e1t8r2',
+      'bchtest:qpzw72zqs7ysy23q0q6qy9prmtxhg0fg5g9ugfex0f',
     minFeeSats: Number(process.env.HASHWICK_MIN_FEE_SATS ?? 250_000),
     approvalRequired: process.env.HASHWICK_APPROVAL_REQUIRED === 'true',
     adminToken: process.env.HASHWICK_ADMIN_TOKEN ?? 'dev-admin-token',
