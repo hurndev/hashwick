@@ -15,7 +15,7 @@ See [ARCHITECTURE.md](./ARCHITECTURE.md) for the full protocol specification.
 * `packages/protocol` — Canonical schemas, `ML-DSA-65` revision model, `HWK1` `OP_RETURN` anchor codec, and Node `pqCrypto` client.
 * `packages/contracts` — CashScript `HashLockEscrow` (`OP_SHA256` + BIP68 CSV timeout refund), `OP_RETURN` anchor + storefront fee tx builder, on-chain preimage extractor, and Electrum/Fulcrum 0-conf DSProof checker.
 * `apps/indexer` — SQLite storefront indexer, configurable submission-fee verifier, moderation approval queue, content-addressed HTTP blob store, manual offer pool, and Proof-of-Purchase defect reports.
-* `apps/seller-daemon` — Standalone automated seller server (`0-conf` + DSProof or `1-conf`) claiming escrows directly to the seller's cold payout address.
+* `apps/seller-daemon` — Standalone automated seller server package (`@hashwick/seller`) that imports a browser Seller Vault or outbound bundle, then claims escrows directly to the seller's cold payout address.
 * `apps/web` — Interactive React/Vite storefront powered by `hashwick.wasm`.
 
 ## Commands
@@ -35,4 +35,9 @@ npm test
 
 # Run the interactive storefront locally (http://localhost:5173)
 npm run dev
+
+# Run the lightweight seller server from an exported Seller Vault
+HASHWICK_INDEXER_URL=http://your-storefront:4787 \
+HASHWICK_VAULT_FILE=hashwick-seller-keyfile.json \
+npx @hashwick/seller
 ```

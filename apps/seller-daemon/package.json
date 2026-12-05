@@ -1,9 +1,12 @@
 {
-  "name": "@hashwick/seller-daemon",
+  "name": "@hashwick/seller",
   "version": "0.1.0",
   "private": true,
   "type": "module",
   "main": "./dist/index.js",
+  "bin": {
+    "hashwick-seller": "./dist/cli.js"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "start": "node dist/cli.js",
