@@ -79,7 +79,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
     () => loadSellerVault()?.payoutAddress || connectedWallet?.address || '',
   );
   const [creatorNameDraft, setCreatorNameDraft] = useState(
-    () => loadSellerVault()?.creatorName || 'Independent Creator',
+    () => loadSellerVault()?.creatorName || '',
   );
   const [busyDaemonToggle, setBusyDaemonToggle] = useState(false);
   const [busyModId, setBusyModId] = useState<string | null>(null);
@@ -146,8 +146,13 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
   }, [connectedWallet?.address, payoutDraft]);
 
   const handleCreateBrowserVault = async () => {
+    if (!creatorNameDraft.trim()) {
+      setErrorMessage('Choose a seller name first.');
+      return;
+    }
     setVaultInitBusy(true);
     setErrorMessage(null);
+    setStatusMessage(null);
     try {
       const created = await ensureSellerVault({
         creatorName: creatorNameDraft,
@@ -156,9 +161,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
       setBrowserVault(created);
       setPayoutDraft(created.payoutAddress);
       setCreatorNameDraft(created.creatorName);
-      setStatusMessage(
-        `Browser Seller Vault created (${created.identity.creator_id}). Back it up anytime!`,
-      );
+      setStatusMessage('Seller identity created. Export a backup from Settings & Backup.');
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err));
     } finally {
@@ -282,7 +285,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
               Seller Dashboard
             </h1>
             <p className="mt-1 text-sm sm:text-base text-[var(--hw-ink-muted)]">
-              Orders are fulfilled automatically in the background; manage your seller profile here.
+              Manage orders, releases, and your seller profile.
             </p>
           </div>
         </div>
@@ -362,43 +365,70 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
               </button>
             </>
           ) : (
-            <>
-              <div className="space-y-0.5">
-                <div className="text-sm font-bold text-[var(--hw-ink)]">
-                  No seller identity in this browser yet
+            <form
+              className="w-full flex flex-col lg:flex-row lg:items-end gap-4"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void handleCreateBrowserVault();
+              }}
+            >
+              <div className="flex-1 space-y-3">
+                <div>
+                  <div className="text-sm font-bold text-[var(--hw-ink)]">
+                    Create your seller identity
+                  </div>
+                  <p className="mt-0.5 text-sm text-[var(--hw-ink-muted)]">
+                    Choose the public name buyers will see.
+                  </p>
                 </div>
-                <p className="text-sm text-[var(--hw-ink-muted)]">
-                  Create one to publish releases and approve orders, or import an existing keyfile.
-                </p>
+                <div className="max-w-md space-y-1.5">
+                  <label
+                    htmlFor="seller-name"
+                    className="block text-xs font-medium text-[var(--hw-ink-muted)]"
+                  >
+                    Seller name
+                  </label>
+                  <input
+                    id="seller-name"
+                    type="text"
+                    value={creatorNameDraft}
+                    onChange={(event) => setCreatorNameDraft(event.target.value)}
+                    placeholder="Your name or studio"
+                    required
+                    maxLength={80}
+                    autoComplete="nickname"
+                    className="hw-input w-full rounded-xl px-3.5 py-2.5 text-sm"
+                  />
+                </div>
               </div>
               <div className="flex items-center gap-2 shrink-0">
                 <button
-                  onClick={() => void handleCreateBrowserVault()}
-                  disabled={vaultInitBusy}
-                  className="inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-60 cursor-pointer"
+                  type="submit"
+                  disabled={vaultInitBusy || !creatorNameDraft.trim()}
+                  className="inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-60 cursor-pointer"
                 >
                   {vaultInitBusy ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
                   ) : (
                     <KeyRound className="h-3.5 w-3.5" />
                   )}
-                  Create Identity
+                  Create identity
                 </button>
-                <label className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold border border-[var(--hw-border)] bg-[var(--hw-bg)] text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)] cursor-pointer">
+                <label className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2.5 text-xs font-semibold border border-[var(--hw-border)] bg-[var(--hw-bg)] text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)] cursor-pointer">
                   <Upload className="h-3.5 w-3.5" />
-                  Import
+                  Import backup
                   <input
                     type="file"
                     accept="application/json,.json"
                     className="hidden"
-                    onChange={(e) => {
-                      void handleImportVault(e.target.files?.[0] ?? null);
-                      e.target.value = '';
+                    onChange={(event) => {
+                      void handleImportVault(event.target.files?.[0] ?? null);
+                      event.target.value = '';
                     }}
                   />
                 </label>
               </div>
-            </>
+            </form>
           )}
         </div>
 
@@ -408,13 +438,15 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="space-y-1.5">
                   <label className="block text-xs font-medium text-[var(--hw-ink-muted)]">
-                    Creator Name
+                    Seller name
                   </label>
                   <input
                     type="text"
                     value={creatorNameDraft}
                     onChange={(e) => setCreatorNameDraft(e.target.value)}
-                    className="w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface)] px-3.5 py-2.5 text-sm text-[var(--hw-ink)] focus:outline-none focus:border-[var(--hw-accent)]"
+                    required
+                    maxLength={80}
+                    className="hw-input w-full rounded-xl px-3.5 py-2.5 text-sm"
                   />
                 </div>
 
@@ -650,7 +682,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
 
       {/* Automatic background fulfilment: browser vault (or offline manual bridge) */}
       {(browserVault || walletStatus) && (
-        <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-4 sm:p-5 space-y-3">
+        <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] px-4 py-3.5 sm:px-5 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2.5">
               <Activity className="h-4 w-4 text-[var(--hw-accent)] shrink-0" />
@@ -688,16 +720,12 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
               {autoFulfilment.errors.length + autoFulfilment.blocked.length > 0
                 ? `${autoFulfilment.errors.length + autoFulfilment.blocked.length} need attention`
                 : autoFulfilment.done.length > 0
-                  ? `${autoFulfilment.done.length} completed this session`
-                  : 'No manual approval needed'}
+                  ? `${autoFulfilment.done.length} completed`
+                  : walletStatus?.outboundDaemonRunning
+                    ? 'Handled by your seller server'
+                    : 'Keep this tab open'}
             </span>
           </div>
-
-          <p className="text-xs sm:text-sm text-[var(--hw-ink-muted)] leading-relaxed">
-            {walletStatus?.outboundDaemonRunning
-              ? 'Your always-online seller server is handling offers and escrow claims automatically.'
-              : 'While this dashboard is open, offers are sealed and funded escrows claimed automatically. Keep the tab open — no approval or claim buttons are required.'}
-          </p>
 
           {autoFulfilment.working.map((entry) => (
             <div
@@ -759,49 +787,17 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
       )}
 
       {/* TAB 1: Blind PQ Mailbox Requests & Funded Escrows */}
-      {activeTab === 'orders' &&
-        (!walletStatus && !browserVault ? (
-          <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-8 space-y-4 text-sm text-[var(--hw-ink-muted)]">
-            <div className="font-semibold text-[var(--hw-ink)]">
-              Create or import a Browser Seller Vault to manage orders
-            </div>
-            <p className="text-sm leading-relaxed">
-              You don&apos;t need to run a server or CLI to sell on Hashwick. Initialize your
-              Browser Seller Vault above to publish listings; offers are sealed and BCH escrows
-              claimed automatically to your wallet while this dashboard is open.
-            </p>
-            <div className="flex flex-wrap items-center gap-3">
-              <button
-                onClick={() => void handleCreateBrowserVault()}
-                disabled={vaultInitBusy}
-                className="inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] cursor-pointer"
-              >
-                <KeyRound className="h-4 w-4" />
-                Create Browser Seller Vault
-              </button>
-              {onOpenWalletConnect && !connectedWallet && (
-                <button
-                  onClick={onOpenWalletConnect}
-                  className="inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-semibold border border-[var(--hw-border-strong)] bg-[var(--hw-bg)] text-[var(--hw-ink)] hover:border-[var(--hw-accent)] cursor-pointer"
-                >
-                  <Wallet className="h-4 w-4 text-[var(--hw-accent)]" />
-                  Connect BCH Wallet
-                </button>
-              )}
-            </div>
-          </div>
-        ) : (
-          <div className="space-y-8">
+      {activeTab === 'orders' && (walletStatus || browserVault) && (
+        <div className="space-y-8">
             {/* Step 1: Incoming Offer Requests */}
             <section className="space-y-3">
               <h2 className="text-xs font-semibold uppercase tracking-[0.09em] text-[var(--hw-ink-faint)]">
-                1. Incoming Offer Requests ({pendingOfferRequests.length})
+                Incoming requests ({pendingOfferRequests.length})
               </h2>
 
               {pendingOfferRequests.length === 0 ? (
-                <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-6 text-center text-sm text-[var(--hw-ink-muted)]">
-                  No incoming purchase requests right now. New manual or offline orders are sealed
-                  automatically while this dashboard is open.
+                <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] px-5 py-4 text-sm text-[var(--hw-ink-muted)]">
+                  No incoming requests.
                 </div>
               ) : (
                 <div className="space-y-3">
@@ -866,21 +862,14 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
             {/* Step 2: Funded Escrows */}
             <section className="space-y-3">
               <h2 className="text-xs font-semibold uppercase tracking-[0.09em] text-[var(--hw-ink-faint)]">
-                2. Funded Escrows ({pendingFundedRequests.length})
+                Funded escrows ({pendingFundedRequests.length})
               </h2>
 
               {pendingFundedRequests.length === 0 ? (
-                <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-6 text-center text-sm text-[var(--hw-ink-muted)]">
-                  No funded escrows waiting to be claimed. Funded orders are claimed automatically
-                  as soon as the buyer&apos;s payment is visible.
-                  {waitingBuyerPayRequests.length > 0 && (
-                    <span>
-                      {' '}
-                      ({waitingBuyerPayRequests.length} sealed offer
-                      {waitingBuyerPayRequests.length === 1 ? '' : 's'} waiting for buyer BCH
-                      payment.)
-                    </span>
-                  )}
+                <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] px-5 py-4 text-sm text-[var(--hw-ink-muted)]">
+                  No funded escrows.
+                  {waitingBuyerPayRequests.length > 0 &&
+                    ` ${waitingBuyerPayRequests.length} offer${waitingBuyerPayRequests.length === 1 ? '' : 's'} awaiting payment.`}
                 </div>
               ) : (
                 <div className="space-y-3">
@@ -974,7 +963,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
               </section>
             )}
           </div>
-        ))}
+        )}
 
       {/* TAB 2: Moderation Queue */}
       {activeTab === 'moderation' && (

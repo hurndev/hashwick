@@ -1026,10 +1026,8 @@ export const App: React.FC = () => {
               How It Works
             </button>
           </div>
-          <span className="font-mono-code text-xs text-[var(--hw-ink-faint)]">
-            {isLiveBackend && activeBlockHeight !== null
-              ? `${activeNetwork} · block ${activeBlockHeight}`
-              : 'Hashwick protocol · offline preview'}
+          <span className="text-sm text-[var(--hw-ink-faint)]">
+            Powered by Hashwick Protocol
           </span>
         </div>
       </footer>

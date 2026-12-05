@@ -298,9 +298,8 @@ export const WalletConnectModal: React.FC<WalletConnectModalProps> = ({
             )}
 
             <p className="text-xs text-[var(--hw-ink-faint)] leading-relaxed">
-              Buyers never need to connect a wallet—standard BIP21 QR checkout always works.
-              Connecting is mainly for sellers anchoring listings or buyers who prefer 1-tap
-              same-device payments.
+              No connection needed for QR checkout. Connect to publish listings or enable 1-tap
+              payments.
             </p>
           </div>
         )}
