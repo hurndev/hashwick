@@ -109,8 +109,12 @@ export const TransactionBreakdown: React.FC<TransactionBreakdownProps> = ({
           </div>
 
           <div className="flex items-center justify-center text-[var(--hw-accent)] md:px-1">
-            <ArrowRight className="hidden h-5 w-5 md:block" />
-            <ArrowDown className="h-5 w-5 md:hidden" />
+            <span className="hidden md:block">
+              <ArrowRight className="h-5 w-5" />
+            </span>
+            <span className="md:hidden">
+              <ArrowDown className="h-5 w-5" />
+            </span>
           </div>
 
           <div className="space-y-2">
