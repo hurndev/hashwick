@@ -4,6 +4,7 @@ import {
   Clock,
   Globe,
   Hourglass,
+  LayoutDashboard,
   Moon,
   Plus,
   Search,
@@ -12,10 +13,19 @@ import {
   Zap,
 } from 'lucide-react';
 import { Category, LISTINGS, Listing, STOREFRONT_INFO } from './data/listings';
+import {
+  fetchLiveListings,
+  fetchLiveOrders,
+  fetchLiveWalletStatus,
+  mapRemoteRowToListing,
+  type LiveManualOrder,
+  type LiveWalletStatus,
+} from './lib/liveApi';
 import { HashwickLogo, HashwickMark } from './components/Logo';
 import { CoverArt } from './components/CoverArt';
 import { ListingModal } from './components/ListingModal';
 import { PublishModal } from './components/PublishModal';
+import { SellerDashboardModal } from './components/SellerDashboardModal';
 
 const CATEGORIES: Category[] = [
   'All',
@@ -34,19 +44,46 @@ export const App: React.FC = () => {
   const [onlyVerifiedDomain, setOnlyVerifiedDomain] = useState(false);
   const [selectedListing, setSelectedListing] = useState<Listing | null>(null);
   const [showPublish, setShowPublish] = useState(false);
+  const [showSellerDash, setShowSellerDash] = useState(false);
+  const [walletStatus, setWalletStatus] = useState<LiveWalletStatus | null>(null);
+  const [liveListings, setLiveListings] = useState<Listing[] | null>(null);
+  const [liveOrders, setLiveOrders] = useState<LiveManualOrder[]>([]);
+
+  const refreshLiveState = async () => {
+    const [status, rows, orders] = await Promise.all([
+      fetchLiveWalletStatus(),
+      fetchLiveListings(),
+      fetchLiveOrders(),
+    ]);
+    setWalletStatus(status);
+    if (rows && rows.length > 0) {
+      setLiveListings(rows.map((r, i) => mapRemoteRowToListing(r, i)));
+    } else if (rows) {
+      setLiveListings([]);
+    }
+    setLiveOrders(orders);
+  };
+
+  useEffect(() => {
+    void refreshLiveState();
+  }, []);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
   }, [darkMode]);
 
+  const catalog = liveListings && liveListings.length > 0 ? liveListings : LISTINGS;
+  const isLiveBackend = Boolean(walletStatus && liveListings);
+  const pendingManualCount = liveOrders.filter((o) => o.status === 'funded').length;
+
   const featuredListing = useMemo(
-    () => LISTINGS.find((item) => item.featured) ?? LISTINGS[0],
-    []
+    () => catalog.find((item) => item.featured) ?? catalog[0],
+    [catalog],
   );
 
   const filteredListings = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return LISTINGS.filter((item) => {
+    return catalog.filter((item) => {
       if (activeCategory !== 'All' && item.category !== activeCategory) return false;
       if (onlyInstant && item.fulfillment.kind !== 'instant') return false;
       if (onlyVerifiedDomain && !item.verifiedDomain) return false;
@@ -59,7 +96,7 @@ export const App: React.FC = () => {
         (item.verifiedDomain && item.verifiedDomain.toLowerCase().includes(q))
       );
     });
-  }, [activeCategory, searchQuery, onlyInstant, onlyVerifiedDomain]);
+  }, [catalog, activeCategory, searchQuery, onlyInstant, onlyVerifiedDomain]);
 
   const showSpotlight =
     activeCategory === 'All' && !searchQuery.trim() && !onlyInstant && !onlyVerifiedDomain;
@@ -74,11 +111,25 @@ export const App: React.FC = () => {
       <div className="border-b border-[var(--hw-border)] bg-[var(--hw-surface)] px-4 py-1.5 text-center">
         <div className="mx-auto max-w-6xl flex items-center justify-center gap-2 font-mono-code text-[11px] text-[var(--hw-ink-muted)]">
           <span className="h-1.5 w-1.5 rounded-full bg-[var(--hw-verified)] shrink-0" />
-          <span className="font-semibold text-[var(--hw-ink)]">CHIPNET</span>
-          <span className="hidden sm:inline">·</span>
-          <span className="hidden sm:inline">
-            Testnet UI preview with example listings — no real BCH required
-          </span>
+          {isLiveBackend && walletStatus ? (
+            <>
+              <span className="font-semibold text-[var(--hw-verified)]">CHIPNET LIVE</span>
+              <span>·</span>
+              <span>Block {walletStatus.blockHeight}</span>
+              <span className="hidden sm:inline">·</span>
+              <span className="hidden sm:inline">
+                Wallet {(walletStatus.balanceSats / 1e8).toFixed(5)} tBCH
+              </span>
+            </>
+          ) : (
+            <>
+              <span className="font-semibold text-[var(--hw-ink)]">CHIPNET</span>
+              <span className="hidden sm:inline">·</span>
+              <span className="hidden sm:inline">
+                Browser WASM preview (run <code className="text-[var(--hw-ink)]">npm run dev:chipnet</code> for live on-chain swaps)
+              </span>
+            </>
+          )}
         </div>
       </div>
 
@@ -111,7 +162,23 @@ export const App: React.FC = () => {
           </div>
 
           {/* Right actions */}
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => {
+                void refreshLiveState();
+                setShowSellerDash(true);
+              }}
+              className="relative inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold border border-[var(--hw-border)] bg-[var(--hw-surface)] text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)] transition-colors cursor-pointer"
+            >
+              <LayoutDashboard className="h-3.5 w-3.5 text-[var(--hw-accent)]" />
+              <span className="hidden sm:inline">Seller</span>
+              {pendingManualCount > 0 && (
+                <span className="inline-flex items-center justify-center rounded-full px-1.5 py-0.5 text-[10px] font-bold bg-[var(--hw-lime)] text-[var(--hw-lime-fg)] leading-none">
+                  {pendingManualCount}
+                </span>
+              )}
+            </button>
+
             <button
               onClick={() => setShowPublish(true)}
               className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] transition-colors cursor-pointer"
@@ -443,9 +510,33 @@ export const App: React.FC = () => {
       </footer>
 
       {selectedListing && (
-        <ListingModal listing={selectedListing} onClose={() => setSelectedListing(null)} />
+        <ListingModal
+          listing={selectedListing}
+          liveMode={isLiveBackend}
+          onRefreshLive={refreshLiveState}
+          onOpenSellerDash={() => {
+            setSelectedListing(null);
+            void refreshLiveState();
+            setShowSellerDash(true);
+          }}
+          onClose={() => setSelectedListing(null)}
+        />
       )}
-      {showPublish && <PublishModal onClose={() => setShowPublish(false)} />}
+      {showPublish && (
+        <PublishModal
+          liveMode={isLiveBackend}
+          onPublished={refreshLiveState}
+          onClose={() => setShowPublish(false)}
+        />
+      )}
+      {showSellerDash && (
+        <SellerDashboardModal
+          walletStatus={walletStatus}
+          orders={liveOrders}
+          onRefresh={refreshLiveState}
+          onClose={() => setShowSellerDash(false)}
+        />
+      )}
     </div>
   );
 };

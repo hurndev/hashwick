@@ -10,34 +10,85 @@ import {
   Zap,
 } from 'lucide-react';
 import { FulfillmentKind, STOREFRONT_INFO } from '../data/listings';
+import { publishListingLive } from '../lib/liveApi';
 import { wasmCrypto } from '../lib/wasmCrypto';
 
 interface PublishModalProps {
+  liveMode?: boolean;
+  onPublished?: () => Promise<void>;
   onClose: () => void;
 }
 
-export const PublishModal: React.FC<PublishModalProps> = ({ onClose }) => {
+export const PublishModal: React.FC<PublishModalProps> = ({
+  liveMode = false,
+  onPublished,
+  onClose,
+}) => {
   const [title, setTitle] = useState('Midnight Circuitry (FLAC Edition)');
-  const [priceBch, setPriceBch] = useState('0.025');
+  const [priceBch, setPriceBch] = useState('0.00005');
   const [fulfillmentKind, setFulfillmentKind] = useState<FulfillmentKind>('manual');
   const [manualTypicalWait, setManualTypicalWait] = useState('~6 hours');
   const [maxRefundHours, setMaxRefundHours] = useState('72');
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [submitted, setSubmitted] = useState(false);
   const [working, setWorking] = useState(false);
+  const [publishError, setPublishError] = useState<string | null>(null);
   const [livePublish, setLivePublish] = useState<{
     creatorId: string;
     hMaster: string;
     ciphertextSha256: string;
     sigPreview: string;
+    anchorTxId?: string;
   } | null>(null);
 
   const handleRealPublishPreview = async () => {
     setWorking(true);
+    setPublishError(null);
     try {
+      const fileBytes = selectedFile
+        ? new Uint8Array(await selectedFile.arrayBuffer())
+        : new TextEncoder().encode(`Hashwick release package: ${title} (${priceBch} BCH)\n`);
+      const fileName = selectedFile?.name ?? 'release-master.txt';
+
+      if (liveMode) {
+        const priceSats = Math.max(2000, Math.round(Number(priceBch || '0.00005') * 1e8));
+        // Base64-encode file for live publish endpoint
+        let bin = '';
+        for (let i = 0; i < fileBytes.length; i++) {
+          bin += String.fromCharCode(fileBytes[i]);
+        }
+        const res = await publishListingLive({
+          title,
+          subtitle: `DRM-free direct release (${fileName})`,
+          description: `Published live on BCH Chipnet with post-quantum ML-DSA-65 signature and AES-256-GCM encryption.`,
+          category: 'Music',
+          priceSats,
+          fulfillmentMode: fulfillmentKind,
+          typicalWaitLabel:
+            fulfillmentKind === 'instant'
+              ? '~5 seconds'
+              : fulfillmentKind === 'next-block'
+                ? '~10 minutes'
+                : manualTypicalWait,
+          refundTimeoutBlocks:
+            fulfillmentKind === 'manual' ? Number(maxRefundHours) * 6 : 144,
+          fileName,
+          fileContentBase64: btoa(bin),
+        });
+        setLivePublish({
+          creatorId: res.creatorId,
+          hMaster: res.hMasterHex,
+          ciphertextSha256: res.ciphertextSha256,
+          sigPreview: 'ML-DSA-65 verified on indexer',
+          anchorTxId: res.anchorTxId,
+        });
+        setSubmitted(true);
+        if (onPublished) await onPublished();
+        return;
+      }
+
       const id = await wasmCrypto.generateIdentity();
-      const enc = await wasmCrypto.encryptArchive(
-        new TextEncoder().encode(`Hashwick release package: ${title} (${priceBch} BCH)`),
-      );
+      const enc = await wasmCrypto.encryptArchive(fileBytes);
       const sig = await wasmCrypto.sign(
         id.public_key_hex,
         id.secret_key_hex,
@@ -50,6 +101,8 @@ export const PublishModal: React.FC<PublishModalProps> = ({ onClose }) => {
         sigPreview: sig.signature_hex.slice(0, 28) + '…',
       });
       setSubmitted(true);
+    } catch (err) {
+      setPublishError(err instanceof Error ? err.message : String(err));
     } finally {
       setWorking(false);
     }
@@ -84,8 +137,15 @@ export const PublishModal: React.FC<PublishModalProps> = ({ onClose }) => {
             <div className="py-4 space-y-4">
               <div className="flex items-center gap-2.5 text-[var(--hw-verified)] font-semibold text-sm">
                 <CheckCircle2 className="h-5 w-5" />
-                Listing Anchor Ready (Simulated)
+                {livePublish?.anchorTxId
+                  ? 'Published Live on BCH Chipnet!'
+                  : 'Listing Anchor Ready (WASM Preview)'}
               </div>
+              {livePublish?.anchorTxId && (
+                <div className="rounded-lg bg-[var(--hw-verified-soft)] border border-[var(--hw-verified)]/30 px-3.5 py-2 font-mono-code text-[11px] text-[var(--hw-verified)] break-all">
+                  Chipnet OP_RETURN Anchor Tx: {livePublish.anchorTxId}
+                </div>
+              )}
               <div className="rounded-xl bg-[var(--hw-surface-subtle)] border border-[var(--hw-border)] p-4 font-mono-code text-[11px] space-y-1.5 text-[var(--hw-ink-muted)]">
                 <div>
                   1. Encrypted archive locally with AES-256-GCM → H(C):{' '}
@@ -160,12 +220,19 @@ export const PublishModal: React.FC<PublishModalProps> = ({ onClose }) => {
                   </div>
                   <div>
                     <label className="block text-xs font-medium text-[var(--hw-ink-muted)] mb-1">
-                      Encrypted Package
+                      Digital Good File
                     </label>
-                    <div className="flex items-center gap-2 rounded-xl border border-dashed border-[var(--hw-border-strong)] bg-[var(--hw-surface-subtle)]/60 px-3 py-2 text-xs text-[var(--hw-ink-muted)]">
+                    <label className="flex items-center gap-2 rounded-xl border border-dashed border-[var(--hw-border-strong)] bg-[var(--hw-surface-subtle)]/60 px-3 py-2 text-xs text-[var(--hw-ink-muted)] cursor-pointer hover:border-[var(--hw-accent)]">
                       <FileArchive className="h-4 w-4 text-[var(--hw-accent)] shrink-0" />
-                      <span className="truncate">release-master.zip</span>
-                    </div>
+                      <span className="truncate">
+                        {selectedFile ? selectedFile.name : 'Choose file (or default sample)'}
+                      </span>
+                      <input
+                        type="file"
+                        className="hidden"
+                        onChange={(e) => setSelectedFile(e.target.files?.[0] ?? null)}
+                      />
+                    </label>
                   </div>
                 </div>
               </div>
@@ -282,6 +349,12 @@ export const PublishModal: React.FC<PublishModalProps> = ({ onClose }) => {
                 </p>
               </div>
 
+              {publishError && (
+                <div className="rounded-lg bg-[var(--hw-warning-soft)] border border-[var(--hw-warning)]/30 px-3.5 py-2 text-xs text-[var(--hw-warning)]">
+                  {publishError}
+                </div>
+              )}
+
               <button
                 onClick={handleRealPublishPreview}
                 disabled={working}
@@ -289,8 +362,12 @@ export const PublishModal: React.FC<PublishModalProps> = ({ onClose }) => {
               >
                 <Upload className="h-4 w-4" />
                 {working
-                  ? 'Running ML-DSA-65 & AES-256-GCM in WASM…'
-                  : 'Encrypt, Sign & Preview Anchor Tx'}
+                  ? liveMode
+                    ? 'Encrypting, Signing & Anchoring on Chipnet…'
+                    : 'Running ML-DSA-65 & AES-256-GCM in WASM…'
+                  : liveMode
+                    ? 'Encrypt, Sign & Publish Live on Chipnet'
+                    : 'Encrypt, Sign & Preview Anchor Tx'}
               </button>
             </>
           )}

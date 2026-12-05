@@ -10,5 +10,7 @@ pkg/
 *.db
 *.sqlite
 .chipnet-wallet.json
+data/
+
 
 

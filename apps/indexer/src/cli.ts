@@ -1,7 +1,7 @@
 import { resolve } from 'node:path';
 import { startIndexerServer } from './server.js';
 
-const port = Number(process.env.HASHWICK_INDEXER_PORT ?? 8787);
+const port = Number(process.env.HASHWICK_INDEXER_PORT ?? 4787);
 const dataDir = resolve(process.env.HASHWICK_DATA_DIR ?? './data/indexer');
 
 const running = await startIndexerServer(

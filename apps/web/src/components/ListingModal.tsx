@@ -22,30 +22,47 @@ import {
   Zap,
 } from 'lucide-react';
 import { Listing } from '../data/listings';
-import { wasmCrypto } from '../lib/wasmCrypto';
+import { INDEXER_URL, WALLET_BRIDGE_URL } from '../lib/liveApi';
+import { bytesToHex, wasmCrypto, type WasmSealedEnvelope } from '../lib/wasmCrypto';
 import { CoverArt } from './CoverArt';
 import { QrCodeSvg } from './QrCodeSvg';
 
 interface ListingModalProps {
   listing: Listing;
+  liveMode?: boolean;
+  onRefreshLive?: () => Promise<void>;
+  onOpenSellerDash?: () => void;
   onClose: () => void;
 }
 
 type CheckoutStage = 'browse' | 'negotiating' | 'funding' | 'settling' | 'unlocked' | 'refunded';
 
 interface LiveSwapArtifacts {
+  isOnChainChipnet: boolean;
+  offerId?: string;
+  orderId?: string;
+  escrowAddress: string;
+  buyerPubkeyHex?: string;
+  fundTxId?: string;
+  claimTxId?: string;
   ciphertextHex: string;
   hMasterHex: string;
   hTHex: string;
   eHex: string;
-  preimageTHex: string;
+  preimageTHex?: string;
   proofBytesKb: number;
   verifyMs: number;
   verified: boolean;
   decryptedText?: string;
 }
 
-export const ListingModal: React.FC<ListingModalProps> = ({ listing, onClose }) => {
+export const ListingModal: React.FC<ListingModalProps> = ({
+  listing,
+  liveMode = false,
+  onRefreshLive,
+  onOpenSellerDash,
+  onClose,
+}) => {
   const [stage, setStage] = useState<CheckoutStage>('browse');
   const [showProofs, setShowProofs] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -54,9 +71,11 @@ export const ListingModal: React.FC<ListingModalProps> = ({ listing, onClose }) 
   const [reportNote, setReportNote] = useState<string | null>(null);
   const [liveSwap, setLiveSwap] = useState<LiveSwapArtifacts | null>(null);
   const [wasmError, setWasmError] = useState<string | null>(null);
+  const [payingBusy, setPayingBusy] = useState(false);
 
   const { fulfillment } = listing;
-  const mockEscrowAddress = `bchtest:p${(liveSwap?.hTHex ?? listing.protocol.ciphertextHash).slice(0, 41)}`;
+  const mockEscrowAddress =
+    liveSwap?.escrowAddress ?? `bchtest:p${listing.protocol.ciphertextHash.slice(0, 41)}`;
   const mockPreimage =
     liveSwap?.preimageTHex ??
     listing.protocol.masterKeyCommitment.slice(0, 32) + '9a4f7c1e8b2d503a7f1c9e4b2d80a6f3';
@@ -78,6 +97,7 @@ export const ListingModal: React.FC<ListingModalProps> = ({ listing, onClose }) 
   }, [playingTrack]);
 
   // Run REAL in-browser WebAssembly PQ crypto (ML-KEM-768 + AES-256-GCM + 128-bit KKW pi_wrap)!
+  // When `liveMode` is active, negotiates directly with live Seller Daemon / Indexer + real Chipnet P2SH32 escrow.
   useEffect(() => {
     if (stage !== 'negotiating') return;
     let cancelled = false;
@@ -85,24 +105,120 @@ export const ListingModal: React.FC<ListingModalProps> = ({ listing, onClose }) 
 
     (async () => {
       try {
+        if (liveMode) {
+          let signedOffer: {
+            body: {
+              offerId: string;
+              hashLockHex: string;
+              wrappedKeyHex: string;
+              piWrapHex: string;
+              sellerBchPubkeyHex: string;
+              priceSats: number;
+              refundTimeoutBlocks: number;
+            };
+          };
+
+          if (fulfillment.usesServer && listing.protocol.daemonEndpoint) {
+            // Automated Server: real ML-KEM-768 sealed handshake
+            const kem = await wasmCrypto.generateKem();
+            const res = await fetch(`${listing.protocol.daemonEndpoint}/purchase`, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({
+                listingId: listing.id,
+                buyerKemEncapsKeyHex: kem.encaps_key_hex,
+              }),
+            });
+            const data = (await res.json()) as {
+              sealed?: boolean;
+              envelope?: WasmSealedEnvelope;
+              error?: string;
+            };
+            if (!res.ok || !data.envelope) {
+              throw new Error(data.error ?? `Daemon /purchase failed (${res.status})`);
+            }
+            const openedBytes = await wasmCrypto.openEnvelope(kem.decaps_key_hex, data.envelope);
+            signedOffer = JSON.parse(new TextDecoder().decode(openedBytes));
+          } else {
+            // Manual Seller: reserve single-use pre-signed PQ offer from Indexer
+            const res = await fetch(`${INDEXER_URL}/api/listings/${listing.id}/offers/reserve`, {
+              method: 'POST',
+            });
+            const data = (await res.json()) as { offer?: typeof signedOffer; error?: string };
+            if (!res.ok || !data.offer) {
+              throw new Error(data.error ?? `No manual offers left (${res.status})`);
+            }
+            signedOffer = data.offer;
+          }
+
+          // Verify real 128-bit PQ KKW pi_wrap proof locally in browser WASM!
+          const t0 = performance.now();
+          const verified = await wasmCrypto.verifyWrap({
+            hTHex: signedOffer.body.hashLockHex,
+            hMasterHex: listing.protocol.masterKeyCommitment,
+            eHex: signedOffer.body.wrappedKeyHex,
+            piWrapHex: signedOffer.body.piWrapHex,
+          });
+          const verifyMs = Math.round(performance.now() - t0);
+          if (!verified) {
+            throw new Error('Seller PQ pi_wrap proof failed verification!');
+          }
+
+          // Compute exact deterministic P2SH32 Chipnet HashLockEscrow address
+          const addrRes = await fetch(`${WALLET_BRIDGE_URL}/api/wallet/escrow-address`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              sellerPubkeyHex: signedOffer.body.sellerBchPubkeyHex,
+              hashLockHex: signedOffer.body.hashLockHex,
+              refundTimeoutBlocks: signedOffer.body.refundTimeoutBlocks,
+            }),
+          });
+          const addrJson = (await addrRes.json()) as {
+            escrowAddress: string;
+            buyerPubkeyHex: string;
+          };
+
+          // Download real encrypted ciphertext C from mirror
+          const ctResp = await fetch(listing.protocol.ipfsCid);
+          const ctBytes = new Uint8Array(await ctResp.arrayBuffer());
+
+          if (!cancelled) {
+            setLiveSwap({
+              isOnChainChipnet: true,
+              offerId: signedOffer.body.offerId,
+              escrowAddress: addrJson.escrowAddress,
+              buyerPubkeyHex: addrJson.buyerPubkeyHex,
+              ciphertextHex: bytesToHex(ctBytes),
+              hMasterHex: listing.protocol.masterKeyCommitment,
+              hTHex: signedOffer.body.hashLockHex,
+              eHex: signedOffer.body.wrappedKeyHex,
+              proofBytesKb: Math.round(signedOffer.body.piWrapHex.length / 2048),
+              verifyMs,
+              verified,
+            });
+            setStage('funding');
+          }
+          return;
+        }
+
+        // Standalone browser-WASM preview mode (when backend isn't running)
         const samplePayload = new TextEncoder().encode(
           [
             `Hashwick Verified Digital Good — ${listing.title}`,
             `Creator: ${listing.creatorName} (${listing.creatorId})`,
             `Format: ${listing.formatSummary} (${listing.fileSize})`,
             ``,
-            `This payload was encrypted with chunked AES-256-GCM, sealed with ML-KEM-768,`,
+            `Encrypted with chunked AES-256-GCM, sealed with ML-KEM-768,`,
             `proved & verified via Hashwick's 128-bit post-quantum KKW SHA-256 ZK circuit`,
             `(hashwick.wasm), and decrypted locally after preimage extraction.`,
           ].join('\n'),
         );
 
-        // 1. Encrypt sample release & generate real 128-bit PQ KKW pi_wrap proof
         const enc = await wasmCrypto.encryptArchive(samplePayload);
         const kem = await wasmCrypto.generateKem();
         const proven = await wasmCrypto.proveWrap(enc.k_master_hex);
 
-        // 2. Seal & open via ML-KEM-768
         const offerJson = JSON.stringify({
           h_t: proven.h_t_hex,
           e: proven.e_hex,
@@ -119,7 +235,6 @@ export const ListingModal: React.FC<ListingModalProps> = ({ listing, onClose }) 
           pi_wrap: string;
         };
 
-        // 3. Verify real 128-bit PQ pi_wrap proof locally in browser WASM!
         const t0 = performance.now();
         const verified = await wasmCrypto.verifyWrap({
           hTHex: opened.h_t,
@@ -131,6 +246,8 @@ export const ListingModal: React.FC<ListingModalProps> = ({ listing, onClose }) 
 
         if (!cancelled) {
           setLiveSwap({
+            isOnChainChipnet: false,
+            escrowAddress: `bchtest:p${opened.h_t.slice(0, 41)}`,
             ciphertextHex: enc.ciphertext_hex,
             hMasterHex: enc.h_master_hex,
             hTHex: opened.h_t,
@@ -153,17 +270,63 @@ export const ListingModal: React.FC<ListingModalProps> = ({ listing, onClose }) 
     return () => {
       cancelled = true;
     };
-  }, [stage, listing]);
+  }, [stage, listing, liveMode, fulfillment.usesServer]);
+
+  // Poll indexer for manual order claim when in live Chipnet manual waiting stage
+  useEffect(() => {
+    if (stage !== 'settling' || !liveSwap?.isOnChainChipnet || !liveSwap.orderId) return;
+    let cancelled = false;
+    const interval = window.setInterval(async () => {
+      try {
+        const res = await fetch(`${INDEXER_URL}/api/orders?listingId=${listing.id}`);
+        if (!res.ok) return;
+        const json = (await res.json()) as {
+          orders: Array<{ orderId: string; status: string; claimTxId?: string; claimTxHex?: string }>;
+        };
+        const found = json.orders.find((o) => o.orderId === liveSwap.orderId);
+        if (found?.status === 'claimed' && found.claimTxHex && !cancelled) {
+          const extRes = await fetch(`${WALLET_BRIDGE_URL}/api/wallet/extract-preimage`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              claimTxHex: found.claimTxHex,
+              hashLockHex: liveSwap.hTHex,
+            }),
+          });
+          const extJson = (await extRes.json()) as { preimageTHex: string };
+          setLiveSwap((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  claimTxId: found.claimTxId,
+                  preimageTHex: extJson.preimageTHex,
+                }
+              : prev,
+          );
+          setStage('unlocked');
+          if (onRefreshLive) void onRefreshLive();
+        }
+      } catch {
+        // ignore transient poll errors
+      }
+    }, 2500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+    };
+  }, [stage, liveSwap, listing.id, onRefreshLive]);
 
   // Unwrap K_master & decrypt archive via WASM as soon as we enter `unlocked`
   useEffect(() => {
-    if (stage !== 'unlocked' || !liveSwap || liveSwap.decryptedText) return;
+    if (stage !== 'unlocked' || !liveSwap || !liveSwap.preimageTHex || liveSwap.decryptedText) {
+      return;
+    }
     let cancelled = false;
     (async () => {
       try {
         const kMasterHex = await wasmCrypto.unwrapKey(
           liveSwap.eHex,
-          liveSwap.preimageTHex,
+          liveSwap.preimageTHex!,
           liveSwap.hMasterHex,
         );
         const dec = await wasmCrypto.decryptArchive(liveSwap.ciphertextHex, kMasterHex);
@@ -172,8 +335,10 @@ export const ListingModal: React.FC<ListingModalProps> = ({ listing, onClose }) 
             prev ? { ...prev, decryptedText: new TextDecoder().decode(dec.plaintext) } : prev,
           );
         }
-      } catch {
-        // ignore
+      } catch (err) {
+        if (!cancelled) {
+          setWasmError(err instanceof Error ? err.message : String(err));
+        }
       }
     })();
     return () => {
@@ -181,13 +346,114 @@ export const ListingModal: React.FC<ListingModalProps> = ({ listing, onClose }) 
     };
   }, [stage, liveSwap]);
 
-  // Auto-advance settling ONLY for automated server sellers; manual sellers let you click either outcome
+  // Auto-advance settling ONLY in standalone preview mode for automated servers
   useEffect(() => {
-    if (stage !== 'settling' || !fulfillment.usesServer) return;
+    if (stage !== 'settling' || liveSwap?.isOnChainChipnet || !fulfillment.usesServer) return;
     const delay = fulfillment.kind === 'instant' ? 1600 : 2200;
     const timer = window.setTimeout(() => setStage('unlocked'), delay);
     return () => window.clearTimeout(timer);
-  }, [stage, fulfillment.kind, fulfillment.usesServer]);
+  }, [stage, fulfillment.kind, fulfillment.usesServer, liveSwap?.isOnChainChipnet]);
+
+  const handleFundOnChainOrSimulate = async () => {
+    if (!liveSwap?.isOnChainChipnet) {
+      setStage('settling');
+      return;
+    }
+    setPayingBusy(true);
+    setWasmError(null);
+    try {
+      const amountSats = Math.round(listing.priceBch * 1e8);
+      const fundRes = await fetch(`${WALLET_BRIDGE_URL}/api/wallet/fund-escrow`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          escrowAddress: liveSwap.escrowAddress,
+          amountSats,
+        }),
+      });
+      const fundJson = (await fundRes.json()) as {
+        txid?: string;
+        buyerPubkeyHex?: string;
+        error?: string;
+      };
+      if (!fundRes.ok || !fundJson.txid) {
+        throw new Error(fundJson.error ?? 'Failed to broadcast Chipnet funding tx');
+      }
+
+      setLiveSwap((prev) => (prev ? { ...prev, fundTxId: fundJson.txid } : prev));
+      setStage('settling');
+
+      if (fulfillment.usesServer && listing.protocol.daemonEndpoint) {
+        // Give Fulcrum 1.5s to see mempool UTXO, then ask daemon to verify 0-conf DSProof & claim!
+        await new Promise((r) => setTimeout(r, 1500));
+        const claimRes = await fetch(`${listing.protocol.daemonEndpoint}/escrow`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            offerId: liveSwap.offerId,
+            buyerPubkeyHex: liveSwap.buyerPubkeyHex,
+            escrowTxId: fundJson.txid,
+          }),
+        });
+        const claimJson = (await claimRes.json()) as {
+          status?: string;
+          claimTxId?: string;
+          claimTxHex?: string;
+          error?: string;
+        };
+        if (!claimRes.ok || claimJson.status !== 'claimed' || !claimJson.claimTxHex) {
+          throw new Error(claimJson.error ?? `Daemon claim returned ${claimRes.status}`);
+        }
+        const extRes = await fetch(`${WALLET_BRIDGE_URL}/api/wallet/extract-preimage`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            claimTxHex: claimJson.claimTxHex,
+            hashLockHex: liveSwap.hTHex,
+          }),
+        });
+        const extJson = (await extRes.json()) as { preimageTHex: string };
+        setLiveSwap((prev) =>
+          prev
+            ? {
+                ...prev,
+                fundTxId: fundJson.txid,
+                claimTxId: claimJson.claimTxId,
+                preimageTHex: extJson.preimageTHex,
+              }
+            : prev,
+        );
+        setStage('unlocked');
+        if (onRefreshLive) void onRefreshLive();
+      } else {
+        // Manual seller: register funded Chipnet order on Indexer so it appears in Seller Dashboard!
+        const orderRes = await fetch(`${INDEXER_URL}/api/orders`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            listingId: listing.id,
+            offerId: liveSwap.offerId,
+            escrowAddress: liveSwap.escrowAddress,
+            escrowTxId: fundJson.txid,
+            escrowVout: 0,
+            buyerPubkeyHex: liveSwap.buyerPubkeyHex,
+            hashLockHex: liveSwap.hTHex,
+            amountSats,
+            refundTimeoutBlocks: fulfillment.refundTimeoutBlocks,
+          }),
+        });
+        const orderJson = (await orderRes.json()) as { order: { orderId: string } };
+        setLiveSwap((prev) =>
+          prev ? { ...prev, fundTxId: fundJson.txid, orderId: orderJson.order.orderId } : prev,
+        );
+        if (onRefreshLive) void onRefreshLive();
+      }
+    } catch (err) {
+      setWasmError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setPayingBusy(false);
+    }
+  };
 
   const copyText = (key: string, value: string) => {
     navigator.clipboard?.writeText(value).catch(() => {});
@@ -370,7 +636,9 @@ export const ListingModal: React.FC<ListingModalProps> = ({ listing, onClose }) 
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2 text-sm font-semibold text-[var(--hw-ink)]">
                   <ShieldCheck className="h-4 w-4 text-[var(--hw-accent)]" />
-                  Atomic Escrow Checkout (Simulated Preview)
+                  {liveSwap?.isOnChainChipnet
+                    ? 'Live BCH Chipnet Atomic Escrow'
+                    : 'Atomic Escrow Checkout (Browser WASM Preview)'}
                 </div>
                 <button
                   onClick={() => setStage('browse')}
@@ -475,10 +743,15 @@ export const ListingModal: React.FC<ListingModalProps> = ({ listing, onClose }) 
                       </button>
                     </div>
                     <button
-                      onClick={() => setStage('settling')}
-                      className="inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] transition-colors cursor-pointer"
+                      onClick={() => void handleFundOnChainOrSimulate()}
+                      disabled={payingBusy}
+                      className="inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-60 transition-colors cursor-pointer"
                     >
-                      Simulate BCH Payment
+                      {payingBusy
+                        ? 'Broadcasting Chipnet Escrow Tx…'
+                        : liveSwap?.isOnChainChipnet
+                          ? `Pay ${listing.priceBch} tBCH on Live Chipnet`
+                          : 'Simulate BCH Payment'}
                     </button>
                   </div>
                 </div>
@@ -514,21 +787,38 @@ export const ListingModal: React.FC<ListingModalProps> = ({ listing, onClose }) 
                         .
                       </p>
                       <div className="flex flex-wrap gap-2.5 pt-1">
-                        <button
-                          onClick={() => setStage('unlocked')}
-                          className="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-bold bg-[var(--hw-verified)] text-[#09090d] hover:opacity-90 cursor-pointer"
-                        >
-                          <CheckCircle2 className="h-3.5 w-3.5" />
-                          Simulate Seller Filling Order
-                        </button>
-                        <button
-                          onClick={() => setStage('refunded')}
-                          className="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold border border-[var(--hw-border-strong)] bg-[var(--hw-surface)] text-[var(--hw-ink)] hover:border-[var(--hw-warning)] cursor-pointer"
-                        >
-                          <RotateCcw className="h-3.5 w-3.5 text-[var(--hw-warning)]" />
-                          Simulate {fulfillment.refundAfterLabel} Timeout Refund
-                        </button>
+                        {liveSwap?.isOnChainChipnet ? (
+                          <button
+                            onClick={() => onOpenSellerDash?.()}
+                            className="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-bold bg-[var(--hw-verified)] text-[#09090d] hover:opacity-90 cursor-pointer"
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            Open Seller Dashboard to Claim Live Escrow
+                          </button>
+                        ) : (
+                          <>
+                            <button
+                              onClick={() => setStage('unlocked')}
+                              className="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-bold bg-[var(--hw-verified)] text-[#09090d] hover:opacity-90 cursor-pointer"
+                            >
+                              <CheckCircle2 className="h-3.5 w-3.5" />
+                              Simulate Seller Filling Order
+                            </button>
+                            <button
+                              onClick={() => setStage('refunded')}
+                              className="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold border border-[var(--hw-border-strong)] bg-[var(--hw-surface)] text-[var(--hw-ink)] hover:border-[var(--hw-warning)] cursor-pointer"
+                            >
+                              <RotateCcw className="h-3.5 w-3.5 text-[var(--hw-warning)]" />
+                              Simulate {fulfillment.refundAfterLabel} Timeout Refund
+                            </button>
+                          </>
+                        )}
                       </div>
+                      {liveSwap?.fundTxId && (
+                        <div className="font-mono-code text-[10px] text-[var(--hw-ink-faint)] break-all">
+                          Live Chipnet Funding Tx: {liveSwap.fundTxId}
+                        </div>
+                      )}
                     </>
                   )}
                 </div>
@@ -560,6 +850,12 @@ export const ListingModal: React.FC<ListingModalProps> = ({ listing, onClose }) 
                     Order fulfilled — archive decrypted &amp; verified locally
                   </div>
                   <div className="rounded-lg bg-[var(--hw-surface)] border border-[var(--hw-border)] p-3 font-mono-code text-[11px] text-[var(--hw-ink-muted)] space-y-1">
+                    {liveSwap?.claimTxId && (
+                      <div className="truncate">
+                        <span className="text-[var(--hw-ink-faint)]">Chipnet claim tx: </span>
+                        <span className="text-[var(--hw-verified)]">{liveSwap.claimTxId}</span>
+                      </div>
+                    )}
                     <div className="truncate">
                       <span className="text-[var(--hw-ink-faint)]">preimage t: </span>
                       {mockPreimage}
