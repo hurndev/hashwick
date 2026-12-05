@@ -36,7 +36,7 @@ export const QrCodeSvg: React.FC<QrCodeSvgProps> = ({ value, size = 172 }) => {
     return (
       <div
         style={{ width: size, height: size }}
-        className="rounded-xl bg-white border border-[var(--hw-border)] flex items-center justify-center text-xs font-mono-code text-black/50"
+        className="rounded-xl bg-white border border-[var(--hw-border)] flex items-center justify-center text-sm font-mono-code text-black/50"
       >
         QR…
       </div>

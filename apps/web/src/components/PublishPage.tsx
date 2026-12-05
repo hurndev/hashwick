@@ -262,7 +262,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
             />
           )}
 
-          <div className="rounded-xl bg-[var(--hw-bg)] border border-[var(--hw-border)] p-4 space-y-3 text-xs text-[var(--hw-ink-muted)]">
+          <div className="rounded-xl bg-[var(--hw-bg)] border border-[var(--hw-border)] p-4 space-y-3 text-sm text-[var(--hw-ink-muted)]">
             {livePublish && (
               <div className="space-y-1">
                 <div className="text-[var(--hw-ink-faint)]">Archive SHA-256</div>
@@ -408,7 +408,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                     placeholder={
                       connectedWallet?.address || 'Auto-filled when wallet connected (bchtest:q...)'
                     }
-                    className="w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-4 py-2.5 font-mono-code text-xs text-[var(--hw-ink)] placeholder:text-[var(--hw-ink-faint)] focus:outline-none focus:border-[var(--hw-accent)]"
+                    className="w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-4 py-2.5 font-mono-code text-sm text-[var(--hw-ink)] placeholder:text-[var(--hw-ink-faint)] focus:outline-none focus:border-[var(--hw-accent)]"
                   />
                 </div>
               </div>
@@ -551,7 +551,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                 </div>
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[var(--hw-ink-muted)]">Anchor signer</span>
-                  <span className="font-mono-code text-xs font-semibold text-[var(--hw-ink)]">
+                  <span className="font-mono-code text-sm font-semibold text-[var(--hw-ink)]">
                     {connectedWallet
                       ? connectedWallet.walletName
                       : hasDevWallet
@@ -572,7 +572,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                 </button>
               )}
 
-              <p className="pt-3 border-t border-[var(--hw-border)] text-xs text-[var(--hw-ink-muted)] leading-relaxed flex items-start gap-2">
+              <p className="pt-3 border-t border-[var(--hw-border)] text-sm text-[var(--hw-ink-muted)] leading-relaxed flex items-start gap-2">
                 <Shield className="h-4 w-4 shrink-0 mt-0.5 text-[var(--hw-verified)]" />
                 <span>
                   One-time anti-spam fee paid in the BCH anchor transaction. Your encryption key

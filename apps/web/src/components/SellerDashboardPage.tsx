@@ -7,7 +7,6 @@ import {
   ChevronDown,
   ChevronUp,
   Download,
-  Flag,
   Hourglass,
   KeyRound,
   Loader2,
@@ -16,7 +15,6 @@ import {
   RefreshCw,
   RotateCcw,
   Settings,
-  ShieldAlert,
   ShieldCheck,
   Upload,
   Wallet,
@@ -24,14 +22,9 @@ import {
 } from 'lucide-react';
 import type { BrowserBchNetwork } from '@hashwick/contracts/browser';
 import {
-  fetchAdminListingsLive,
-  fetchDefectReportsLive,
-  moderateListingLive,
   toggleOutboundDaemonLive,
-  type LiveDefectReport,
   type LivePurchaseRequest,
   type LiveWalletStatus,
-  type RemoteSignedListingRow,
 } from '../lib/liveApi';
 import {
   ensureSellerVault,
@@ -59,8 +52,6 @@ interface SellerDashboardPageProps {
   onBack: () => void;
 }
 
-type DashTab = 'orders' | 'moderation' | 'reports';
-
 export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
   walletStatus,
   connectedWallet = null,
@@ -71,7 +62,6 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
   onRefresh,
   onBack,
 }) => {
-  const [activeTab, setActiveTab] = useState<DashTab>('orders');
   const [browserVault, setBrowserVault] = useState<SellerVault | null>(() => loadSellerVault());
   const [vaultSettingsOpen, setVaultSettingsOpen] = useState(false);
   const [vaultInitBusy, setVaultInitBusy] = useState(false);
@@ -82,14 +72,9 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
     () => loadSellerVault()?.creatorName || '',
   );
   const [busyDaemonToggle, setBusyDaemonToggle] = useState(false);
-  const [busyModId, setBusyModId] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-
-  const [adminToken, setAdminToken] = useState('');
-  const [adminListings, setAdminListings] = useState<RemoteSignedListingRow[]>([]);
-  const [reports, setReports] = useState<LiveDefectReport[]>([]);
-  const [loadingMod, setLoadingMod] = useState(false);
 
   const refreshBrowserVault = useCallback(() => {
     setBrowserVault(loadSellerVault());
@@ -128,9 +113,6 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
     (r) => r.status === 'funded' || r.status === 'waiting_confirm',
   );
   const claimedRequests = actionableRequests.filter((r) => r.status === 'claimed');
-  const actionRequiredCount = pendingOfferRequests.length + pendingFundedRequests.length;
-  const pendingApprovalCount = adminListings.filter((l) => l.approvalStatus === 'pending').length;
-
   const fulfilmentEntryFor = (
     requestId: string,
     action: 'seal-offer' | 'claim-escrow',
@@ -209,26 +191,6 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
     }
   };
 
-  const loadOperatorData = useCallback(async () => {
-    setLoadingMod(true);
-    try {
-      const [reps, rows] = await Promise.all([
-        fetchDefectReportsLive(),
-        walletStatus || adminToken.trim()
-          ? fetchAdminListingsLive(adminToken.trim() || undefined).catch(() => [])
-          : Promise.resolve([]),
-      ]);
-      setReports(reps);
-      setAdminListings(rows);
-    } finally {
-      setLoadingMod(false);
-    }
-  }, [adminToken, walletStatus]);
-
-  useEffect(() => {
-    void loadOperatorData();
-  }, [loadOperatorData]);
-
   const handleToggleOutboundDaemon = async () => {
     if (!walletStatus) return;
     setBusyDaemonToggle(true);
@@ -247,24 +209,6 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
       setErrorMessage(err instanceof Error ? err.message : String(err));
     } finally {
       setBusyDaemonToggle(false);
-    }
-  };
-
-  const handleModerate = async (
-    listingId: string,
-    approvalStatus: 'pending' | 'approved' | 'rejected',
-  ) => {
-    setBusyModId(listingId);
-    setErrorMessage(null);
-    setStatusMessage(null);
-    try {
-      await moderateListingLive(listingId, approvalStatus, adminToken.trim() || undefined);
-      setStatusMessage(`Listing "${listingId}" marked as ${approvalStatus}.`);
-      await Promise.all([onRefresh(), loadOperatorData()]);
-    } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusyModId(null);
     }
   };
 
@@ -293,14 +237,14 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
         <div className="flex items-center gap-2">
           <button
             onClick={() => {
-              void onRefresh();
-              void loadOperatorData();
+              setRefreshing(true);
+              void onRefresh().finally(() => setRefreshing(false));
             }}
             className="inline-flex items-center gap-2 rounded-xl p-2.5 text-[var(--hw-ink-muted)] hover:bg-[var(--hw-surface-subtle)] hover:text-[var(--hw-ink)] transition-colors cursor-pointer"
             aria-label="Refresh seller dashboard"
             title="Refresh"
           >
-            <RefreshCw className={`h-4 w-4 ${loadingMod ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`h-4 w-4 ${refreshing ? 'animate-spin' : ''}`} />
           </button>
           <button
             onClick={onOpenPublish}
@@ -323,7 +267,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                   <span className="text-base font-bold text-[var(--hw-ink)] truncate">
                     {browserVault.creatorName}
                   </span>
-                  <span className="rounded-full px-2.5 py-0.5 font-mono-code text-xs font-medium bg-[var(--hw-surface-subtle)] text-[var(--hw-ink-muted)]">
+                  <span className="rounded-full px-2.5 py-0.5 font-mono-code text-sm font-medium bg-[var(--hw-surface-subtle)] text-[var(--hw-ink-muted)]">
                     {Object.keys(browserVault.catalog).length} release
                     {Object.keys(browserVault.catalog).length === 1 ? '' : 's'}
                   </span>
@@ -349,7 +293,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
               <button
                 type="button"
                 onClick={() => setVaultSettingsOpen((o) => !o)}
-                className={`inline-flex items-center justify-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold border transition-colors shrink-0 cursor-pointer ${
+                className={`inline-flex items-center justify-center gap-2 rounded-xl px-3.5 py-2 text-sm font-semibold border transition-colors shrink-0 cursor-pointer ${
                   vaultSettingsOpen
                     ? 'border-[var(--hw-accent)] bg-[var(--hw-accent-soft)] text-[var(--hw-accent)]'
                     : 'border-[var(--hw-border)] bg-[var(--hw-bg)] text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)]'
@@ -384,7 +328,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                 <div className="max-w-md space-y-1.5">
                   <label
                     htmlFor="seller-name"
-                    className="block text-xs font-medium text-[var(--hw-ink-muted)]"
+                    className="block text-sm font-medium text-[var(--hw-ink-muted)]"
                   >
                     Seller name
                   </label>
@@ -405,7 +349,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                 <button
                   type="submit"
                   disabled={vaultInitBusy || !creatorNameDraft.trim()}
-                  className="inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-60 cursor-pointer"
+                  className="inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-60 cursor-pointer"
                 >
                   {vaultInitBusy ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -414,7 +358,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                   )}
                   Create identity
                 </button>
-                <label className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2.5 text-xs font-semibold border border-[var(--hw-border)] bg-[var(--hw-bg)] text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)] cursor-pointer">
+                <label className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2.5 text-sm font-semibold border border-[var(--hw-border)] bg-[var(--hw-bg)] text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)] cursor-pointer">
                   <Upload className="h-3.5 w-3.5" />
                   Import backup
                   <input
@@ -437,7 +381,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
             <form onSubmit={handleSaveVaultProfile} className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="space-y-1.5">
-                  <label className="block text-xs font-medium text-[var(--hw-ink-muted)]">
+                  <label className="block text-sm font-medium text-[var(--hw-ink-muted)]">
                     Seller name
                   </label>
                   <input
@@ -452,14 +396,14 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
 
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between gap-2">
-                    <label className="block text-xs font-medium text-[var(--hw-ink-muted)]">
+                    <label className="block text-sm font-medium text-[var(--hw-ink-muted)]">
                       BCH Payout Address
                     </label>
                     {connectedWallet && payoutDraft !== connectedWallet.address && (
                       <button
                         type="button"
                         onClick={() => setPayoutDraft(connectedWallet.address)}
-                        className="text-xs text-[var(--hw-accent)] hover:underline cursor-pointer"
+                        className="text-sm text-[var(--hw-accent)] hover:underline cursor-pointer"
                       >
                         Use connected wallet
                       </button>
@@ -468,7 +412,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                       <button
                         type="button"
                         onClick={onOpenWalletConnect}
-                        className="text-xs text-[var(--hw-accent)] hover:underline cursor-pointer"
+                        className="text-sm text-[var(--hw-accent)] hover:underline cursor-pointer"
                       >
                         Connect wallet
                       </button>
@@ -479,7 +423,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                     value={payoutDraft}
                     onChange={(e) => setPayoutDraft(e.target.value)}
                     placeholder="bchtest:q... or bitcoincash:q..."
-                    className="w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface)] px-3.5 py-2.5 font-mono-code text-xs text-[var(--hw-ink)] focus:outline-none focus:border-[var(--hw-accent)]"
+                    className="w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface)] px-3.5 py-2.5 font-mono-code text-sm text-[var(--hw-ink)] focus:outline-none focus:border-[var(--hw-accent)]"
                   />
                 </div>
               </div>
@@ -494,13 +438,13 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                         exportSellerVaultJson(browserVault),
                       )
                     }
-                    className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold border border-[var(--hw-border)] bg-[var(--hw-surface)] text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)] cursor-pointer"
+                    className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-sm font-semibold border border-[var(--hw-border)] bg-[var(--hw-surface)] text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)] cursor-pointer"
                     title="Download your seller keyfile for backup or running an Instant server"
                   >
                     <Download className="h-3.5 w-3.5" />
                     Export Keyfile
                   </button>
-                  <label className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold border border-[var(--hw-border)] bg-[var(--hw-surface)] text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)] cursor-pointer">
+                  <label className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-sm font-semibold border border-[var(--hw-border)] bg-[var(--hw-surface)] text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)] cursor-pointer">
                     <Upload className="h-3.5 w-3.5" />
                     Import Keyfile
                     <input
@@ -517,7 +461,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
 
                 <button
                   type="submit"
-                  className="rounded-xl px-4 py-2 text-xs font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] cursor-pointer"
+                  className="rounded-xl px-4 py-2 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] cursor-pointer"
                 >
                   Save Changes
                 </button>
@@ -543,7 +487,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                 Lightweight Seller Server
               </span>
               <span
-                className={`rounded-full px-2.5 py-0.5 font-mono-code text-xs font-semibold ${
+                className={`rounded-full px-2.5 py-0.5 font-mono-code text-sm font-semibold ${
                   walletStatus.outboundDaemonRunning
                     ? 'bg-[var(--hw-verified-soft)] text-[var(--hw-verified)]'
                     : 'bg-[var(--hw-warning-soft)] text-[var(--hw-warning)]'
@@ -583,7 +527,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
       {walletStatus && (
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-5 space-y-2.5">
-            <div className="flex items-center gap-1.5 text-xs font-mono-code text-[var(--hw-ink-faint)] uppercase">
+            <div className="flex items-center gap-1.5 text-sm font-mono-code text-[var(--hw-ink-faint)] uppercase">
               <Wallet className="h-3.5 w-3.5 text-[var(--hw-accent)]" />
               Dev Wallet
             </div>
@@ -595,7 +539,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
           </div>
 
           <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-5 space-y-2.5">
-            <div className="flex items-center gap-1.5 text-xs font-mono-code text-[var(--hw-ink-faint)] uppercase">
+            <div className="flex items-center gap-1.5 text-sm font-mono-code text-[var(--hw-ink-faint)] uppercase">
               <ShieldCheck className="h-3.5 w-3.5 text-[var(--hw-verified)]" />
               Cold Payout Earnings
             </div>
@@ -607,7 +551,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
           </div>
 
           <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-5 space-y-2.5">
-            <div className="text-xs font-mono-code text-[var(--hw-ink-faint)] uppercase">
+            <div className="text-sm font-mono-code text-[var(--hw-ink-faint)] uppercase">
               Creator ID
             </div>
             <div className="pt-1">
@@ -622,60 +566,13 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
         </div>
       )}
 
-      {/* Segmented Tab Bar */}
-      <div className="flex items-center gap-2 overflow-x-auto pb-1">
-        {[
-          {
-            id: 'orders' as DashTab,
-            label: 'Orders & Requests',
-            count: actionRequiredCount,
-          },
-          {
-            id: 'moderation' as DashTab,
-            label: 'Moderation Queue',
-            count: pendingApprovalCount,
-          },
-          {
-            id: 'reports' as DashTab,
-            label: 'PoP Defect Reports',
-            count: reports.length,
-          },
-        ].map((tab) => {
-          const active = activeTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              onClick={() => setActiveTab(tab.id)}
-              className={`whitespace-nowrap inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold transition-colors cursor-pointer ${
-                active
-                  ? 'bg-[var(--hw-ink)] text-[var(--hw-surface)]'
-                  : 'border border-[var(--hw-border)] bg-[var(--hw-surface)] text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)]'
-              }`}
-            >
-              {tab.label}
-              {tab.count > 0 && (
-                <span
-                  className={`rounded-full px-1.5 py-0.5 text-xs font-bold leading-none ${
-                    active
-                      ? 'bg-[var(--hw-lime)] text-[var(--hw-lime-fg)]'
-                      : 'bg-[var(--hw-surface-subtle)] text-[var(--hw-ink)]'
-                  }`}
-                >
-                  {tab.count}
-                </span>
-              )}
-            </button>
-          );
-        })}
-      </div>
-
       {statusMessage && (
-        <div className="rounded-xl bg-[var(--hw-verified-soft)] border border-[var(--hw-verified)]/30 px-4 py-3 text-xs font-mono-code text-[var(--hw-verified)] break-all">
+        <div className="rounded-xl bg-[var(--hw-verified-soft)] border border-[var(--hw-verified)]/30 px-4 py-3 text-sm font-mono-code text-[var(--hw-verified)] break-all">
           ✓ {statusMessage}
         </div>
       )}
       {errorMessage && (
-        <div className="rounded-xl bg-[var(--hw-warning-soft)] border border-[var(--hw-warning)]/30 px-4 py-3 text-xs text-[var(--hw-warning)]">
+        <div className="rounded-xl bg-[var(--hw-warning-soft)] border border-[var(--hw-warning)]/30 px-4 py-3 text-sm text-[var(--hw-warning)]">
           {errorMessage}
         </div>
       )}
@@ -688,7 +585,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
               <Activity className="h-4 w-4 text-[var(--hw-accent)] shrink-0" />
               <span className="text-sm font-bold text-[var(--hw-ink)]">Background fulfilment</span>
               <span
-                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 font-mono-code text-xs font-semibold ${
+                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 font-mono-code text-sm font-semibold ${
                   walletStatus?.outboundDaemonRunning
                     ? 'bg-[var(--hw-verified-soft)] text-[var(--hw-verified)]'
                     : autoFulfilment.working.length > 0
@@ -711,7 +608,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
               </span>
             </div>
             <span
-              className={`text-xs ${
+              className={`text-sm ${
                 autoFulfilment.errors.length + autoFulfilment.blocked.length > 0
                   ? 'font-semibold text-[var(--hw-warning)]'
                   : 'text-[var(--hw-ink-faint)]'
@@ -730,7 +627,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
           {autoFulfilment.working.map((entry) => (
             <div
               key={entry.key}
-              className="flex items-start gap-2 text-xs text-[var(--hw-ink)]"
+              className="flex items-start gap-2 text-sm text-[var(--hw-ink)]"
             >
               <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--hw-accent)] shrink-0 mt-0.5" />
               <span className="min-w-0 break-words">
@@ -745,7 +642,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
           {autoFulfilment.done.slice(0, 3).map((entry) => (
             <div
               key={entry.key}
-              className="flex items-start gap-2 text-xs text-[var(--hw-verified)]"
+              className="flex items-start gap-2 text-sm text-[var(--hw-verified)]"
             >
               <CheckCircle2 className="h-3.5 w-3.5 shrink-0 mt-0.5" />
               <span className="min-w-0 break-words">{entry.message}</span>
@@ -762,11 +659,11 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                   <div className="flex items-start gap-2 min-w-0">
                     <AlertTriangle className="h-3.5 w-3.5 text-[var(--hw-warning)] shrink-0 mt-0.5" />
                     <div className="min-w-0 space-y-0.5">
-                      <div className="text-xs font-semibold text-[var(--hw-warning)]">
+                      <div className="text-sm font-semibold text-[var(--hw-warning)]">
                         {entry.action === 'seal-offer' ? 'Offer not sealed' : 'Escrow not claimed'}{' '}
                         · <span className="font-mono-code">{entry.listingId}</span>
                       </div>
-                      <div className="text-xs text-[var(--hw-ink-muted)] break-words">
+                      <div className="text-sm text-[var(--hw-ink-muted)] break-words">
                         {entry.message}
                       </div>
                     </div>
@@ -774,7 +671,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                   <button
                     type="button"
                     onClick={() => autoFulfilment.retry(entry)}
-                    className="inline-flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold border border-[var(--hw-border-strong)] bg-[var(--hw-bg)] text-[var(--hw-ink)] hover:border-[var(--hw-accent)] shrink-0 cursor-pointer self-start"
+                    className="inline-flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm font-semibold border border-[var(--hw-border-strong)] bg-[var(--hw-bg)] text-[var(--hw-ink)] hover:border-[var(--hw-accent)] shrink-0 cursor-pointer self-start"
                   >
                     <RotateCcw className="h-3 w-3" />
                     Retry
@@ -787,11 +684,11 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
       )}
 
       {/* TAB 1: Blind PQ Mailbox Requests & Funded Escrows */}
-      {activeTab === 'orders' && (walletStatus || browserVault) && (
+      {(walletStatus || browserVault) && (
         <div className="space-y-8">
             {/* Step 1: Incoming Offer Requests */}
             <section className="space-y-3">
-              <h2 className="text-xs font-semibold uppercase tracking-[0.09em] text-[var(--hw-ink-faint)]">
+              <h2 className="text-sm font-semibold uppercase tracking-[0.09em] text-[var(--hw-ink-faint)]">
                 Incoming requests ({pendingOfferRequests.length})
               </h2>
 
@@ -815,7 +712,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                             <Hourglass className="h-4 w-4 text-[var(--hw-warning)] shrink-0" />
                             <span className="truncate">{req.listingId}</span>
                             <span
-                              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono-code text-xs font-semibold shrink-0 ${
+                              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono-code text-sm font-semibold shrink-0 ${
                                 needsAttention
                                   ? 'bg-[var(--hw-warning-soft)] text-[var(--hw-warning)]'
                                   : 'bg-[var(--hw-accent-soft)] text-[var(--hw-accent)]'
@@ -847,7 +744,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                           />
                         </div>
 
-                        <span className="text-xs text-[var(--hw-ink-faint)] shrink-0">
+                        <span className="text-sm text-[var(--hw-ink-faint)] shrink-0">
                           {entry?.phase === 'working'
                             ? 'No action needed'
                             : 'Fulfils in the background'}
@@ -861,7 +758,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
 
             {/* Step 2: Funded Escrows */}
             <section className="space-y-3">
-              <h2 className="text-xs font-semibold uppercase tracking-[0.09em] text-[var(--hw-ink-faint)]">
+              <h2 className="text-sm font-semibold uppercase tracking-[0.09em] text-[var(--hw-ink-faint)]">
                 Funded escrows ({pendingFundedRequests.length})
               </h2>
 
@@ -887,12 +784,12 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                             <KeyRound className="h-4 w-4 text-[var(--hw-verified)] shrink-0" />
                             <span className="truncate">{req.listingId}</span>
                             {req.amountSats != null && (
-                              <span className="rounded-full px-2.5 py-0.5 font-mono-code text-xs font-bold bg-[var(--hw-lime)] text-[var(--hw-lime-fg)] shrink-0">
+                              <span className="rounded-full px-2.5 py-0.5 font-mono-code text-sm font-bold bg-[var(--hw-lime)] text-[var(--hw-lime-fg)] shrink-0">
                                 {(req.amountSats / 1e8).toFixed(6)} BCH
                               </span>
                             )}
                             <span
-                              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono-code text-xs font-semibold shrink-0 ${
+                              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono-code text-sm font-semibold shrink-0 ${
                                 needsAttention
                                   ? 'bg-[var(--hw-warning-soft)] text-[var(--hw-warning)]'
                                   : 'bg-[var(--hw-verified-soft)] text-[var(--hw-verified)]'
@@ -921,7 +818,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                           )}
                         </div>
 
-                        <span className="text-xs text-[var(--hw-ink-faint)] shrink-0">
+                        <span className="text-sm text-[var(--hw-ink-faint)] shrink-0">
                           {entry?.phase === 'working'
                             ? 'Signing & broadcasting'
                             : 'Fulfils in the background'}
@@ -936,14 +833,14 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
             {/* Step 3: Fulfilled Orders */}
             {claimedRequests.length > 0 && (
               <section className="space-y-3">
-                <h2 className="text-xs font-semibold uppercase tracking-[0.09em] text-[var(--hw-ink-faint)]">
+                <h2 className="text-sm font-semibold uppercase tracking-[0.09em] text-[var(--hw-ink-faint)]">
                   Fulfilled Orders ({claimedRequests.length})
                 </h2>
                 <div className="space-y-2">
                   {claimedRequests.map((req) => (
                     <div
                       key={req.requestId}
-                      className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] px-5 py-3.5 flex items-center justify-between gap-4 text-xs"
+                      className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] px-5 py-3.5 flex items-center justify-between gap-4 text-sm"
                     >
                       <div className="min-w-0 space-y-1">
                         <div className="flex items-center gap-2 font-semibold text-sm text-[var(--hw-ink)]">
@@ -965,168 +862,6 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
           </div>
         )}
 
-      {/* TAB 2: Moderation Queue */}
-      {activeTab === 'moderation' && (
-        <div className="space-y-4">
-          {!walletStatus && (
-            <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-5 space-y-2.5 max-w-xl">
-              <label className="block text-xs font-semibold text-[var(--hw-ink)]">
-                Remote Storefront Admin Token
-              </label>
-              <div className="flex gap-2">
-                <input
-                  type="password"
-                  value={adminToken}
-                  onChange={(e) => setAdminToken(e.target.value)}
-                  placeholder="Paste HASHWICK_ADMIN_TOKEN to moderate remote indexer"
-                  className="flex-1 rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-3.5 py-2 font-mono-code text-xs text-[var(--hw-ink)]"
-                />
-                <button
-                  onClick={() => void loadOperatorData()}
-                  className="rounded-xl px-4 py-2 text-xs font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] cursor-pointer"
-                >
-                  Load
-                </button>
-              </div>
-            </div>
-          )}
-
-          {loadingMod ? (
-            <div className="py-12 flex items-center justify-center gap-2 text-xs text-[var(--hw-ink-muted)]">
-              <Loader2 className="h-4 w-4 animate-spin" />
-              Loading storefront listings…
-            </div>
-          ) : adminListings.length === 0 ? (
-            <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-10 text-center text-sm text-[var(--hw-ink-muted)]">
-              No indexed listings found. Start the local stack or provide a storefront admin token.
-            </div>
-          ) : (
-            <div className="space-y-3">
-              {adminListings.map((row) => (
-                <div
-                  key={row.listingId}
-                  className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
-                >
-                  <div className="space-y-1.5 min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-base font-bold text-[var(--hw-ink)] truncate">
-                        {row.signedListing.body.title}
-                      </span>
-                      <span
-                        className={`rounded-full px-2.5 py-0.5 font-mono-code text-xs font-semibold ${
-                          row.approvalStatus === 'approved'
-                            ? 'bg-[var(--hw-verified-soft)] text-[var(--hw-verified)]'
-                            : row.approvalStatus === 'pending'
-                              ? 'bg-[var(--hw-accent-soft)] text-[var(--hw-accent)]'
-                              : 'bg-[var(--hw-warning-soft)] text-[var(--hw-warning)]'
-                        }`}
-                      >
-                        {row.approvalStatus}
-                      </span>
-                      {(row.defectReportCount ?? 0) > 0 && (
-                        <span className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono-code text-xs bg-[var(--hw-warning-soft)] text-[var(--hw-warning)]">
-                          <AlertTriangle className="h-3 w-3" />
-                          {row.defectReportCount} report{row.defectReportCount === 1 ? '' : 's'}
-                        </span>
-                      )}
-                    </div>
-                    <div className="font-mono-code text-xs text-[var(--hw-ink-faint)] truncate">
-                      {row.listingId} · rev {row.revision} · fee {row.feePaidSats} sats ·{' '}
-                      {row.signedListing.body.fulfillment.mode}
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-2 shrink-0">
-                    {row.approvalStatus !== 'approved' && (
-                      <button
-                        onClick={() => void handleModerate(row.listingId, 'approved')}
-                        disabled={busyModId === row.listingId}
-                        className="rounded-xl px-3.5 py-2 text-xs font-bold bg-[var(--hw-verified)] text-[#09090d] hover:opacity-90 disabled:opacity-50 cursor-pointer"
-                      >
-                        Approve
-                      </button>
-                    )}
-                    {row.approvalStatus !== 'pending' && (
-                      <button
-                        onClick={() => void handleModerate(row.listingId, 'pending')}
-                        disabled={busyModId === row.listingId}
-                        className="rounded-xl px-3.5 py-2 text-xs font-semibold border border-[var(--hw-border)] bg-[var(--hw-bg)] text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)] cursor-pointer"
-                      >
-                        Hold
-                      </button>
-                    )}
-                    {row.approvalStatus !== 'rejected' && (
-                      <button
-                        onClick={() => void handleModerate(row.listingId, 'rejected')}
-                        disabled={busyModId === row.listingId}
-                        className="rounded-xl px-3.5 py-2 text-xs font-semibold border border-[var(--hw-warning)]/40 bg-[var(--hw-warning-soft)] text-[var(--hw-warning)] hover:opacity-90 cursor-pointer"
-                      >
-                        Reject
-                      </button>
-                    )}
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* TAB 3: PoP Defect Reports */}
-      {activeTab === 'reports' && (
-        <div className="space-y-4">
-          <h2 className="text-xs font-semibold uppercase tracking-[0.09em] text-[var(--hw-ink-faint)]">
-            Defect Reports ({reports.length})
-          </h2>
-
-          {reports.length === 0 ? (
-            <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-10 text-center space-y-2">
-              <ShieldCheck className="h-6 w-6 text-[var(--hw-verified)] mx-auto" />
-              <p className="text-sm font-semibold text-[var(--hw-ink)]">No defect reports filed</p>
-              <p className="text-xs text-[var(--hw-ink-muted)] max-w-md mx-auto">
-                Only buyers who actually funded an on-chain escrow can sign and submit a defect
-                report, preventing review bombing.
-              </p>
-            </div>
-          ) : (
-            <div className="space-y-3">
-              {reports.map((rep) => (
-                <div
-                  key={`${rep.escrowTxId}:${rep.escrowVout}`}
-                  className="rounded-2xl border border-[var(--hw-warning)]/30 bg-[var(--hw-surface)] p-5 space-y-3"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div className="flex items-center gap-2">
-                      <Flag className="h-4 w-4 text-[var(--hw-warning)] shrink-0" />
-                      <span className="text-sm font-bold text-[var(--hw-ink)]">
-                        {rep.listingId}
-                      </span>
-                      <span className="rounded-full px-2.5 py-0.5 font-mono-code text-xs font-semibold bg-[var(--hw-warning-soft)] text-[var(--hw-warning)]">
-                        {rep.reason}
-                      </span>
-                    </div>
-                    <button
-                      onClick={() => void handleModerate(rep.listingId, 'rejected')}
-                      disabled={busyModId === rep.listingId}
-                      className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold bg-[var(--hw-warning-soft)] text-[var(--hw-warning)] border border-[var(--hw-warning)]/40 hover:opacity-90 cursor-pointer"
-                    >
-                      <ShieldAlert className="h-3.5 w-3.5" />
-                      Delist / Reject Listing
-                    </button>
-                  </div>
-                  <p className="text-sm text-[var(--hw-ink-muted)] leading-relaxed">
-                    {rep.details}
-                  </p>
-                  <div className="space-y-1 pt-1">
-                    <CopyableHash label="Escrow tx:" value={rep.escrowTxId} />
-                    <CopyableHash label="Buyer pubkey:" value={rep.buyerBchPubkeyHex} />
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
     </div>
   );
 };

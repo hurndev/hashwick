@@ -65,9 +65,9 @@ export const CopyableHash: React.FC<CopyableHashProps> = ({
       return (
         <div className="rounded-xl bg-[var(--hw-bg)] border border-[var(--hw-border)] px-3.5 py-2.5 flex items-start justify-between gap-3">
           <div className="min-w-0 space-y-0.5">
-            {label && <div className="text-xs text-[var(--hw-ink-faint)]">{label}</div>}
+            {label && <div className="text-sm text-[var(--hw-ink-faint)]">{label}</div>}
             <code
-              className={`block font-mono-code text-xs break-all leading-relaxed ${valueClassName}`}
+              className={`block font-mono-code text-sm break-all leading-relaxed ${valueClassName}`}
             >
               {value}
             </code>
@@ -75,7 +75,7 @@ export const CopyableHash: React.FC<CopyableHashProps> = ({
           <button
             type="button"
             onClick={handleCopy}
-            className="rounded-lg px-2 py-1 text-xs font-medium text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)] hover:bg-[var(--hw-surface-subtle)] inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0"
+            className="rounded-lg px-2 py-1 text-sm font-medium text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)] hover:bg-[var(--hw-surface-subtle)] inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0"
             title="Copy full value"
           >
             {copied ? (
@@ -99,13 +99,13 @@ export const CopyableHash: React.FC<CopyableHashProps> = ({
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             {label && (
-              <span className="text-xs text-[var(--hw-ink-faint)] shrink-0">{label}</span>
+              <span className="text-sm text-[var(--hw-ink-faint)] shrink-0">{label}</span>
             )}
             {!expanded && (
               <button
                 type="button"
                 onClick={handleToggle}
-                className={`font-mono-code text-xs text-left hover:text-[var(--hw-ink)] transition-colors ${valueClassName} ${
+                className={`font-mono-code text-sm text-left hover:text-[var(--hw-ink)] transition-colors ${valueClassName} ${
                   isTruncatable && expandable ? 'cursor-pointer' : 'cursor-default'
                 }`}
                 title={isTruncatable && expandable ? 'Click to expand full value' : value}
@@ -134,7 +134,7 @@ export const CopyableHash: React.FC<CopyableHashProps> = ({
             <button
               type="button"
               onClick={handleCopy}
-              className="rounded-lg px-2 py-1 text-xs font-medium text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)] hover:bg-[var(--hw-surface-subtle)] inline-flex items-center gap-1 transition-colors cursor-pointer"
+              className="rounded-lg px-2 py-1 text-sm font-medium text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)] hover:bg-[var(--hw-surface-subtle)] inline-flex items-center gap-1 transition-colors cursor-pointer"
               title="Copy full value"
             >
               {copied ? (
@@ -153,7 +153,7 @@ export const CopyableHash: React.FC<CopyableHashProps> = ({
         </div>
 
         {expanded && (
-          <code className="block font-mono-code text-xs text-[var(--hw-ink)] break-all leading-relaxed pt-1 border-t border-[var(--hw-border)]/70">
+          <code className="block font-mono-code text-sm text-[var(--hw-ink)] break-all leading-relaxed pt-1 border-t border-[var(--hw-border)]/70">
             {value}
           </code>
         )}
@@ -165,14 +165,14 @@ export const CopyableHash: React.FC<CopyableHashProps> = ({
     return (
       <div className="flex items-start justify-between gap-2 min-w-0">
         <code
-          className={`font-mono-code text-xs break-all leading-relaxed ${valueClassName}`}
+          className={`font-mono-code text-sm break-all leading-relaxed ${valueClassName}`}
         >
           {value}
         </code>
         <button
           type="button"
           onClick={handleCopy}
-          className="rounded-md px-1.5 py-0.5 text-xs font-medium text-[var(--hw-ink-faint)] hover:text-[var(--hw-ink)] hover:bg-[var(--hw-surface-subtle)] inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0"
+          className="rounded-md px-1.5 py-0.5 text-sm font-medium text-[var(--hw-ink-faint)] hover:text-[var(--hw-ink)] hover:bg-[var(--hw-surface-subtle)] inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0"
           title="Copy full value"
         >
           {copied ? (
@@ -191,12 +191,12 @@ export const CopyableHash: React.FC<CopyableHashProps> = ({
   return (
     <div className="space-y-1.5 min-w-0">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
-        {label && <span className="text-xs text-[var(--hw-ink-faint)] shrink-0">{label}</span>}
+        {label && <span className="text-sm text-[var(--hw-ink-faint)] shrink-0">{label}</span>}
         {!expanded && (
           <button
             type="button"
             onClick={handleToggle}
-            className={`font-mono-code text-xs hover:text-[var(--hw-ink)] transition-colors ${valueClassName} ${
+            className={`font-mono-code text-sm hover:text-[var(--hw-ink)] transition-colors ${valueClassName} ${
               isTruncatable && expandable ? 'cursor-pointer' : 'cursor-default'
             }`}
             title={isTruncatable && expandable ? 'Click to expand full value' : value}
@@ -208,7 +208,7 @@ export const CopyableHash: React.FC<CopyableHashProps> = ({
           <button
             type="button"
             onClick={handleCopy}
-            className="rounded-md px-1.5 py-0.5 text-xs font-medium text-[var(--hw-ink-faint)] hover:text-[var(--hw-ink)] hover:bg-[var(--hw-surface-subtle)] inline-flex items-center gap-1 transition-colors cursor-pointer"
+            className="rounded-md px-1.5 py-0.5 text-sm font-medium text-[var(--hw-ink-faint)] hover:text-[var(--hw-ink)] hover:bg-[var(--hw-surface-subtle)] inline-flex items-center gap-1 transition-colors cursor-pointer"
             title="Copy full value"
           >
             {copied ? (
@@ -224,7 +224,7 @@ export const CopyableHash: React.FC<CopyableHashProps> = ({
             <button
               type="button"
               onClick={handleToggle}
-              className="rounded-md px-1.5 py-0.5 text-xs font-medium text-[var(--hw-ink-faint)] hover:text-[var(--hw-ink)] hover:bg-[var(--hw-surface-subtle)] inline-flex items-center transition-colors cursor-pointer"
+              className="rounded-md px-1.5 py-0.5 text-sm font-medium text-[var(--hw-ink-faint)] hover:text-[var(--hw-ink)] hover:bg-[var(--hw-surface-subtle)] inline-flex items-center transition-colors cursor-pointer"
               title={expanded ? 'Collapse' : 'Expand full value'}
               aria-label={expanded ? 'Collapse full value' : 'Expand full value'}
             >
@@ -239,7 +239,7 @@ export const CopyableHash: React.FC<CopyableHashProps> = ({
       </div>
 
       {expanded && (
-        <code className="block rounded-lg bg-[var(--hw-bg)] border border-[var(--hw-border)] px-2.5 py-1.5 font-mono-code text-xs text-[var(--hw-ink)] break-all leading-relaxed">
+        <code className="block rounded-lg bg-[var(--hw-bg)] border border-[var(--hw-border)] px-2.5 py-1.5 font-mono-code text-sm text-[var(--hw-ink)] break-all leading-relaxed">
           {value}
         </code>
       )}

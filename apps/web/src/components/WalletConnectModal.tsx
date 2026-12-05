@@ -173,7 +173,7 @@ export const WalletConnectModal: React.FC<WalletConnectModalProps> = ({
                   <CheckCircle2 className="h-4 w-4" />
                   {connectedWallet.walletName}
                 </span>
-                <span className="rounded-full px-2.5 py-0.5 font-mono-code text-xs bg-[var(--hw-surface)] text-[var(--hw-ink-muted)] border border-[var(--hw-border)]">
+                <span className="rounded-full px-2.5 py-0.5 font-mono-code text-sm bg-[var(--hw-surface)] text-[var(--hw-ink-muted)] border border-[var(--hw-border)]">
                   {connectedWallet.protocol === 'wizardconnect'
                     ? 'WizardConnect'
                     : 'WalletConnect v2'}
@@ -203,7 +203,7 @@ export const WalletConnectModal: React.FC<WalletConnectModalProps> = ({
             <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] p-1">
               <button
                 onClick={() => setTab('wizardconnect')}
-                className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-sm font-semibold transition-colors cursor-pointer ${
                   tab === 'wizardconnect'
                     ? 'bg-[var(--hw-ink)] text-[var(--hw-surface)]'
                     : 'text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)]'
@@ -214,7 +214,7 @@ export const WalletConnectModal: React.FC<WalletConnectModalProps> = ({
               </button>
               <button
                 onClick={() => setTab('wc2')}
-                className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-sm font-semibold transition-colors cursor-pointer ${
                   tab === 'wc2'
                     ? 'bg-[var(--hw-ink)] text-[var(--hw-surface)]'
                     : 'text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)]'
@@ -234,10 +234,10 @@ export const WalletConnectModal: React.FC<WalletConnectModalProps> = ({
                 className="space-y-3 rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] p-4"
               >
                 <div className="space-y-1">
-                  <label className="block text-xs font-semibold text-[var(--hw-ink)]">
+                  <label className="block text-sm font-semibold text-[var(--hw-ink)]">
                     WalletConnect / Reown Project ID
                   </label>
-                  <p className="text-xs text-[var(--hw-ink-muted)] leading-relaxed">
+                  <p className="text-sm text-[var(--hw-ink-muted)] leading-relaxed">
                     Compatible with Cashonize, Paytaca, and Zapit. Set{' '}
                     <code className="font-mono-code">VITE_WC_PROJECT_ID</code> or paste your free
                     Project ID below (or use WizardConnect with zero API key).
@@ -249,12 +249,12 @@ export const WalletConnectModal: React.FC<WalletConnectModalProps> = ({
                     value={wcProjectId}
                     onChange={(e) => setWcProjectId(e.target.value)}
                     placeholder="Paste Reown Project ID…"
-                    className="flex-1 rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface)] px-3 py-2 font-mono-code text-xs text-[var(--hw-ink)] focus:outline-none focus:border-[var(--hw-accent)]"
+                    className="flex-1 rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface)] px-3 py-2 font-mono-code text-sm text-[var(--hw-ink)] focus:outline-none focus:border-[var(--hw-accent)]"
                   />
                   <button
                     type="submit"
                     disabled={pairing || !wcProjectId.trim()}
-                    className="rounded-xl px-4 py-2 text-xs font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-50 cursor-pointer"
+                    className="rounded-xl px-4 py-2 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-50 cursor-pointer"
                   >
                     Pair
                   </button>
@@ -268,7 +268,7 @@ export const WalletConnectModal: React.FC<WalletConnectModalProps> = ({
                   <div className="rounded-xl bg-white p-3">
                     <QrCodeSvg value={qrUri} size={208} />
                   </div>
-                  <div className="inline-flex items-center gap-2 text-xs text-[var(--hw-ink-muted)]">
+                  <div className="inline-flex items-center gap-2 text-sm text-[var(--hw-ink-muted)]">
                     <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--hw-accent)]" />
                     {tab === 'wizardconnect'
                       ? 'Scan with Cashonize / WizardConnect wallet…'
@@ -278,7 +278,7 @@ export const WalletConnectModal: React.FC<WalletConnectModalProps> = ({
 
                 <button
                   onClick={() => void handleCopyUri()}
-                  className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-4 py-2.5 text-xs font-semibold text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)] transition-colors cursor-pointer"
+                  className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-4 py-2.5 text-sm font-semibold text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)] transition-colors cursor-pointer"
                 >
                   {copiedUri ? (
                     <>
@@ -296,12 +296,12 @@ export const WalletConnectModal: React.FC<WalletConnectModalProps> = ({
             )}
 
             {error && (
-              <div className="rounded-xl bg-[var(--hw-warning-soft)] border border-[var(--hw-warning)]/30 px-4 py-3 text-xs text-[var(--hw-warning)]">
+              <div className="rounded-xl bg-[var(--hw-warning-soft)] border border-[var(--hw-warning)]/30 px-4 py-3 text-sm text-[var(--hw-warning)]">
                 {error}
               </div>
             )}
 
-            <p className="text-xs text-[var(--hw-ink-faint)] leading-relaxed">
+            <p className="text-sm text-[var(--hw-ink-faint)] leading-relaxed">
               No connection needed for QR checkout. Connect to publish listings or enable 1-tap
               payments.
             </p>

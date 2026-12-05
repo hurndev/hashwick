@@ -50,6 +50,7 @@ import { CoverArt } from './components/CoverArt';
 import { AboutPage } from './components/AboutPage';
 import { HowItWorksPage } from './components/HowItWorksPage';
 import { ListingPage } from './components/ListingPage';
+import { ModerationPage } from './components/ModerationPage';
 import { PublishPage } from './components/PublishPage';
 import { PurchasesPage } from './components/PurchasesPage';
 import { SellerDashboardPage } from './components/SellerDashboardPage';
@@ -69,6 +70,7 @@ type AppRoute =
   | { page: 'listing'; listingId: string; swapId?: string }
   | { page: 'purchases' }
   | { page: 'seller' }
+  | { page: 'moderation' }
   | { page: 'publish' }
   | { page: 'about' }
   | { page: 'how-it-works' };
@@ -83,6 +85,7 @@ function parseHashRoute(): AppRoute {
   if (clean === '/how-it-works') return { page: 'how-it-works' };
   if (clean === '/purchases') return { page: 'purchases' };
   if (clean === '/seller') return { page: 'seller' };
+  if (clean === '/moderation') return { page: 'moderation' };
   if (clean === '/publish') return { page: 'publish' };
   if (clean.startsWith('/listing/')) {
     const listingId = decodeURIComponent(clean.slice('/listing/'.length));
@@ -105,6 +108,8 @@ function buildHashUrl(route: AppRoute): string {
       return '#/purchases';
     case 'seller':
       return '#/seller';
+    case 'moderation':
+      return '#/moderation';
     case 'publish':
       return '#/publish';
     case 'listing': {
@@ -399,7 +404,7 @@ export const App: React.FC = () => {
 
             <button
               onClick={() => void refreshLiveState()}
-              className="hidden sm:flex items-center gap-2 rounded-lg px-2 py-1.5 text-xs text-[var(--hw-ink-muted)] hover:bg-[var(--hw-surface-subtle)] transition-colors cursor-pointer"
+              className="hidden sm:flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm text-[var(--hw-ink-muted)] hover:bg-[var(--hw-surface-subtle)] transition-colors cursor-pointer"
               title={
                 isLiveBackend && activeBlockHeight !== null
                   ? `${activeNetwork.toUpperCase()} · Block ${activeBlockHeight} · Click to refresh`
@@ -450,7 +455,7 @@ export const App: React.FC = () => {
               <span className="hidden xl:inline">Purchases</span>
               {savedSwapsCount > 0 && (
                 <span
-                  className={`inline-flex min-w-4 h-4 items-center justify-center rounded-full px-1 text-[10px] font-bold leading-none ${
+                  className={`inline-flex min-w-5 h-5 items-center justify-center rounded-full px-1 text-sm font-bold leading-none ${
                     activeAttentionSwaps > 0
                       ? 'bg-[var(--hw-accent)] text-[var(--hw-accent-fg)]'
                       : 'bg-[var(--hw-surface-subtle)] text-[var(--hw-ink-muted)]'
@@ -477,7 +482,7 @@ export const App: React.FC = () => {
               <LayoutDashboard className="h-4 w-4" />
               <span className="hidden sm:inline">Sell</span>
               {pendingManualCount > 0 && (
-                <span className="inline-flex min-w-4 h-4 items-center justify-center rounded-full px-1 text-[10px] font-bold bg-[var(--hw-lime)] text-[var(--hw-lime-fg)] leading-none">
+                <span className="inline-flex min-w-5 h-5 items-center justify-center rounded-full px-1 text-sm font-bold bg-[var(--hw-lime)] text-[var(--hw-lime-fg)] leading-none">
                   {pendingManualCount}
                 </span>
               )}
@@ -498,7 +503,7 @@ export const App: React.FC = () => {
               aria-label={connectedWallet ? 'Wallet details' : 'Connect wallet'}
             >
               <Wallet className="h-4 w-4 shrink-0" />
-              <span className="hidden xl:inline font-mono-code text-xs">
+              <span className="hidden xl:inline font-mono-code text-sm">
                 {connectedWallet
                   ? `${connectedWallet.address.slice(0, 8)}…${connectedWallet.address.slice(-4)}`
                   : 'Wallet'}
@@ -556,14 +561,14 @@ export const App: React.FC = () => {
                 <div className="flex items-center justify-center gap-3 pt-1">
                   <button
                     onClick={() => navigate({ page: 'catalog' })}
-                    className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] cursor-pointer"
+                    className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] cursor-pointer"
                   >
                     <ArrowLeft className="h-3.5 w-3.5" />
                     Back to Marketplace
                   </button>
                   <button
                     onClick={() => navigate({ page: 'purchases' })}
-                    className="rounded-xl px-4 py-2 text-xs font-semibold border border-[var(--hw-border)] bg-[var(--hw-bg)] text-[var(--hw-ink)] cursor-pointer"
+                    className="rounded-xl px-4 py-2 text-sm font-semibold border border-[var(--hw-border)] bg-[var(--hw-bg)] text-[var(--hw-ink)] cursor-pointer"
                   >
                     Open Purchases
                   </button>
@@ -594,6 +599,14 @@ export const App: React.FC = () => {
             requests={liveRequests}
             onOpenWalletConnect={() => setWalletModalOpen(true)}
             onOpenPublish={() => navigate({ page: 'publish' })}
+            onRefresh={refreshLiveState}
+            onBack={() => navigate({ page: 'catalog' })}
+          />
+        )}
+
+        {route.page === 'moderation' && (
+          <ModerationPage
+            walletStatus={walletStatus}
             onRefresh={refreshLiveState}
             onBack={() => navigate({ page: 'catalog' })}
           />
@@ -642,7 +655,7 @@ export const App: React.FC = () => {
                 </p>
               </div>
 
-              <div className="flex flex-wrap gap-2 text-xs font-mono-code text-[var(--hw-ink-muted)]">
+              <div className="flex flex-wrap gap-2 text-sm font-mono-code text-[var(--hw-ink-muted)]">
                 <button
                   onClick={() => navigate({ page: 'how-it-works' })}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--hw-border)] bg-[var(--hw-surface)] px-3 py-1.5 hover:border-[var(--hw-ink)] hover:text-[var(--hw-ink)] transition-colors cursor-pointer"
@@ -707,7 +720,7 @@ export const App: React.FC = () => {
                   <SlidersHorizontal className="h-4 w-4" />
                   <span>Filter</span>
                   {activeFilterCount > 0 && (
-                    <span className="inline-flex items-center justify-center rounded-full px-1.5 py-0.5 text-xs font-bold leading-none bg-[var(--hw-accent)] text-[var(--hw-accent-fg)]">
+                    <span className="inline-flex items-center justify-center rounded-full px-1.5 py-0.5 text-sm font-bold leading-none bg-[var(--hw-accent)] text-[var(--hw-accent-fg)]">
                       {activeFilterCount}
                     </span>
                   )}
@@ -763,7 +776,7 @@ export const App: React.FC = () => {
                             setOnlyInstant(false);
                             setOnlyVerifiedDomain(false);
                           }}
-                          className="w-full rounded-xl px-3 py-2 text-xs font-medium text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)] hover:bg-[var(--hw-surface-subtle)] text-center transition-colors cursor-pointer"
+                          className="w-full rounded-xl px-3 py-2 text-sm font-medium text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)] hover:bg-[var(--hw-surface-subtle)] text-center transition-colors cursor-pointer"
                         >
                           Clear filters
                         </button>
@@ -794,7 +807,7 @@ export const App: React.FC = () => {
 
                   <div className="md:col-span-6 p-5 sm:p-8 flex flex-col justify-between space-y-6">
                     <div className="space-y-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
                         <span className="font-mono-code uppercase tracking-[0.09em] text-[var(--hw-accent)] font-medium">
                           Featured · {featuredListing.category}
                         </span>
@@ -812,18 +825,18 @@ export const App: React.FC = () => {
                         {featuredListing.subtitle}
                       </p>
 
-                      <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
+                      <div className="flex flex-wrap items-center gap-2 pt-1 text-sm">
                         <span className="font-medium text-[var(--hw-ink)]">
                           {featuredListing.creatorName}
                         </span>
                         {featuredListing.verifiedDomain && (
-                          <span className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 bg-[var(--hw-verified-soft)] text-[var(--hw-verified)] text-xs font-medium">
+                          <span className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 bg-[var(--hw-verified-soft)] text-[var(--hw-verified)] text-sm font-medium">
                             <Globe className="h-3 w-3" />
                             {featuredListing.verifiedDomain}
                           </span>
                         )}
                         {(featuredListing.defectReportCount ?? 0) > 0 && (
-                          <span className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 bg-[var(--hw-warning-soft)] text-[var(--hw-warning)] text-xs font-mono-code">
+                          <span className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 bg-[var(--hw-warning-soft)] text-[var(--hw-warning)] text-sm font-mono-code">
                             <AlertTriangle className="h-3 w-3" />
                             {featuredListing.defectReportCount} PoP report
                           </span>
@@ -832,20 +845,20 @@ export const App: React.FC = () => {
                     </div>
 
                     <div className="space-y-3">
-                      <div className="font-mono-code text-xs text-[var(--hw-ink-faint)]">
+                      <div className="font-mono-code text-sm text-[var(--hw-ink-faint)]">
                         {featuredListing.fileSize} · {featuredListing.formatSummary}
                       </div>
                       <div className="pt-4 border-t border-[var(--hw-border)] flex flex-wrap items-center justify-between gap-4">
                         <div className="flex items-center gap-2.5">
-                          <span className="inline-flex items-center rounded-full px-3 py-1 font-mono-code text-xs font-bold leading-none bg-[var(--hw-lime)] text-[var(--hw-lime-fg)]">
+                          <span className="inline-flex items-center rounded-full px-3 py-1 font-mono-code text-sm font-bold leading-none bg-[var(--hw-lime)] text-[var(--hw-lime-fg)]">
                             {featuredListing.priceBch} BCH
                           </span>
-                          <span className="font-mono-code text-xs text-[var(--hw-ink-muted)]">
+                          <span className="font-mono-code text-sm text-[var(--hw-ink-muted)]">
                             ≈ ${featuredListing.priceUsd.toFixed(2)}
                           </span>
                         </div>
 
-                        <span className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] group-hover:bg-[var(--hw-accent-hover)] transition-colors">
+                        <span className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] group-hover:bg-[var(--hw-accent-hover)] transition-colors">
                           View
                           <ArrowUpRight className="h-3.5 w-3.5" />
                         </span>
@@ -860,7 +873,7 @@ export const App: React.FC = () => {
             {(gridListings.length > 0 || !showSpotlight) && (
             <section className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-xs font-semibold uppercase tracking-[0.09em] text-[var(--hw-ink-faint)]">
+                <h2 className="text-sm font-semibold uppercase tracking-[0.09em] text-[var(--hw-ink-faint)]">
                   {showSpotlight
                     ? 'Recent Releases'
                     : `Matching Releases (${filteredListings.length})`}
@@ -896,7 +909,7 @@ export const App: React.FC = () => {
                       setOnlyInstant(false);
                       setOnlyVerifiedDomain(false);
                     }}
-                    className="text-xs font-medium text-[var(--hw-accent)] hover:underline cursor-pointer"
+                    className="text-sm font-medium text-[var(--hw-accent)] hover:underline cursor-pointer"
                   >
                     Clear filters
                   </button>
@@ -918,11 +931,11 @@ export const App: React.FC = () => {
                           variant={item.coverVariant}
                           className="w-full h-full group-hover:scale-[1.03] transition-transform duration-500"
                         />
-                        <span className="absolute top-3 left-3 rounded-md bg-black/70 backdrop-blur-sm px-2 py-0.5 text-xs font-medium text-white">
+                        <span className="absolute top-3 left-3 rounded-md bg-black/70 backdrop-blur-sm px-2 py-0.5 text-sm font-medium text-white">
                           {item.category}
                         </span>
                         <span
-                          className={`absolute top-3 right-3 inline-flex items-center gap-1 rounded-lg px-2.5 py-1 backdrop-blur-md font-mono-code text-[11px] font-semibold leading-none shadow-sm ${
+                          className={`absolute top-3 right-3 inline-flex items-center gap-1 rounded-lg px-2.5 py-1 backdrop-blur-md font-mono-code text-sm font-semibold leading-none shadow-sm ${
                             item.fulfillment.kind === 'instant'
                               ? 'bg-emerald-950/85 text-emerald-300'
                               : item.fulfillment.kind === 'next-block'
@@ -941,7 +954,7 @@ export const App: React.FC = () => {
                           {item.fulfillment.badgeLabel}
                         </span>
                         {(item.defectReportCount ?? 0) > 0 && (
-                          <span className="absolute bottom-3 right-3 inline-flex items-center gap-1 rounded-md bg-black/80 backdrop-blur-sm px-2 py-0.5 text-xs font-mono-code font-semibold text-[var(--hw-warning)]">
+                          <span className="absolute bottom-3 right-3 inline-flex items-center gap-1 rounded-md bg-black/80 backdrop-blur-sm px-2 py-0.5 text-sm font-mono-code font-semibold text-[var(--hw-warning)]">
                             <AlertTriangle className="h-3 w-3" />
                             {item.defectReportCount}
                           </span>
@@ -954,7 +967,7 @@ export const App: React.FC = () => {
                             {item.title}
                           </h3>
 
-                          <div className="flex items-center gap-2 text-xs min-w-0">
+                          <div className="flex items-center gap-2 text-sm min-w-0">
                             <span className="font-medium text-[var(--hw-ink-muted)] truncate">
                               {item.creatorName}
                             </span>
@@ -975,16 +988,16 @@ export const App: React.FC = () => {
                         </div>
 
                         <div className="space-y-3">
-                          <div className="font-mono-code text-xs text-[var(--hw-ink-faint)] truncate">
+                          <div className="font-mono-code text-sm text-[var(--hw-ink-faint)] truncate">
                             {item.fileSize} · {item.formatSummary}
                           </div>
 
                           <div className="pt-3 border-t border-[var(--hw-border)] flex items-center justify-between gap-2">
                             <div className="flex items-center gap-2">
-                              <span className="inline-flex items-center rounded-full px-3 py-1 font-mono-code text-xs font-bold leading-none bg-[var(--hw-lime)] text-[var(--hw-lime-fg)]">
+                              <span className="inline-flex items-center rounded-full px-3 py-1 font-mono-code text-sm font-bold leading-none bg-[var(--hw-lime)] text-[var(--hw-lime-fg)]">
                                 {item.priceBch} BCH
                               </span>
-                              <span className="font-mono-code text-xs text-[var(--hw-ink-muted)]">
+                              <span className="font-mono-code text-sm text-[var(--hw-ink-muted)]">
                                 ${item.priceUsd.toFixed(2)}
                               </span>
                             </div>

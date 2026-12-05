@@ -72,14 +72,14 @@ const FlowNode: React.FC<FlowNodeProps> = ({ actor, icon: Icon, title, body, for
           <h3 className="text-sm sm:text-base font-bold text-[var(--hw-ink)]">{title}</h3>
         </div>
         <span
-          className={`rounded-full px-2.5 py-0.5 font-mono-code text-xs font-semibold ${style.badge}`}
+          className={`rounded-full px-2.5 py-0.5 font-mono-code text-sm font-semibold ${style.badge}`}
         >
           {style.label}
         </span>
       </div>
       <p className="text-sm leading-relaxed text-[var(--hw-ink-muted)]">{body}</p>
       {formula && (
-        <div className="rounded-xl bg-[var(--hw-bg)] border border-[var(--hw-border)] px-3 py-2 font-mono-code text-xs text-[var(--hw-ink)] overflow-x-auto">
+        <div className="rounded-xl bg-[var(--hw-bg)] border border-[var(--hw-border)] px-3 py-2 font-mono-code text-sm text-[var(--hw-ink)] overflow-x-auto">
           {formula}
         </div>
       )}
@@ -91,7 +91,7 @@ const FlowArrow: React.FC<{ label?: string }> = ({ label }) => (
   <div className="flex flex-col items-center py-1.5 select-none">
     <div className="h-5 w-px bg-[var(--hw-border-strong)]" />
     {label && (
-      <span className="my-1 rounded-full border border-[var(--hw-border)] bg-[var(--hw-surface)] px-3 py-0.5 font-mono-code text-xs text-[var(--hw-ink-muted)]">
+      <span className="my-1 rounded-full border border-[var(--hw-border)] bg-[var(--hw-surface)] px-3 py-0.5 font-mono-code text-sm text-[var(--hw-ink-muted)]">
         {label}
       </span>
     )}
@@ -140,7 +140,7 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
           <div className="inline-flex rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-1">
             <button
               onClick={() => setFlowMode('instant')}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-semibold transition-colors cursor-pointer ${
                 flowMode === 'instant'
                   ? 'bg-[var(--hw-ink)] text-[var(--hw-surface)]'
                   : 'text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)]'
@@ -151,7 +151,7 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
             </button>
             <button
               onClick={() => setFlowMode('manual')}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-semibold transition-colors cursor-pointer ${
                 flowMode === 'manual'
                   ? 'bg-[var(--hw-ink)] text-[var(--hw-surface)]'
                   : 'text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)]'
@@ -166,7 +166,7 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
 
       {/* PHASE 1: PUBLISH */}
       <section className="space-y-4">
-        <div className="text-xs font-mono-code font-semibold uppercase tracking-[0.1em] text-[var(--hw-ink-faint)]">
+        <div className="text-sm font-mono-code font-semibold uppercase tracking-[0.1em] text-[var(--hw-ink-faint)]">
           Phase 1 · Publish Once (No Server Required)
         </div>
 
@@ -201,7 +201,7 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
 
       {/* PHASE 2: BLIND PQ-SEALED MAILBOX */}
       <section className="space-y-4">
-        <div className="text-xs font-mono-code font-semibold uppercase tracking-[0.1em] text-[var(--hw-ink-faint)]">
+        <div className="text-sm font-mono-code font-semibold uppercase tracking-[0.1em] text-[var(--hw-ink-faint)]">
           Phase 2 · Blind Post-Quantum Sealed Offer (Before Payment)
         </div>
 
@@ -276,7 +276,7 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
 
       {/* PHASE 3: LOCK ESCROW */}
       <section className="space-y-4">
-        <div className="text-xs font-mono-code font-semibold uppercase tracking-[0.1em] text-[var(--hw-ink-faint)]">
+        <div className="text-sm font-mono-code font-semibold uppercase tracking-[0.1em] text-[var(--hw-ink-faint)]">
           Phase 3 · Lock BCH in Smart-Contract Escrow
         </div>
 
@@ -295,10 +295,10 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
       <div className="flex flex-col items-center pt-1">
         <div className="h-5 w-px bg-[var(--hw-border-strong)]" />
         <div className="rounded-2xl border-2 border-[var(--hw-border-strong)] bg-[var(--hw-surface)] px-5 py-2.5 text-center shadow-sm">
-          <div className="font-mono-code text-xs font-bold uppercase tracking-wider text-[var(--hw-ink)]">
+          <div className="font-mono-code text-sm font-bold uppercase tracking-wider text-[var(--hw-ink)]">
             Two Enforced Outcomes
           </div>
-          <div className="text-xs text-[var(--hw-ink-muted)] mt-0.5">
+          <div className="text-sm text-[var(--hw-ink-muted)] mt-0.5">
             Bitcoin Cash enforces that exactly one path executes
           </div>
         </div>
@@ -327,7 +327,7 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
       <section className="grid grid-cols-1 md:grid-cols-2 gap-6 items-start">
         {/* LEFT BRANCH: HAPPY PATH */}
         <div className="rounded-2xl border border-[var(--hw-verified)]/40 bg-[var(--hw-verified-soft)]/25 p-5 space-y-2">
-          <div className="inline-flex items-center gap-2 text-xs font-mono-code font-bold uppercase tracking-wider text-[var(--hw-verified)] pb-1">
+          <div className="inline-flex items-center gap-2 text-sm font-mono-code font-bold uppercase tracking-wider text-[var(--hw-verified)] pb-1">
             <CheckCircle2 className="h-4 w-4" />
             Path A · Seller Claims Payment
           </div>
@@ -371,7 +371,7 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
 
         {/* RIGHT BRANCH: REFUND PATH */}
         <div className="rounded-2xl border border-[var(--hw-warning)]/40 bg-[var(--hw-warning-soft)]/25 p-5 space-y-2">
-          <div className="inline-flex items-center gap-2 text-xs font-mono-code font-bold uppercase tracking-wider text-[var(--hw-warning)] pb-1">
+          <div className="inline-flex items-center gap-2 text-sm font-mono-code font-bold uppercase tracking-wider text-[var(--hw-warning)] pb-1">
             <RotateCcw className="h-4 w-4" />
             Path B · Seller Never Claims
           </div>
@@ -407,7 +407,7 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
 
       {/* Compact Cryptographic Primitives Reference */}
       <section className="space-y-4 pt-4 border-t border-[var(--hw-border)]">
-        <h2 className="text-xs font-mono-code font-semibold uppercase tracking-[0.1em] text-[var(--hw-ink-faint)]">
+        <h2 className="text-sm font-mono-code font-semibold uppercase tracking-[0.1em] text-[var(--hw-ink-faint)]">
           Cryptographic Stack
         </h2>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -439,11 +439,11 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="text-sm font-bold text-[var(--hw-ink)]">{item.name}</span>
-                <span className="font-mono-code text-xs text-[var(--hw-accent)]">
+                <span className="font-mono-code text-sm text-[var(--hw-accent)]">
                   {item.tag}
                 </span>
               </div>
-              <p className="text-xs leading-relaxed text-[var(--hw-ink-muted)]">{item.desc}</p>
+              <p className="text-sm leading-relaxed text-[var(--hw-ink-muted)]">{item.desc}</p>
             </div>
           ))}
         </div>

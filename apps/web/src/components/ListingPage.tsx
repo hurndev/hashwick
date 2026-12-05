@@ -1035,7 +1035,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
 
         {(listing.defectReportCount ?? 0) > 0 && (
           <span
-            className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 bg-[var(--hw-warning-soft)] text-[var(--hw-warning)] font-mono-code text-xs font-semibold"
+            className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 bg-[var(--hw-warning-soft)] text-[var(--hw-warning)] font-mono-code text-sm font-semibold"
             title="Verified Proof-of-Purchase defect reports filed by buyers"
           >
             <AlertTriangle className="h-3.5 w-3.5" />
@@ -1054,7 +1054,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
           </div>
 
           <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-5 space-y-3">
-            <h3 className="text-xs font-semibold uppercase tracking-[0.08em] text-[var(--hw-ink-faint)]">
+            <h3 className="text-sm font-semibold uppercase tracking-[0.08em] text-[var(--hw-ink-faint)]">
               Included files
             </h3>
             <ul className="space-y-2.5 text-sm text-[var(--hw-ink-muted)]">
@@ -1090,24 +1090,24 @@ export const ListingPage: React.FC<ListingPageProps> = ({
             <div className="space-y-3">
               <div className="flex flex-wrap items-center gap-2">
                 {fulfillment.kind === 'instant' && (
-                  <span className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 bg-[var(--hw-verified-soft)] text-[var(--hw-verified)] text-xs font-semibold">
+                  <span className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 bg-[var(--hw-verified-soft)] text-[var(--hw-verified)] text-sm font-semibold">
                     <Zap className="h-3.5 w-3.5" />
                     Instant delivery
                   </span>
                 )}
                 {fulfillment.kind === 'next-block' && (
-                  <span className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 bg-[var(--hw-accent-soft)] text-[var(--hw-accent)] text-xs font-semibold">
+                  <span className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 bg-[var(--hw-accent-soft)] text-[var(--hw-accent)] text-sm font-semibold">
                     <Clock className="h-3.5 w-3.5" />
                     Automated · 1 block
                   </span>
                 )}
                 {fulfillment.kind === 'manual' && (
-                  <span className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 bg-[var(--hw-warning-soft)] text-[var(--hw-warning)] text-xs font-semibold">
+                  <span className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 bg-[var(--hw-warning-soft)] text-[var(--hw-warning)] text-sm font-semibold">
                     <Hourglass className="h-3.5 w-3.5" />
                     Manual · {fulfillment.typicalWait}
                   </span>
                 )}
-                <span className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 bg-[var(--hw-surface-subtle)] text-[var(--hw-ink-muted)] text-xs">
+                <span className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 bg-[var(--hw-surface-subtle)] text-[var(--hw-ink-muted)] text-sm">
                   <RotateCcw className="h-3 w-3 text-[var(--hw-verified)]" />
                   Refund after {fulfillment.refundAfterLabel}
                 </span>
@@ -1124,7 +1124,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                 <span className="font-semibold text-[var(--hw-ink)]">{listing.creatorName}</span>
                 {listing.verifiedDomain && (
                   <span
-                    className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 bg-[var(--hw-verified-soft)] text-[var(--hw-verified)] text-xs font-medium"
+                    className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 bg-[var(--hw-verified-soft)] text-[var(--hw-verified)] text-sm font-medium"
                     title="Verified via /.well-known/hashwick.json signed by ML-DSA-65"
                   >
                     <Globe className="h-3.5 w-3.5" />
@@ -1168,7 +1168,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                   {liveSwap?.isOnChainChipnet && liveSwap.buyerPrivkeyHex && (
                     <button
                       onClick={handleDownloadRecoveryReceipt}
-                      className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium border border-[var(--hw-border)] bg-[var(--hw-bg)] text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)] transition-colors cursor-pointer"
+                      className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm font-medium border border-[var(--hw-border)] bg-[var(--hw-bg)] text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)] transition-colors cursor-pointer"
                       title="Download a JSON backup of your browser refund key so you can still claim a refund or decrypt your file if you clear browser data"
                     >
                       <FileKey2 className="h-3.5 w-3.5 text-[var(--hw-accent)]" />
@@ -1177,7 +1177,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                   )}
                   <button
                     onClick={handleCloseCheckout}
-                    className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium border border-[var(--hw-border)] bg-[var(--hw-bg)] text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)] transition-colors cursor-pointer"
+                    className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-sm font-medium border border-[var(--hw-border)] bg-[var(--hw-bg)] text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)] transition-colors cursor-pointer"
                     title={
                       liveSwap?.fundTxId ||
                       stage === 'settling' ||
@@ -1201,7 +1201,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
               </div>
 
               {/* Step progress bar */}
-              <div className="grid grid-cols-3 gap-2 text-xs font-mono-code">
+              <div className="grid grid-cols-3 gap-2 text-sm font-mono-code">
                 {[
                   { id: 'negotiating', label: '1. Verify Proof' },
                   { id: 'funding', label: '2. Lock Escrow' },
@@ -1254,7 +1254,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
               {stage === 'negotiating' && (
                 <div className="py-3 text-sm text-[var(--hw-ink-muted)] space-y-2.5">
                   {wasmError ? (
-                    <div className="rounded-xl bg-[var(--hw-warning-soft)] border border-[var(--hw-warning)]/30 p-4 text-xs text-[var(--hw-warning)] space-y-2.5">
+                    <div className="rounded-xl bg-[var(--hw-warning-soft)] border border-[var(--hw-warning)]/30 p-4 text-sm text-[var(--hw-warning)] space-y-2.5">
                       <div className="font-semibold">Checkout negotiation failed:</div>
                       <div>{wasmError}</div>
                       <button
@@ -1287,19 +1287,19 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                     <strong className="text-[var(--hw-ink)]">Purchases</strong>.
                   </p>
                   {wasmError && (
-                    <div className="rounded-xl bg-[var(--hw-warning-soft)] border border-[var(--hw-warning)]/30 px-3.5 py-2.5 text-xs text-[var(--hw-warning)]">
+                    <div className="rounded-xl bg-[var(--hw-warning-soft)] border border-[var(--hw-warning)]/30 px-3.5 py-2.5 text-sm text-[var(--hw-warning)]">
                       {wasmError}
                     </div>
                   )}
                   <div className="flex flex-wrap items-center gap-3 pt-0.5">
-                    <div className="inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-semibold bg-[var(--hw-warning-soft)] border border-[var(--hw-warning)]/30 text-[var(--hw-warning)]">
+                    <div className="inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold bg-[var(--hw-warning-soft)] border border-[var(--hw-warning)]/30 text-[var(--hw-warning)]">
                       <span className="h-2 w-2 rounded-full bg-[var(--hw-warning)] animate-pulse shrink-0" />
                       Listening for sealed offer…
                     </div>
                     {hasDevWallet && (
                       <button
                         onClick={() => onOpenSellerDash?.()}
-                        className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-bold bg-[var(--hw-verified)] text-[#09090d] hover:opacity-90 cursor-pointer"
+                        className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-sm font-bold bg-[var(--hw-verified)] text-[#09090d] hover:opacity-90 cursor-pointer"
                       >
                         <CheckCircle2 className="h-3.5 w-3.5" />
                         Approve in Seller Dashboard
@@ -1322,14 +1322,14 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                     />
                   </div>
                   <div className="sm:col-span-8 space-y-3.5">
-                    <div className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--hw-verified)]">
+                    <div className="inline-flex items-center gap-1.5 text-sm font-medium text-[var(--hw-verified)]">
                       <CheckCircle2 className="h-4 w-4 shrink-0" />
                       <span>
                         {liveSwap ? `Proof verified (${liveSwap.verifyMs} ms)` : 'Proof verified'}
                       </span>
                     </div>
                     {wasmError && (
-                      <div className="rounded-lg bg-[var(--hw-warning-soft)] border border-[var(--hw-warning)]/30 px-3 py-2 text-xs text-[var(--hw-warning)]">
+                      <div className="rounded-lg bg-[var(--hw-warning-soft)] border border-[var(--hw-warning)]/30 px-3 py-2 text-sm text-[var(--hw-warning)]">
                         {wasmError}
                       </div>
                     )}
@@ -1351,7 +1351,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                     <div className="flex flex-wrap items-center gap-3 pt-0.5">
                       {liveSwap?.isOnChainChipnet ? (
                         <>
-                          <div className="inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-semibold bg-[var(--hw-verified-soft)] border border-[var(--hw-verified)]/30 text-[var(--hw-verified)]">
+                          <div className="inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold bg-[var(--hw-verified-soft)] border border-[var(--hw-verified)]/30 text-[var(--hw-verified)]">
                             <span className="h-2 w-2 rounded-full bg-[var(--hw-verified)] animate-pulse shrink-0" />
                             Waiting for your payment…
                           </div>
@@ -1359,7 +1359,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                             <button
                               onClick={() => void handleFundWithConnectedWallet()}
                               disabled={payingBusy}
-                              className="inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-60 transition-colors cursor-pointer"
+                              className="inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-60 transition-colors cursor-pointer"
                             >
                               <Wallet className="h-3.5 w-3.5" />
                               {payingBusy && paymentPhase !== 'idle'
@@ -1373,7 +1373,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                             <button
                               onClick={() => void handleFundOnChainOrSimulate()}
                               disabled={payingBusy}
-                              className="inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-semibold border border-[var(--hw-border-strong)] bg-[var(--hw-surface-subtle)] text-[var(--hw-ink)] hover:border-[var(--hw-accent)] disabled:opacity-60 transition-colors cursor-pointer"
+                              className="inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold border border-[var(--hw-border-strong)] bg-[var(--hw-surface-subtle)] text-[var(--hw-ink)] hover:border-[var(--hw-accent)] disabled:opacity-60 transition-colors cursor-pointer"
                             >
                               {payingBusy
                                 ? 'Sending from Dev Wallet…'
@@ -1385,7 +1385,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                         <button
                           onClick={() => void handleFundOnChainOrSimulate()}
                           disabled={payingBusy}
-                          className="inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-60 transition-colors cursor-pointer"
+                          className="inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-60 transition-colors cursor-pointer"
                         >
                           Simulate BCH Payment
                         </button>
@@ -1393,7 +1393,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                     </div>
                     {payingBusy && paymentPhase !== 'idle' && connectedWallet && (
                       <div
-                        className="flex items-start gap-2 text-xs text-[var(--hw-ink-muted)]"
+                        className="flex items-start gap-2 text-sm text-[var(--hw-ink-muted)]"
                         role="status"
                         aria-live="polite"
                       >
@@ -1426,7 +1426,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                         value={liveSwap.fundTxId}
                         valueClassName="text-[var(--hw-ink)]"
                       />
-                      <div className="flex items-center justify-between gap-2 font-mono-code text-xs">
+                      <div className="flex items-center justify-between gap-2 font-mono-code text-sm">
                         <span className="text-[var(--hw-ink-faint)]">Confirmations</span>
                         <span className="text-[var(--hw-verified)]">
                           {escrowStatus?.confirmations ?? 0} / 1
@@ -1434,7 +1434,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                       </div>
                     </div>
                   )}
-                  <div className="inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold bg-[var(--hw-accent-soft)] border border-[var(--hw-accent)]/30 text-[var(--hw-accent)]">
+                  <div className="inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold bg-[var(--hw-accent-soft)] border border-[var(--hw-accent)]/30 text-[var(--hw-accent)]">
                     <span className="h-2 w-2 rounded-full bg-[var(--hw-accent)] animate-pulse shrink-0" />
                     Watching for 1 confirmation…
                   </div>
@@ -1452,7 +1452,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                           : 'Payment received — waiting for 1 block confirmation…'}
                       </p>
                       {wasmError && (
-                        <div className="rounded-xl bg-[var(--hw-warning-soft)] border border-[var(--hw-warning)]/30 p-3.5 text-xs text-[var(--hw-warning)]">
+                        <div className="rounded-xl bg-[var(--hw-warning-soft)] border border-[var(--hw-warning)]/30 p-3.5 text-sm text-[var(--hw-warning)]">
                           {wasmError}
                         </div>
                       )}
@@ -1474,7 +1474,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                       </p>
 
                       {liveSwap?.isOnChainChipnet && escrowStatus && (
-                        <div className="rounded-xl bg-[var(--hw-bg)] border border-[var(--hw-border)] px-3.5 py-2.5 font-mono-code text-xs flex flex-wrap items-center justify-between gap-2 text-[var(--hw-ink-muted)]">
+                        <div className="rounded-xl bg-[var(--hw-bg)] border border-[var(--hw-border)] px-3.5 py-2.5 font-mono-code text-sm flex flex-wrap items-center justify-between gap-2 text-[var(--hw-ink-muted)]">
                           <span>
                             Refund timer: {escrowStatus.confirmations} /{' '}
                             {fulfillment.refundTimeoutBlocks} blocks
@@ -1494,7 +1494,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                       )}
 
                       {wasmError && (
-                        <div className="rounded-xl bg-[var(--hw-warning-soft)] border border-[var(--hw-warning)]/30 px-3.5 py-2.5 text-xs text-[var(--hw-warning)]">
+                        <div className="rounded-xl bg-[var(--hw-warning-soft)] border border-[var(--hw-warning)]/30 px-3.5 py-2.5 text-sm text-[var(--hw-warning)]">
                           {wasmError}
                         </div>
                       )}
@@ -1505,7 +1505,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                             {hasDevWallet && (
                               <button
                                 onClick={() => onOpenSellerDash?.()}
-                                className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold bg-[var(--hw-verified)] text-[#09090d] hover:opacity-90 cursor-pointer"
+                                className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-bold bg-[var(--hw-verified)] text-[#09090d] hover:opacity-90 cursor-pointer"
                               >
                                 <CheckCircle2 className="h-3.5 w-3.5" />
                                 Claim in Seller Dashboard
@@ -1516,7 +1516,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                               disabled={
                                 refundBusy || (escrowStatus ? !escrowStatus.canRefund : false)
                               }
-                              className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold border border-[var(--hw-border-strong)] bg-[var(--hw-surface-subtle)] text-[var(--hw-ink)] hover:border-[var(--hw-warning)] disabled:opacity-50 cursor-pointer"
+                              className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-semibold border border-[var(--hw-border-strong)] bg-[var(--hw-surface-subtle)] text-[var(--hw-ink)] hover:border-[var(--hw-warning)] disabled:opacity-50 cursor-pointer"
                             >
                               <RotateCcw className="h-3.5 w-3.5 text-[var(--hw-warning)]" />
                               {refundBusy
@@ -1530,14 +1530,14 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                           <>
                             <button
                               onClick={() => setStage('unlocked')}
-                              className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold bg-[var(--hw-verified)] text-[#09090d] hover:opacity-90 cursor-pointer"
+                              className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-bold bg-[var(--hw-verified)] text-[#09090d] hover:opacity-90 cursor-pointer"
                             >
                               <CheckCircle2 className="h-3.5 w-3.5" />
                               Simulate Seller Filling Order
                             </button>
                             <button
                               onClick={() => setStage('refunded')}
-                              className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold border border-[var(--hw-border-strong)] bg-[var(--hw-surface-subtle)] text-[var(--hw-ink)] hover:border-[var(--hw-warning)] cursor-pointer"
+                              className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-semibold border border-[var(--hw-border-strong)] bg-[var(--hw-surface-subtle)] text-[var(--hw-ink)] hover:border-[var(--hw-warning)] cursor-pointer"
                             >
                               <RotateCcw className="h-3.5 w-3.5 text-[var(--hw-warning)]" />
                               Simulate {fulfillment.refundAfterLabel} Timeout Refund
@@ -1548,7 +1548,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
 
                       {liveSwap?.isOnChainChipnet && escrowStatus?.canRefund && (
                         <div className="pt-1">
-                          <label className="block text-xs text-[var(--hw-ink-muted)] mb-1">
+                          <label className="block text-sm text-[var(--hw-ink-muted)] mb-1">
                             Refund destination address (optional — defaults to local wallet)
                           </label>
                           <input
@@ -1556,7 +1556,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                             value={refundAddressInput}
                             onChange={(e) => setRefundAddressInput(e.target.value)}
                             placeholder="bchtest:q... or bitcoincash:q..."
-                            className="w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-3.5 py-2 font-mono-code text-xs text-[var(--hw-ink)]"
+                            className="w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-3.5 py-2 font-mono-code text-sm text-[var(--hw-ink)]"
                           />
                         </div>
                       )}
@@ -1575,7 +1575,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                     <RotateCcw className="h-4 w-4 shrink-0" />
                     Escrow refunded — 100% of your BCH returned unilaterally
                   </div>
-                  <p className="text-xs sm:text-sm text-[var(--hw-ink-muted)] leading-relaxed">
+                  <p className="text-sm text-[var(--hw-ink-muted)] leading-relaxed">
                     Because {listing.creatorName} did not claim the escrow before the{' '}
                     <code className="font-mono-code">
                       {fulfillment.refundTimeoutBlocks}-block
@@ -1614,27 +1614,27 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                       value={mockPreimage}
                       valueClassName="text-[var(--hw-ink)]"
                     />
-                    <div className="font-mono-code text-xs text-[var(--hw-ink-muted)]">
+                    <div className="font-mono-code text-sm text-[var(--hw-ink-muted)]">
                       <span className="text-[var(--hw-ink-faint)]">K_master: </span>
                       Verified against h_master ✓
                     </div>
                   </div>
                   {wasmError && (
-                    <div className="rounded-xl bg-[var(--hw-warning-soft)] border border-[var(--hw-warning)]/30 px-3.5 py-2.5 text-xs text-[var(--hw-warning)]">
+                    <div className="rounded-xl bg-[var(--hw-warning-soft)] border border-[var(--hw-warning)]/30 px-3.5 py-2.5 text-sm text-[var(--hw-warning)]">
                       {wasmError}
                     </div>
                   )}
                   <div className="flex flex-wrap items-center gap-2.5">
                     <button
                       onClick={handleDownloadDecrypted}
-                      className="inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-xs font-bold bg-[var(--hw-verified)] text-[#09090d] hover:opacity-90 transition-opacity cursor-pointer"
+                      className="inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-bold bg-[var(--hw-verified)] text-[#09090d] hover:opacity-90 transition-opacity cursor-pointer"
                     >
                       <Download className="h-4 w-4" />
                       Download Decrypted File ({listing.fileSize})
                     </button>
                     <button
                       onClick={() => setShowReportForm(!showReportForm)}
-                      className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2.5 text-xs font-medium text-[var(--hw-ink-muted)] border border-[var(--hw-border)] hover:text-[var(--hw-ink)] bg-[var(--hw-surface-subtle)] cursor-pointer"
+                      className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2.5 text-sm font-medium text-[var(--hw-ink-muted)] border border-[var(--hw-border)] hover:text-[var(--hw-ink)] bg-[var(--hw-surface-subtle)] cursor-pointer"
                     >
                       <Flag className="h-3.5 w-3.5" />
                       Report Defect (PoP Verified)
@@ -1647,16 +1647,16 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                       className="rounded-xl border border-[var(--hw-border-strong)] bg-[var(--hw-bg)] p-4 space-y-3"
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-semibold text-[var(--hw-ink)]">
+                        <span className="text-sm font-semibold text-[var(--hw-ink)]">
                           Submit Proof-of-Purchase Defect Report
                         </span>
-                        <span className="font-mono-code text-xs text-[var(--hw-ink-faint)]">
+                        <span className="font-mono-code text-sm text-[var(--hw-ink-faint)]">
                           1 report per funded escrow
                         </span>
                       </div>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div>
-                          <label className="block text-xs text-[var(--hw-ink-muted)] mb-1">
+                          <label className="block text-sm text-[var(--hw-ink-muted)] mb-1">
                             Defect type
                           </label>
                           <select
@@ -1666,7 +1666,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                                 e.target.value as 'corrupted' | 'misrepresented' | 'empty' | 'other',
                               )
                             }
-                            className="w-full rounded-lg border border-[var(--hw-border)] bg-[var(--hw-surface)] px-3 py-2 text-xs text-[var(--hw-ink)]"
+                            className="w-full rounded-lg border border-[var(--hw-border)] bg-[var(--hw-surface)] px-3 py-2 text-sm text-[var(--hw-ink)]"
                           >
                             <option value="corrupted">Corrupted / unreadable file</option>
                             <option value="misrepresented">Misrepresented contents</option>
@@ -1675,7 +1675,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                           </select>
                         </div>
                         <div>
-                          <label className="block text-xs text-[var(--hw-ink-muted)] mb-1">
+                          <label className="block text-sm text-[var(--hw-ink-muted)] mb-1">
                             Details for storefront moderators
                           </label>
                           <input
@@ -1683,7 +1683,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                             value={reportDetails}
                             onChange={(e) => setReportDetails(e.target.value)}
                             placeholder="Describe what was wrong with the decrypted archive…"
-                            className="w-full rounded-lg border border-[var(--hw-border)] bg-[var(--hw-surface)] px-3 py-2 text-xs text-[var(--hw-ink)]"
+                            className="w-full rounded-lg border border-[var(--hw-border)] bg-[var(--hw-surface)] px-3 py-2 text-sm text-[var(--hw-ink)]"
                           />
                         </div>
                       </div>
@@ -1691,14 +1691,14 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                         <button
                           type="button"
                           onClick={() => setShowReportForm(false)}
-                          className="rounded-lg px-3 py-1.5 text-xs text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)] cursor-pointer"
+                          className="rounded-lg px-3 py-1.5 text-sm text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)] cursor-pointer"
                         >
                           Cancel
                         </button>
                         <button
                           type="submit"
                           disabled={reportBusy}
-                          className="inline-flex items-center gap-1.5 rounded-lg px-4 py-1.5 text-xs font-bold bg-[var(--hw-warning)] text-[#09090d] hover:opacity-90 disabled:opacity-60 cursor-pointer"
+                          className="inline-flex items-center gap-1.5 rounded-lg px-4 py-1.5 text-sm font-bold bg-[var(--hw-warning)] text-[#09090d] hover:opacity-90 disabled:opacity-60 cursor-pointer"
                         >
                           <Flag className="h-3.5 w-3.5" />
                           {reportBusy ? 'Signing & Submitting…' : 'Sign & Submit Report'}
@@ -1722,7 +1722,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
 
           {/* About This Release */}
           <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-6 space-y-4">
-            <h3 className="text-xs font-semibold uppercase tracking-[0.08em] text-[var(--hw-ink-faint)]">
+            <h3 className="text-sm font-semibold uppercase tracking-[0.08em] text-[var(--hw-ink-faint)]">
               About
             </h3>
             <p className="text-sm sm:text-[15px] leading-relaxed text-[var(--hw-ink-muted)]">
@@ -1732,10 +1732,10 @@ export const ListingPage: React.FC<ListingPageProps> = ({
             {listing.previewTracks && (
               <div className="rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface-subtle)]/60 p-4 space-y-2.5">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold uppercase tracking-[0.08em] text-[var(--hw-ink-faint)]">
+                  <span className="text-sm font-semibold uppercase tracking-[0.08em] text-[var(--hw-ink-faint)]">
                     Unencrypted Track Previews
                   </span>
-                  <span className="text-xs text-[var(--hw-ink-faint)]">
+                  <span className="text-sm text-[var(--hw-ink-faint)]">
                     Free to audition before paying
                   </span>
                 </div>
@@ -1769,7 +1769,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                             </span>
                           )}
                           <div className="min-w-0">
-                            <div className="text-xs font-medium text-[var(--hw-ink)] truncate">
+                            <div className="text-sm font-medium text-[var(--hw-ink)] truncate">
                               {track.title}
                             </div>
                             {isPlaying && (
@@ -1782,7 +1782,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                             )}
                           </div>
                         </div>
-                        <span className="font-mono-code text-xs text-[var(--hw-ink-faint)]">
+                        <span className="font-mono-code text-sm text-[var(--hw-ink-faint)]">
                           {track.duration}
                         </span>
                       </div>
@@ -1794,10 +1794,10 @@ export const ListingPage: React.FC<ListingPageProps> = ({
 
             {listing.previewExcerpt && (
               <div className="rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface-subtle)]/60 p-4 space-y-2">
-                <span className="text-xs font-semibold uppercase tracking-[0.08em] text-[var(--hw-ink-faint)]">
+                <span className="text-sm font-semibold uppercase tracking-[0.08em] text-[var(--hw-ink-faint)]">
                   Unencrypted Sample Preview
                 </span>
-                <pre className="whitespace-pre-wrap font-mono-code text-xs leading-relaxed text-[var(--hw-ink-muted)]">
+                <pre className="whitespace-pre-wrap font-mono-code text-sm leading-relaxed text-[var(--hw-ink-muted)]">
                   {listing.previewExcerpt}
                 </pre>
               </div>
@@ -1818,7 +1818,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
             </button>
 
             {showProofs && (
-              <div className="px-5 pb-5 pt-2 border-t border-[var(--hw-border)] bg-[var(--hw-surface-subtle)]/40 space-y-2.5 text-xs">
+              <div className="px-5 pb-5 pt-2 border-t border-[var(--hw-border)] bg-[var(--hw-surface-subtle)]/40 space-y-2.5 text-sm">
                 {[
                   ['Creator ID (ML-DSA-65)', listing.creatorId, true],
                   ['Ciphertext Hash H(C)', listing.protocol.ciphertextHash, true],
@@ -1855,7 +1855,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                 ))}
 
                 <div className="pt-2 flex flex-wrap items-center justify-between gap-3 font-sans">
-                  <span className="text-xs text-[var(--hw-ink-muted)]">
+                  <span className="text-sm text-[var(--hw-ink-muted)]">
                     Negative defect reports require an on-chain Proof-of-Purchase to prevent review
                     bombing.
                   </span>
@@ -1866,7 +1866,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                           'Complete a purchase first to sign a Proof-of-Purchase defect report tied to your escrow txid.',
                         )
                       }
-                      className="inline-flex items-center gap-1 text-xs font-medium text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)] shrink-0 cursor-pointer"
+                      className="inline-flex items-center gap-1 text-sm font-medium text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)] shrink-0 cursor-pointer"
                     >
                       <Flag className="h-3 w-3" />
                       Report defect

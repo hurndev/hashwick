@@ -143,7 +143,7 @@ export const AboutPage: React.FC<AboutPageProps> = ({
       {/* Link to Deep-Dive Visual Flowchart Page */}
       <section className="rounded-2xl border border-[var(--hw-border-strong)] bg-[var(--hw-surface)] p-6 sm:p-7 flex flex-col sm:flex-row sm:items-center justify-between gap-5">
         <div className="space-y-1.5">
-          <div className="inline-flex items-center gap-2 text-xs font-mono-code uppercase tracking-wider text-[var(--hw-accent)] font-semibold">
+          <div className="inline-flex items-center gap-2 text-sm font-mono-code uppercase tracking-wider text-[var(--hw-accent)] font-semibold">
             <GitBranch className="h-3.5 w-3.5" />
             Under the hood
           </div>

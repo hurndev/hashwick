@@ -170,42 +170,42 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
     switch (status) {
       case 'requested':
         return (
-          <span className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-mono-code font-semibold bg-[var(--hw-warning-soft)] text-[var(--hw-warning)]">
+          <span className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-sm font-mono-code font-semibold bg-[var(--hw-warning-soft)] text-[var(--hw-warning)]">
             <Hourglass className="h-3 w-3" />
             Awaiting Offer
           </span>
         );
       case 'unlocked':
         return (
-          <span className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-mono-code font-semibold bg-[var(--hw-verified-soft)] text-[var(--hw-verified)]">
+          <span className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-sm font-mono-code font-semibold bg-[var(--hw-verified-soft)] text-[var(--hw-verified)]">
             <KeyRound className="h-3 w-3" />
             Unlocked
           </span>
         );
       case 'waiting_confirm':
         return (
-          <span className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-mono-code font-semibold bg-[var(--hw-accent-soft)] text-[var(--hw-accent)]">
+          <span className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-sm font-mono-code font-semibold bg-[var(--hw-accent-soft)] text-[var(--hw-accent)]">
             <Clock className="h-3 w-3" />
             Waiting 1-Conf
           </span>
         );
       case 'settling':
         return (
-          <span className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-mono-code font-semibold bg-[var(--hw-warning-soft)] text-[var(--hw-warning)]">
+          <span className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-sm font-mono-code font-semibold bg-[var(--hw-warning-soft)] text-[var(--hw-warning)]">
             <Hourglass className="h-3 w-3" />
             In Escrow
           </span>
         );
       case 'refunded':
         return (
-          <span className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-mono-code font-semibold bg-[var(--hw-surface-subtle)] text-[var(--hw-ink-muted)]">
+          <span className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-sm font-mono-code font-semibold bg-[var(--hw-surface-subtle)] text-[var(--hw-ink-muted)]">
             <RotateCcw className="h-3 w-3" />
             Refunded
           </span>
         );
       default:
         return (
-          <span className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-mono-code font-semibold bg-[var(--hw-surface-subtle)] text-[var(--hw-ink-muted)]">
+          <span className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-sm font-mono-code font-semibold bg-[var(--hw-surface-subtle)] text-[var(--hw-ink-muted)]">
             Awaiting Payment
           </span>
         );
@@ -253,12 +253,12 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
       </div>
 
       {notice && (
-        <div className="rounded-xl bg-[var(--hw-verified-soft)] border border-[var(--hw-verified)]/30 px-4 py-3 text-xs font-mono-code text-[var(--hw-verified)] break-all">
+        <div className="rounded-xl bg-[var(--hw-verified-soft)] border border-[var(--hw-verified)]/30 px-4 py-3 text-sm font-mono-code text-[var(--hw-verified)] break-all">
           ✓ {notice}
         </div>
       )}
       {error && (
-        <div className="rounded-xl bg-[var(--hw-warning-soft)] border border-[var(--hw-warning)]/30 px-4 py-3 text-xs text-[var(--hw-warning)]">
+        <div className="rounded-xl bg-[var(--hw-warning-soft)] border border-[var(--hw-warning)]/30 px-4 py-3 text-sm text-[var(--hw-warning)]">
           {error}
         </div>
       )}
@@ -269,7 +269,7 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
         <div className="lg:col-span-4 space-y-5 lg:sticky lg:top-24">
           <div className="grid grid-cols-2 gap-3">
             <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-4">
-              <div className="text-xs font-mono-code uppercase text-[var(--hw-ink-faint)]">
+              <div className="text-sm font-mono-code uppercase text-[var(--hw-ink-faint)]">
                 Unlocked
               </div>
               <div className="mt-1 font-mono-code text-2xl font-bold text-[var(--hw-verified)]">
@@ -277,7 +277,7 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
               </div>
             </div>
             <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-4">
-              <div className="text-xs font-mono-code uppercase text-[var(--hw-ink-faint)]">
+              <div className="text-sm font-mono-code uppercase text-[var(--hw-ink-faint)]">
                 In Escrow
               </div>
               <div className="mt-1 font-mono-code text-2xl font-bold text-[var(--hw-accent)]">
@@ -309,7 +309,7 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
                   value={refundAddrDraft}
                   onChange={(e) => setRefundAddrDraft(e.target.value)}
                   placeholder="bchtest:q... or bitcoincash:q..."
-                  className="w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] pl-9 pr-3 py-2.5 font-mono-code text-xs text-[var(--hw-ink)] placeholder:text-[var(--hw-ink-faint)] focus:outline-none focus:border-[var(--hw-accent)]"
+                  className="w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] pl-9 pr-3 py-2.5 font-mono-code text-sm text-[var(--hw-ink)] placeholder:text-[var(--hw-ink-faint)] focus:outline-none focus:border-[var(--hw-accent)]"
                 />
               </div>
               <button
@@ -331,20 +331,20 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
 
         {/* Main Column: Saved Swaps */}
         <div className="lg:col-span-8 space-y-4">
-          <h2 className="text-xs font-semibold uppercase tracking-[0.09em] text-[var(--hw-ink-faint)]">
+          <h2 className="text-sm font-semibold uppercase tracking-[0.09em] text-[var(--hw-ink-faint)]">
             History ({vault.swaps.length})
           </h2>
 
           {vault.swaps.length === 0 ? (
             <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-12 text-center space-y-3">
               <p className="text-base font-semibold text-[var(--hw-ink)]">No purchases yet</p>
-              <p className="text-xs sm:text-sm text-[var(--hw-ink-muted)] max-w-md mx-auto">
+              <p className="text-sm text-[var(--hw-ink-muted)] max-w-md mx-auto">
                 Your recovery details are saved here automatically, so you can resume checkout or
                 claim a refund.
               </p>
               <button
                 onClick={onBack}
-                className="mt-2 inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] cursor-pointer"
+                className="mt-2 inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] cursor-pointer"
               >
                 Browse Marketplace
               </button>
@@ -386,7 +386,7 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
                       <div className="flex items-center gap-2 shrink-0">
                         <button
                           onClick={() => onResumeSwap(swap)}
-                          className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] cursor-pointer"
+                          className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] cursor-pointer"
                         >
                           {swap.status === 'unlocked' ? 'Open Download' : 'Open Swap'}
                           <ArrowUpRight className="h-3.5 w-3.5" />
@@ -416,13 +416,13 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
                         valueClassName="text-[var(--hw-ink)]"
                       />
                     ) : (
-                      <div className="rounded-xl bg-[var(--hw-bg)] border border-[var(--hw-border)] px-3.5 py-2.5 text-xs text-[var(--hw-ink-muted)]">
+                      <div className="rounded-xl bg-[var(--hw-bg)] border border-[var(--hw-border)] px-3.5 py-2.5 text-sm text-[var(--hw-ink-muted)]">
                         Zero BCH locked yet — open this swap once the seller seals your offer.
                       </div>
                     )}
 
                     {st && (
-                      <div className="flex flex-wrap items-center justify-between gap-2 font-mono-code text-xs text-[var(--hw-ink-muted)] px-1">
+                      <div className="flex flex-wrap items-center justify-between gap-2 font-mono-code text-sm text-[var(--hw-ink-muted)] px-1">
                         <span>
                           Confirmations: {st.confirmations} / {swap.refundTimeoutBlocks} blocks
                         </span>
@@ -449,7 +449,7 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
                         <button
                           onClick={() => void handleCheckStatus(swap)}
                           disabled={checkingId === swap.id}
-                          className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-medium border border-[var(--hw-border)] bg-[var(--hw-bg)] text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)] cursor-pointer"
+                          className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-sm font-medium border border-[var(--hw-border)] bg-[var(--hw-bg)] text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)] cursor-pointer"
                         >
                           {checkingId === swap.id ? (
                             <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -461,7 +461,7 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
                         <button
                           onClick={() => void handleClaimRefund(swap)}
                           disabled={refundBusyId === swap.id || (st ? !st.canRefund : false)}
-                          className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold border border-[var(--hw-warning)]/40 bg-[var(--hw-warning-soft)] text-[var(--hw-warning)] hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                          className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-sm font-semibold border border-[var(--hw-warning)]/40 bg-[var(--hw-warning-soft)] text-[var(--hw-warning)] hover:opacity-90 disabled:opacity-50 cursor-pointer"
                         >
                           <RotateCcw className="h-3.5 w-3.5" />
                           {refundBusyId === swap.id
