@@ -1655,7 +1655,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                       className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2.5 text-sm font-medium text-[var(--hw-ink-muted)] border border-[var(--hw-border)] hover:text-[var(--hw-ink)] bg-[var(--hw-surface-subtle)] cursor-pointer"
                     >
                       <Flag className="h-3.5 w-3.5" />
-                      Report Defect (PoP Verified)
+                      Report Defect · PoP Verified
                     </button>
                   </div>
 
@@ -1664,15 +1664,10 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                       onSubmit={(e) => void handleSubmitDefectReport(e)}
                       className="rounded-xl border border-[var(--hw-border-strong)] bg-[var(--hw-bg)] p-4 space-y-3"
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-sm font-semibold text-[var(--hw-ink)]">
-                          Submit Proof-of-Purchase Defect Report
-                        </span>
-                        <span className="font-mono-code text-sm text-[var(--hw-ink-faint)]">
-                          1 report per funded escrow
-                        </span>
+                      <div className="text-sm font-semibold text-[var(--hw-ink)]">
+                        Submit Proof-of-Purchase Defect Report
                       </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="space-y-3">
                         <div>
                           <label className="block text-sm text-[var(--hw-ink-muted)] mb-1">
                             Defect type
