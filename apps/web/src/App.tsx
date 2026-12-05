@@ -287,9 +287,9 @@ export const App: React.FC = () => {
 
   const activeFilterCount = (onlyInstant ? 1 : 0) + (onlyVerifiedDomain ? 1 : 0);
 
-  const catalog = liveListings && liveListings.length > 0 ? liveListings : LISTINGS;
+  const catalog = liveListings !== null ? liveListings : LISTINGS;
   const activeBlockHeight = chainStatus?.blockHeight ?? walletStatus?.blockHeight ?? null;
-  const isLiveBackend = Boolean((chainStatus || walletStatus) && liveListings);
+  const isLiveBackend = Boolean((chainStatus || indexerInfo || walletStatus) && liveListings !== null);
   const hasDevWallet = Boolean(walletStatus);
   const pendingManualCount = liveRequests.filter(
     (r) => r.status === 'requested' || r.status === 'funded' || r.status === 'waiting_confirm',
@@ -882,6 +882,7 @@ export const App: React.FC = () => {
             )}
 
             {/* Catalog Grid */}
+            {(gridListings.length > 0 || !showSpotlight) && (
             <section className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-xs font-semibold uppercase tracking-[0.09em] text-[var(--hw-ink-faint)]">
@@ -891,7 +892,24 @@ export const App: React.FC = () => {
                 </h2>
               </div>
 
-              {gridListings.length === 0 ? (
+              {catalog.length === 0 ? (
+                <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-10 sm:p-12 text-center space-y-3">
+                  <p className="text-base font-semibold text-[var(--hw-ink)]">
+                    No releases published yet
+                  </p>
+                  <p className="text-sm text-[var(--hw-ink-muted)] max-w-md mx-auto">
+                    This storefront indexer is live and empty. Connect a BCH wallet and publish the
+                    first release.
+                  </p>
+                  <button
+                    onClick={() => navigate({ page: 'publish' })}
+                    className="mt-1 inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] transition-colors cursor-pointer"
+                  >
+                    <Plus className="h-4 w-4" />
+                    Publish a Release
+                  </button>
+                </div>
+              ) : gridListings.length === 0 ? (
                 <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-10 sm:p-12 text-center space-y-2">
                   <p className="text-sm font-medium text-[var(--hw-ink)]">
                     No releases match those filters.
@@ -1005,6 +1023,7 @@ export const App: React.FC = () => {
                 </div>
               )}
             </section>
+            )}
           </div>
         )}
       </main>
