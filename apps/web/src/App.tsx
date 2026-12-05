@@ -611,7 +611,9 @@ export const App: React.FC = () => {
                   The digital goods marketplace.
                 </h1>
                 <p className="text-sm sm:text-base leading-relaxed text-[var(--hw-ink-muted)]">
-                  DRM-free music, books, software, and datasets settled atomically on Bitcoin Cash.
+                  Buy and sell DRM-free music, books, software, and datasets directly, settled
+                  atomically on Bitcoin Cash with cryptographic proofs, zero middlemen, and a 0%
+                  sales cut.
                 </p>
               </div>
 
