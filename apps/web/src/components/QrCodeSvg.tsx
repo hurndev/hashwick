@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useMemo } from 'react';
 import QRCode from 'qrcode';
 
 interface QrCodeSvgProps {
@@ -6,50 +6,58 @@ interface QrCodeSvgProps {
   size?: number;
 }
 
-export const QrCodeSvg: React.FC<QrCodeSvgProps> = ({ value, size = 156 }) => {
-  const [dataUrl, setDataUrl] = useState<string | null>(null);
+/**
+ * Pure vector SVG QR code renderer using `QRCode.create()`.
+ * Avoids HTML <canvas> / toDataURL() completely so Firefox Resist Fingerprinting,
+ * LibreWolf, Tor Browser, and Brave canvas shields never corrupt the QR image.
+ */
+export const QrCodeSvg: React.FC<QrCodeSvgProps> = ({ value, size = 172 }) => {
+  const qr = useMemo(() => {
+    if (!value) return null;
+    try {
+      const generated = QRCode.create(value, { errorCorrectionLevel: 'M' });
+      const count = generated.modules.size;
+      const data = generated.modules.data;
+      const parts: string[] = [];
+      for (let y = 0; y < count; y++) {
+        for (let x = 0; x < count; x++) {
+          if (data[y * count + x]) {
+            parts.push(`M${x},${y}h1v1h-1z`);
+          }
+        }
+      }
+      return { count, path: parts.join('') };
+    } catch {
+      return null;
+    }
+  }, [value]);
 
-  useEffect(() => {
-    let cancelled = false;
-    if (!value) return;
-    QRCode.toDataURL(value, {
-      width: size * 2,
-      margin: 2,
-      color: {
-        dark: '#09090d',
-        light: '#ffffff',
-      },
-      errorCorrectionLevel: 'M',
-    })
-      .then((url) => {
-        if (!cancelled) setDataUrl(url);
-      })
-      .catch(() => {
-        if (!cancelled) setDataUrl(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [value, size]);
-
-  if (!dataUrl) {
+  if (!qr) {
     return (
       <div
         style={{ width: size, height: size }}
-        className="rounded-lg bg-white border border-[var(--hw-border)] flex items-center justify-center text-[10px] font-mono-code text-black/50"
+        className="rounded-xl bg-white border border-[var(--hw-border)] flex items-center justify-center text-xs font-mono-code text-black/50"
       >
         QR…
       </div>
     );
   }
 
+  const margin = 2;
+  const viewBoxSize = qr.count + margin * 2;
+
   return (
-    <img
-      src={dataUrl}
+    <svg
       width={size}
       height={size}
-      alt={`Bitcoin Cash payment QR code for ${value}`}
-      className="rounded-lg bg-white border border-[var(--hw-border)]"
-    />
+      viewBox={`0 0 ${viewBoxSize} ${viewBoxSize}`}
+      role="img"
+      aria-label={`Bitcoin Cash payment QR code for ${value}`}
+      shapeRendering="crispEdges"
+      className="rounded-xl bg-white border border-[var(--hw-border)] shrink-0"
+    >
+      <rect width={viewBoxSize} height={viewBoxSize} fill="#ffffff" />
+      <path d={qr.path} transform={`translate(${margin}, ${margin})`} fill="#09090d" />
+    </svg>
   );
 };

@@ -998,15 +998,15 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                   <ShieldCheck className="h-4 w-4 text-[var(--hw-accent)] shrink-0" />
                   <span>{liveSwap?.isOnChainChipnet ? 'Checkout' : 'Checkout (Preview)'}</span>
                 </div>
-                <div className="flex items-center gap-3">
+                <div className="flex items-center gap-2">
                   {liveSwap?.isOnChainChipnet && liveSwap.buyerPrivkeyHex && (
                     <button
                       onClick={handleDownloadRecoveryReceipt}
-                      className="inline-flex items-center gap-1 text-xs font-medium text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)] cursor-pointer"
-                      title="Save a JSON backup containing your ephemeral buyer refund key and swap parameters"
+                      className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium border border-[var(--hw-border)] bg-[var(--hw-bg)] text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)] transition-colors cursor-pointer"
+                      title="Download a JSON backup of your browser refund key so you can still claim a refund or decrypt your file if you clear browser data"
                     >
                       <FileKey2 className="h-3.5 w-3.5 text-[var(--hw-accent)]" />
-                      Save Recovery Key
+                      Backup Key
                     </button>
                   )}
                   <button
@@ -1015,9 +1015,15 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                       setWasmError(null);
                       setWaitingConfirmReason(null);
                     }}
-                    className="text-xs text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)] cursor-pointer"
+                    className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium border border-[var(--hw-border)] bg-[var(--hw-bg)] text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)] transition-colors cursor-pointer"
+                    title={
+                      stage === 'unlocked' || stage === 'refunded'
+                        ? 'Close checkout'
+                        : 'Cancel checkout'
+                    }
                   >
-                    Reset
+                    <X className="h-3.5 w-3.5" />
+                    {stage === 'unlocked' || stage === 'refunded' ? 'Close' : 'Cancel'}
                   </button>
                 </div>
               </div>
