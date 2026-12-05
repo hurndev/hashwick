@@ -123,6 +123,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
   const [liveSwap, setLiveSwap] = useState<LiveSwapArtifacts | null>(null);
   const [wasmError, setWasmError] = useState<string | null>(null);
   const [payingBusy, setPayingBusy] = useState(false);
+  const [paymentPhase, setPaymentPhase] = useState<'idle' | 'confirm' | 'submitting'>('idle');
   const [waitingConfirmReason, setWaitingConfirmReason] = useState<string | null>(
     resumeSwap?.lastNote ?? null,
   );
@@ -776,7 +777,9 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     if (stage !== 'funding' || !liveSwap?.isOnChainChipnet || liveSwap.fundTxId) return;
     let active = true;
     const check = async () => {
-      if (!active || payingBusy) return;
+      // Once signed, the wallet may broadcast before its request promise settles. Keep polling so
+      // a visible escrow payment advances checkout instead of waiting on the wallet connection.
+      if (!active || (payingBusy && paymentPhase === 'confirm')) return;
       await checkExternalEscrowFunding();
     };
     void check();
@@ -793,6 +796,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     liveSwap?.escrowAddress,
     liveSwap?.fundTxId,
     payingBusy,
+    paymentPhase,
     checkExternalEscrowFunding,
   ]);
 
@@ -831,6 +835,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
   const handleFundWithConnectedWallet = async () => {
     if (!liveSwap?.isOnChainChipnet || !connectedWallet) return;
     setPayingBusy(true);
+    setPaymentPhase('confirm');
     setWasmError(null);
     try {
       const amountSats = Math.round(listing.priceBch * 1e8);
@@ -838,12 +843,14 @@ export const ListingPage: React.FC<ListingPageProps> = ({
         escrowAddress: liveSwap.escrowAddress,
         amountSats,
         listingTitle: listing.title,
+        onSigned: () => setPaymentPhase('submitting'),
       });
       await completeAfterFunding(res.txid, 0);
     } catch (err) {
       setWasmError(err instanceof Error ? err.message : String(err));
     } finally {
       setPayingBusy(false);
+      setPaymentPhase('idle');
     }
   };
 
@@ -972,6 +979,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     setWasmError(null);
     setWaitingConfirmReason(null);
     setPayingBusy(false);
+    setPaymentPhase('idle');
   };
 
   const handleDownloadDecrypted = () => {
@@ -1354,8 +1362,10 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                               className="inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-60 transition-colors cursor-pointer"
                             >
                               <Wallet className="h-3.5 w-3.5" />
-                              {payingBusy
-                                ? 'Confirm in Wallet…'
+                              {payingBusy && paymentPhase !== 'idle'
+                                ? paymentPhase === 'submitting'
+                                  ? 'Submitting payment…'
+                                  : `Confirm in ${connectedWallet.walletName}…`
                                 : `Pay with ${connectedWallet.walletName}`}
                             </button>
                           )}
@@ -1381,6 +1391,20 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                         </button>
                       )}
                     </div>
+                    {payingBusy && paymentPhase !== 'idle' && connectedWallet && (
+                      <div
+                        className="flex items-start gap-2 text-xs text-[var(--hw-ink-muted)]"
+                        role="status"
+                        aria-live="polite"
+                      >
+                        <Loader2 className="mt-0.5 h-3.5 w-3.5 shrink-0 animate-spin text-[var(--hw-accent)]" />
+                        <span>
+                          {paymentPhase === 'submitting'
+                            ? 'Payment signed. Submitting it to the BCH network and waiting for it to appear…'
+                            : `Confirm the payment in ${connectedWallet.walletName}.`}
+                        </span>
+                      </div>
+                    )}
                   </div>
                 </div>
               )}

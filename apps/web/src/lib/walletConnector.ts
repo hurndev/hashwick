@@ -431,6 +431,7 @@ class BchWalletConnector {
   private async signAndBroadcastWcTx(
     wcTx: ReturnType<typeof buildUnsignedFundWcTx>,
     inputPaths: [number, PathName, number][],
+    onSigned?: () => void,
   ): Promise<{ signedTransaction: string; txid: string }> {
     if (!this.state) throw new Error('No BCH wallet connected.');
 
@@ -446,6 +447,7 @@ class BchWalletConnector {
         throw new Error(resp.error || 'Wallet rejected transaction signing.');
       }
       const txid = computeTxId(hexToBin(resp.signedTransaction));
+      onSigned?.();
       // Ensure broadcast even if wallet left broadcast to dApp
       try {
         await broadcastRawTx(resp.signedTransaction);
@@ -471,6 +473,7 @@ class BchWalletConnector {
         throw new Error('Wallet rejected transaction signing.');
       }
       const txid = resp.signedTransactionHash || computeTxId(hexToBin(resp.signedTransaction));
+      onSigned?.();
       return { signedTransaction: resp.signedTransaction, txid };
     }
 
@@ -482,6 +485,7 @@ class BchWalletConnector {
     escrowAddress: string;
     amountSats: number;
     listingTitle: string;
+    onSigned?: () => void;
   }): Promise<{ txid: string; signedTransaction: string }> {
     const { utxos, changeAddress } = await this.resolveWalletUtxos();
     const wcTx = buildUnsignedFundWcTx({
@@ -499,7 +503,7 @@ class BchWalletConnector {
       return [i, match?.pathName ?? 'receive', match?.pathIndex ?? 0];
     });
 
-    return this.signAndBroadcastWcTx(wcTx, inputPaths);
+    return this.signAndBroadcastWcTx(wcTx, inputPaths, params.onSigned);
   }
 
   /** Seller Publish: sign & broadcast `OP_RETURN "HWK1"` anchor + storefront fee from connected BCH wallet. */
