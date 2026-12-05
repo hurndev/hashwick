@@ -9,4 +9,6 @@ target/
 pkg/
 *.db
 *.sqlite
+.chipnet-wallet.json
+
 
