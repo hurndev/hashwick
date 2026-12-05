@@ -2,10 +2,8 @@ import React, { useState } from 'react';
 import {
   ArrowLeft,
   ArrowUpRight,
-  Check,
   CheckCircle2,
   Clock,
-  Copy,
   FileKey2,
   Hourglass,
   KeyRound,
@@ -32,6 +30,7 @@ import {
   fetchEscrowStatusLive,
   type LiveEscrowStatus,
 } from '../lib/liveApi';
+import { CopyableHash } from './CopyableHash';
 
 interface PurchasesPageProps {
   hasDevWallet: boolean;
@@ -54,7 +53,6 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
   const [statusMap, setStatusMap] = useState<Record<string, LiveEscrowStatus>>({});
   const [checkingId, setCheckingId] = useState<string | null>(null);
   const [refundBusyId, setRefundBusyId] = useState<string | null>(null);
-  const [copiedId, setCopiedId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -152,12 +150,6 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
   const handleDelete = (id: string) => {
     removeBuyerSwap(id);
     reloadVault();
-  };
-
-  const copyAddr = (id: string, value: string) => {
-    navigator.clipboard?.writeText(value).catch(() => {});
-    setCopiedId(id);
-    window.setTimeout(() => setCopiedId(null), 1500);
   };
 
   const unlockedCount = vault.swaps.filter((s) => s.status === 'unlocked').length;
@@ -282,14 +274,12 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
             onSubmit={handleSaveRefundAddr}
             className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-5 space-y-4"
           >
-            <div className="space-y-1">
+            <div className="space-y-1.5">
               <div className="flex items-center gap-2 text-sm font-semibold text-[var(--hw-ink)]">
                 <ShieldCheck className="h-4 w-4 text-[var(--hw-verified)]" />
                 Browser Vault
               </div>
-              <p className="font-mono-code text-xs text-[var(--hw-ink-faint)]">
-                Seed: {vault.seedHex.slice(0, 14)}…
-              </p>
+              <CopyableHash label="Seed:" value={vault.seedHex} head={10} tail={6} />
             </div>
 
             <div className="space-y-2.5">
@@ -398,23 +388,12 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-2 rounded-xl bg-[var(--hw-bg)] border border-[var(--hw-border)] px-3.5 py-2 font-mono-code text-xs text-[var(--hw-ink-muted)]">
-                      <span className="text-[var(--hw-ink-faint)] shrink-0">Escrow:</span>
-                      <span className="truncate flex-1 text-[var(--hw-ink)]">
-                        {swap.escrowAddress}
-                      </span>
-                      <button
-                        onClick={() => copyAddr(swap.id, swap.escrowAddress)}
-                        className="cursor-pointer shrink-0 hover:text-[var(--hw-ink)]"
-                        title="Copy escrow address"
-                      >
-                        {copiedId === swap.id ? (
-                          <Check className="h-3.5 w-3.5 text-[var(--hw-verified)]" />
-                        ) : (
-                          <Copy className="h-3.5 w-3.5" />
-                        )}
-                      </button>
-                    </div>
+                    <CopyableHash
+                      variant="box"
+                      label="Escrow:"
+                      value={swap.escrowAddress}
+                      valueClassName="text-[var(--hw-ink)]"
+                    />
 
                     {st && (
                       <div className="flex flex-wrap items-center justify-between gap-2 font-mono-code text-xs text-[var(--hw-ink-muted)] px-1">

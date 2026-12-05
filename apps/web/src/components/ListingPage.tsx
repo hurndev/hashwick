@@ -2,12 +2,10 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
-  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Clock,
-  Copy,
   Download,
   FileKey2,
   Flag,
@@ -46,6 +44,7 @@ import {
 } from '../lib/liveApi';
 import { bytesToHex, wasmCrypto, type WasmSealedEnvelope } from '../lib/wasmCrypto';
 import { CoverArt } from './CoverArt';
+import { CopyableHash } from './CopyableHash';
 import { QrCodeSvg } from './QrCodeSvg';
 
 interface ListingPageProps {
@@ -106,7 +105,6 @@ export const ListingPage: React.FC<ListingPageProps> = ({
 }) => {
   const [stage, setStage] = useState<CheckoutStage>(resumeSwap ? resumeSwap.status : 'browse');
   const [showProofs, setShowProofs] = useState(false);
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [playingTrack, setPlayingTrack] = useState<number | null>(null);
   const [trackProgress, setTrackProgress] = useState(0);
   const [liveSwap, setLiveSwap] = useState<LiveSwapArtifacts | null>(null);
@@ -829,12 +827,6 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     }
   };
 
-  const copyText = (key: string, value: string) => {
-    navigator.clipboard?.writeText(value).catch(() => {});
-    setCopiedKey(key);
-    window.setTimeout(() => setCopiedKey(null), 1600);
-  };
-
   const handleDownloadDecrypted = () => {
     const fileBlob = liveSwap?.decryptedBytes
       ? new Blob([new Uint8Array(liveSwap.decryptedBytes)], { type: 'application/octet-stream' })
@@ -1181,22 +1173,11 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                       </strong>
                       , you can reclaim 100% unilaterally.
                     </p>
-                    <div className="flex items-center gap-2 rounded-xl bg-[var(--hw-bg)] border border-[var(--hw-border)] px-3.5 py-2.5">
-                      <code className="font-mono-code text-xs text-[var(--hw-ink)] truncate flex-1">
-                        {escrowAddressDisplay}
-                      </code>
-                      <button
-                        onClick={() => copyText('escrow', escrowAddressDisplay)}
-                        className="text-xs text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)] inline-flex items-center gap-1 cursor-pointer shrink-0"
-                        title="Copy escrow address"
-                      >
-                        {copiedKey === 'escrow' ? (
-                          <Check className="h-4 w-4 text-[var(--hw-verified)]" />
-                        ) : (
-                          <Copy className="h-4 w-4" />
-                        )}
-                      </button>
-                    </div>
+                    <CopyableHash
+                      variant="box"
+                      value={escrowAddressDisplay}
+                      valueClassName="text-[var(--hw-ink)]"
+                    />
                     <div className="flex flex-wrap items-center gap-2.5">
                       {liveSwap?.isOnChainChipnet ? (
                         <>
@@ -1249,12 +1230,13 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                       'Your wallet spent an unconfirmed input or this listing requires 1 confirmation. Your funds are safely locked in the P2SH32 escrow—as soon as the next block mines (~10 min), Hashwick will automatically claim the key and unlock your download.'}
                   </p>
                   {liveSwap?.fundTxId && (
-                    <div className="rounded-xl bg-[var(--hw-bg)] border border-[var(--hw-border)] px-3.5 py-2.5 font-mono-code text-xs text-[var(--hw-ink-muted)] space-y-1.5">
-                      <div className="truncate">
-                        <span className="text-[var(--hw-ink-faint)]">Funding tx: </span>
-                        <span className="text-[var(--hw-ink)]">{liveSwap.fundTxId}</span>
-                      </div>
-                      <div className="flex items-center justify-between gap-2">
+                    <div className="rounded-xl bg-[var(--hw-bg)] border border-[var(--hw-border)] px-3.5 py-2.5 space-y-2">
+                      <CopyableHash
+                        label="Funding tx:"
+                        value={liveSwap.fundTxId}
+                        valueClassName="text-[var(--hw-ink)]"
+                      />
+                      <div className="flex items-center justify-between gap-2 font-mono-code text-xs">
                         <span className="text-[var(--hw-ink-faint)]">Confirmations:</span>
                         <span className="text-[var(--hw-verified)]">
                           {escrowStatus?.confirmations ?? 0} / 1 needed
@@ -1437,9 +1419,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                       )}
 
                       {liveSwap?.fundTxId && (
-                        <div className="font-mono-code text-[11px] text-[var(--hw-ink-faint)] break-all">
-                          Funding Tx: {liveSwap.fundTxId}
-                        </div>
+                        <CopyableHash label="Funding tx:" value={liveSwap.fundTxId} />
                       )}
                     </>
                   )}
@@ -1462,9 +1442,12 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                     <strong className="text-[var(--hw-ink)]">{listing.priceBch} BCH</strong>.
                   </p>
                   {liveSwap?.refundTxId && (
-                    <div className="rounded-xl bg-[var(--hw-bg)] border border-[var(--hw-border)] px-3.5 py-2.5 font-mono-code text-xs text-[var(--hw-warning)] break-all">
-                      Refund tx: {liveSwap.refundTxId}
-                    </div>
+                    <CopyableHash
+                      variant="box"
+                      label="Refund tx:"
+                      value={liveSwap.refundTxId}
+                      valueClassName="text-[var(--hw-warning)]"
+                    />
                   )}
                 </div>
               )}
@@ -1475,20 +1458,22 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                     <KeyRound className="h-4 w-4 shrink-0" />
                     Order fulfilled — archive decrypted &amp; verified locally
                   </div>
-                  <div className="rounded-xl bg-[var(--hw-bg)] border border-[var(--hw-border)] p-3.5 font-mono-code text-xs text-[var(--hw-ink-muted)] space-y-1.5">
+                  <div className="rounded-xl bg-[var(--hw-bg)] border border-[var(--hw-border)] p-3.5 space-y-2">
                     {liveSwap?.claimTxId && (
-                      <div className="truncate">
-                        <span className="text-[var(--hw-ink-faint)]">Claim tx:   </span>
-                        <span className="text-[var(--hw-verified)]">{liveSwap.claimTxId}</span>
-                      </div>
+                      <CopyableHash
+                        label="Claim tx:"
+                        value={liveSwap.claimTxId}
+                        valueClassName="text-[var(--hw-verified)]"
+                      />
                     )}
-                    <div className="truncate">
-                      <span className="text-[var(--hw-ink-faint)]">preimage t: </span>
-                      {mockPreimage}
-                    </div>
-                    <div className="truncate">
-                      <span className="text-[var(--hw-ink-faint)]">K_master:   </span>
-                      SHA256(&quot;wrap&quot; || t) XOR e → verified against h_master ✓
+                    <CopyableHash
+                      label="Preimage t:"
+                      value={mockPreimage}
+                      valueClassName="text-[var(--hw-ink)]"
+                    />
+                    <div className="font-mono-code text-xs text-[var(--hw-ink-muted)]">
+                      <span className="text-[var(--hw-ink-faint)]">K_master: </span>
+                      Verified against h_master ✓
                     </div>
                   </div>
                   {wasmError && (
@@ -1690,28 +1675,34 @@ export const ListingPage: React.FC<ListingPageProps> = ({
             </button>
 
             {showProofs && (
-              <div className="px-5 pb-5 pt-2 border-t border-[var(--hw-border)] bg-[var(--hw-surface-subtle)]/40 space-y-2.5 font-mono-code text-xs">
+              <div className="px-5 pb-5 pt-2 border-t border-[var(--hw-border)] bg-[var(--hw-surface-subtle)]/40 space-y-2.5 text-xs">
                 {[
-                  ['Creator ID (ML-DSA-65)', listing.creatorId],
-                  ['Ciphertext Hash H(C)', listing.protocol.ciphertextHash],
-                  ['Key Commitment h_master', listing.protocol.masterKeyCommitment],
-                  ['Archive Mirror', listing.protocol.ipfsCid],
-                  ['BCH OP_RETURN Anchor', listing.protocol.anchorTxId],
+                  ['Creator ID (ML-DSA-65)', listing.creatorId, true],
+                  ['Ciphertext Hash H(C)', listing.protocol.ciphertextHash, true],
+                  ['Key Commitment h_master', listing.protocol.masterKeyCommitment, true],
+                  ['Archive Mirror', listing.protocol.ipfsCid, true],
+                  ['BCH OP_RETURN Anchor', listing.protocol.anchorTxId, true],
                   [
                     'Seller Endpoint',
-                    listing.protocol.daemonEndpoint ?? 'Manual fulfillment (no always-on server)',
+                    listing.protocol.daemonEndpoint ?? 'Manual fulfillment',
+                    Boolean(listing.protocol.daemonEndpoint),
                   ],
                   [
                     'ZK / Escrow Stack',
                     `${listing.protocol.zkProofSystem} · ${listing.protocol.escrowScript}`,
+                    false,
                   ],
-                ].map(([label, val]) => (
+                ].map(([label, val, isCopyable]) => (
                   <div
-                    key={label}
-                    className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 py-1.5 border-b border-[var(--hw-border)]/60 last:border-b-0"
+                    key={String(label)}
+                    className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 py-1.5 border-b border-[var(--hw-border)]/60 last:border-b-0"
                   >
-                    <span className="text-[var(--hw-ink-faint)] shrink-0">{label}</span>
-                    <span className="text-[var(--hw-ink)] truncate max-w-md">{val}</span>
+                    <span className="text-[var(--hw-ink-faint)] shrink-0">{String(label)}</span>
+                    {isCopyable ? (
+                      <CopyableHash value={String(val)} valueClassName="text-[var(--hw-ink)]" />
+                    ) : (
+                      <span className="font-mono-code text-[var(--hw-ink)]">{String(val)}</span>
+                    )}
                   </div>
                 ))}
 

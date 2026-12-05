@@ -13,6 +13,7 @@ import {
 import { Category, FulfillmentKind, STOREFRONT_INFO } from '../data/listings';
 import { publishListingLive } from '../lib/liveApi';
 import { wasmCrypto } from '../lib/wasmCrypto';
+import { CopyableHash } from './CopyableHash';
 
 interface PublishPageProps {
   liveMode?: boolean;
@@ -155,26 +156,31 @@ export const PublishPage: React.FC<PublishPageProps> = ({
           </div>
 
           {livePublish?.anchorTxId && (
-            <div className="rounded-xl bg-[var(--hw-verified-soft)] border border-[var(--hw-verified)]/30 px-4 py-3 font-mono-code text-xs text-[var(--hw-verified)] break-all">
-              Anchor Tx: {livePublish.anchorTxId}
-            </div>
+            <CopyableHash
+              variant="box"
+              label="Anchor tx:"
+              value={livePublish.anchorTxId}
+              valueClassName="text-[var(--hw-verified)]"
+            />
           )}
 
-          <div className="rounded-xl bg-[var(--hw-bg)] border border-[var(--hw-border)] p-4 font-mono-code text-xs space-y-2 text-[var(--hw-ink-muted)]">
-            <div>
-              Archive SHA-256:{' '}
-              <span className="text-[var(--hw-ink)]">
-                {livePublish ? `${livePublish.ciphertextSha256.slice(0, 24)}…` : 'verified'}
-              </span>
-            </div>
-            <div>
-              Creator ID:{' '}
-              <span className="text-[var(--hw-verified)]">
-                {livePublish ? `${livePublish.creatorId.slice(0, 26)}…` : 'hwk1…'}
-              </span>
-            </div>
-            <div>
-              Delivery:{' '}
+          <div className="rounded-xl bg-[var(--hw-bg)] border border-[var(--hw-border)] p-4 space-y-2.5 text-xs text-[var(--hw-ink-muted)]">
+            {livePublish && (
+              <CopyableHash
+                label="Archive SHA-256:"
+                value={livePublish.ciphertextSha256}
+                valueClassName="text-[var(--hw-ink)]"
+              />
+            )}
+            {livePublish && (
+              <CopyableHash
+                label="Creator ID:"
+                value={livePublish.creatorId}
+                valueClassName="text-[var(--hw-verified)]"
+              />
+            )}
+            <div className="font-mono-code">
+              <span className="text-[var(--hw-ink-faint)]">Delivery: </span>
               <span className="text-[var(--hw-ink)]">
                 {fulfillmentKind === 'manual'
                   ? `Manual (${manualTypicalWait}, refund ${maxRefundHours}h)`

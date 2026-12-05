@@ -22,6 +22,7 @@ import {
   type LiveWalletStatus,
   type RemoteSignedListingRow,
 } from '../lib/liveApi';
+import { CopyableHash } from './CopyableHash';
 
 interface SellerDashboardPageProps {
   walletStatus: LiveWalletStatus | null;
@@ -143,7 +144,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
       {/* Wallet & Cold Storage Overview Cards (when connected) */}
       {walletStatus && (
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-5 space-y-2">
+          <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-5 space-y-2.5">
             <div className="flex items-center gap-1.5 text-xs font-mono-code text-[var(--hw-ink-faint)] uppercase">
               <Wallet className="h-3.5 w-3.5 text-[var(--hw-accent)]" />
               Dev Wallet · Block {walletStatus.blockHeight}
@@ -152,12 +153,10 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
               {(walletStatus.balanceSats / 1e8).toFixed(6)}{' '}
               {walletStatus.network === 'mainnet' ? 'BCH' : 'tBCH'}
             </div>
-            <div className="font-mono-code text-xs text-[var(--hw-ink-muted)] truncate">
-              {walletStatus.funderAddress}
-            </div>
+            <CopyableHash value={walletStatus.funderAddress} head={14} tail={6} />
           </div>
 
-          <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-5 space-y-2">
+          <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-5 space-y-2.5">
             <div className="flex items-center gap-1.5 text-xs font-mono-code text-[var(--hw-ink-faint)] uppercase">
               <ShieldCheck className="h-3.5 w-3.5 text-[var(--hw-verified)]" />
               Cold Payout Earnings
@@ -166,18 +165,22 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
               {(walletStatus.coldBalanceSats / 1e8).toFixed(6)}{' '}
               {walletStatus.network === 'mainnet' ? 'BCH' : 'tBCH'}
             </div>
-            <div className="font-mono-code text-xs text-[var(--hw-ink-muted)] truncate">
-              {walletStatus.sellerColdAddress}
-            </div>
+            <CopyableHash value={walletStatus.sellerColdAddress} head={14} tail={6} />
           </div>
 
-          <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-5 space-y-2">
+          <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-5 space-y-2.5">
             <div className="text-xs font-mono-code text-[var(--hw-ink-faint)] uppercase">
               Creator ID (ML-DSA-65)
             </div>
-            <div className="font-mono-code text-xs font-semibold text-[var(--hw-ink)] break-all leading-relaxed">
-              {walletStatus.creatorId}
+            <div className="pt-1">
+              <CopyableHash
+                value={walletStatus.creatorId}
+                head={12}
+                tail={8}
+                valueClassName="text-[var(--hw-ink)] font-semibold"
+              />
             </div>
+            <div className="text-xs text-[var(--hw-ink-muted)]">Post-quantum signing key</div>
           </div>
         </div>
       )}
@@ -290,9 +293,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                             {(order.amountSats / 1e8).toFixed(6)} BCH
                           </span>
                         </div>
-                        <div className="font-mono-code text-xs text-[var(--hw-ink-faint)] truncate">
-                          Escrow tx: {order.escrowTxId}
-                        </div>
+                        <CopyableHash label="Escrow tx:" value={order.escrowTxId} />
                       </div>
 
                       <button
@@ -327,9 +328,9 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                           <CheckCircle2 className="h-4 w-4 text-[var(--hw-verified)] shrink-0" />
                           <span className="truncate">{order.listingId}</span>
                         </div>
-                        <div className="font-mono-code text-[11px] text-[var(--hw-ink-faint)] truncate">
-                          Claim tx: {order.claimTxId}
-                        </div>
+                        {order.claimTxId && (
+                          <CopyableHash label="Claim tx:" value={order.claimTxId} />
+                        )}
                       </div>
                       <span className="font-mono-code text-sm font-semibold text-[var(--hw-verified)] shrink-0">
                         +{(order.amountSats / 1e8).toFixed(6)} BCH
@@ -499,9 +500,9 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                   <p className="text-sm text-[var(--hw-ink-muted)] leading-relaxed">
                     {rep.details}
                   </p>
-                  <div className="font-mono-code text-[11px] text-[var(--hw-ink-faint)] space-y-0.5">
-                    <div className="truncate">Escrow tx: {rep.escrowTxId}</div>
-                    <div className="truncate">Buyer pubkey: {rep.buyerBchPubkeyHex}</div>
+                  <div className="space-y-1 pt-1">
+                    <CopyableHash label="Escrow tx:" value={rep.escrowTxId} />
+                    <CopyableHash label="Buyer pubkey:" value={rep.buyerBchPubkeyHex} />
                   </div>
                 </div>
               ))}
