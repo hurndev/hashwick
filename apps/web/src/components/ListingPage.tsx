@@ -121,6 +121,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
   const [playingTrack, setPlayingTrack] = useState<number | null>(null);
   const [trackProgress, setTrackProgress] = useState(0);
   const [liveSwap, setLiveSwap] = useState<LiveSwapArtifacts | null>(null);
+  const [negotiationStatus, setNegotiationStatus] = useState('Preparing secure checkout…');
   const [wasmError, setWasmError] = useState<string | null>(null);
   const [payingBusy, setPayingBusy] = useState(false);
   const [paymentPhase, setPaymentPhase] = useState<'idle' | 'confirm' | 'submitting'>('idle');
@@ -344,11 +345,16 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     if (stage !== 'negotiating') return;
     let cancelled = false;
     setWasmError(null);
+    setNegotiationStatus(
+      liveMode ? 'Creating your secure purchase request…' : 'Preparing encrypted preview…',
+    );
 
     (async () => {
       try {
         if (liveMode) {
           const kem = await wasmCrypto.generateKem();
+          if (cancelled) return;
+          setNegotiationStatus('Contacting the seller…');
           const cancelTokenBytes = new Uint8Array(32);
           crypto.getRandomValues(cancelTokenBytes);
           const cancelTokenHex = bytesToHex(cancelTokenBytes);
@@ -358,6 +364,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
             cancelTokenHex,
           );
           if (cancelled) return;
+          setNegotiationStatus('Seller contacted. Waiting for a sealed offer…');
 
           const pendingSwap: LiveSwapArtifacts = {
             isOnChainChipnet: true,
@@ -388,6 +395,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
           while (!cancelled && Date.now() < deadline) {
             const latest = await fetchPurchaseRequestLive(request.requestId);
             if (latest?.status === 'offered' && latest.sealedOfferEnvelope) {
+              setNegotiationStatus('Offer received. Verifying proof and preparing escrow…');
               const verifiedSwap = await unsealAndVerifyOffer(
                 latest,
                 kem.decaps_key_hex,
@@ -444,6 +452,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
           pi_wrap: string;
         };
 
+        setNegotiationStatus('Verifying proof and preparing preview checkout…');
         const t0 = performance.now();
         const verified = await wasmCrypto.verifyWrap({
           hTHex: opened.h_t,
@@ -1162,7 +1171,11 @@ export const ListingPage: React.FC<ListingPageProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-sm font-semibold text-[var(--hw-ink)]">
                   <ShieldCheck className="h-4 w-4 text-[var(--hw-accent)] shrink-0" />
-                  <span>{liveSwap?.isOnChainChipnet ? 'Checkout' : 'Checkout (Preview)'}</span>
+                  <span>
+                    {liveMode || liveSwap?.isOnChainChipnet || resumeSwap
+                      ? 'Checkout'
+                      : 'Checkout (Preview)'}
+                  </span>
                 </div>
                 <div className="flex items-center gap-2">
                   {liveSwap?.isOnChainChipnet && liveSwap.buyerPrivkeyHex && (
@@ -1265,10 +1278,15 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                       </button>
                     </div>
                   ) : (
-                    <p className="font-medium text-[var(--hw-ink)] flex items-center gap-2">
-                      <Loader2 className="h-4 w-4 animate-spin text-[var(--hw-accent)] shrink-0" />
-                      Requesting sealed post-quantum offer &amp; verifying proof…
-                    </p>
+                    <div className="space-y-2" role="status" aria-live="polite">
+                      <p className="flex items-center gap-2 font-medium text-[var(--hw-ink)]">
+                        <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[var(--hw-accent)]" />
+                        {negotiationStatus}
+                      </p>
+                      <p className="pl-6 text-sm text-[var(--hw-ink-muted)]">
+                        No BCH has been sent. You can cancel anytime.
+                      </p>
+                    </div>
                   )}
                 </div>
               )}
