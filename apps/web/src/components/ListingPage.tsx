@@ -20,9 +20,7 @@ import {
   Play,
   RefreshCw,
   RotateCcw,
-  Server,
   ShieldCheck,
-  UserCheck,
   X,
   Zap,
 } from 'lucide-react';
@@ -870,50 +868,27 @@ export const ListingPage: React.FC<ListingPageProps> = ({
   };
 
   return (
-    <div className="space-y-8">
-      {/* Breadcrumb & Quick Meta Strip */}
-      <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[var(--hw-border)]">
+    <div className="space-y-7">
+      {/* Clean Breadcrumb Bar */}
+      <div className="flex items-center justify-between gap-3">
         <button
           onClick={onBack}
-          className="inline-flex items-center gap-2 rounded-xl px-3 py-1.5 text-xs font-semibold border border-[var(--hw-border)] bg-[var(--hw-surface)] text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)] transition-colors cursor-pointer"
+          className="inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-sm font-medium border border-[var(--hw-border)] bg-[var(--hw-surface)] text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)] transition-colors cursor-pointer"
         >
-          <ArrowLeft className="h-3.5 w-3.5" />
-          Back to Marketplace
+          <ArrowLeft className="h-4 w-4" />
+          Back
         </button>
 
-        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-[var(--hw-ink-muted)]">
-          <span className="font-medium text-[var(--hw-ink)]">{listing.category}</span>
-          <span>·</span>
-          <span className="font-mono-code">{listing.fileSize}</span>
-          <span>·</span>
-          {fulfillment.kind === 'instant' && (
-            <span className="inline-flex items-center gap-1 text-[var(--hw-verified)] font-semibold">
-              <Zap className="h-3.5 w-3.5" />
-              {fulfillment.badgeLabel} (~5s)
-            </span>
-          )}
-          {fulfillment.kind === 'next-block' && (
-            <span className="inline-flex items-center gap-1 text-[var(--hw-accent)] font-semibold">
-              <Clock className="h-3.5 w-3.5" />
-              Automated ({fulfillment.badgeLabel})
-            </span>
-          )}
-          {fulfillment.kind === 'manual' && (
-            <span className="inline-flex items-center gap-1 text-[var(--hw-warning)] font-semibold">
-              <Hourglass className="h-3.5 w-3.5" />
-              Manual · {fulfillment.badgeLabel}
-            </span>
-          )}
-          {(listing.defectReportCount ?? 0) > 0 && (
-            <span
-              className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 bg-[var(--hw-warning-soft)] text-[var(--hw-warning)] font-mono-code text-[10px] font-semibold"
-              title="Verified Proof-of-Purchase defect reports filed by buyers"
-            >
-              <AlertTriangle className="h-3 w-3" />
-              {listing.defectReportCount} PoP report{listing.defectReportCount === 1 ? '' : 's'}
-            </span>
-          )}
-        </div>
+        {(listing.defectReportCount ?? 0) > 0 && (
+          <span
+            className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 bg-[var(--hw-warning-soft)] text-[var(--hw-warning)] font-mono-code text-xs font-semibold"
+            title="Verified Proof-of-Purchase defect reports filed by buyers"
+          >
+            <AlertTriangle className="h-3.5 w-3.5" />
+            {listing.defectReportCount} buyer defect report
+            {listing.defectReportCount === 1 ? '' : 's'}
+          </span>
+        )}
       </div>
 
       {/* Main 2-Column Full Page Layout */}
@@ -926,37 +901,45 @@ export const ListingPage: React.FC<ListingPageProps> = ({
 
           <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-5 space-y-3">
             <h3 className="text-xs font-semibold uppercase tracking-[0.08em] text-[var(--hw-ink-faint)]">
-              What&apos;s inside
+              Included files
             </h3>
             <ul className="space-y-2.5 text-sm text-[var(--hw-ink-muted)]">
               {listing.contents.map((item) => (
                 <li key={item} className="flex items-start gap-2.5">
-                  <span className="mt-1.5 h-1.5 w-1.5 rounded-full bg-[var(--hw-accent)] shrink-0" />
+                  <span className="mt-2 h-1.5 w-1.5 rounded-full bg-[var(--hw-accent)] shrink-0" />
                   <span>{item}</span>
                 </li>
               ))}
             </ul>
           </div>
 
-          <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-5 space-y-2.5 text-xs">
+          <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-5 space-y-3 text-sm">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[var(--hw-ink-faint)]">Fulfillment</span>
+              <span className="text-[var(--hw-ink-muted)]">Category</span>
+              <span className="font-medium text-[var(--hw-ink)]">{listing.category}</span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[var(--hw-ink-muted)]">Size</span>
+              <span className="font-mono-code text-[var(--hw-ink)]">{listing.fileSize}</span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[var(--hw-ink-muted)]">Delivery</span>
               <span className="font-medium text-[var(--hw-ink)] text-right">
-                {fulfillment.usesServer ? 'Automated server' : 'Manual (when online)'}
+                {fulfillment.kind === 'instant'
+                  ? 'Instant (~5s)'
+                  : fulfillment.kind === 'next-block'
+                    ? 'Next block (~10m)'
+                    : `Manual (${fulfillment.typicalWait})`}
               </span>
             </div>
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[var(--hw-ink-faint)]">Typical wait</span>
-              <span className="font-mono-code text-[var(--hw-ink)]">{fulfillment.typicalWait}</span>
-            </div>
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[var(--hw-ink-faint)]">Auto-refund max</span>
+              <span className="text-[var(--hw-ink-muted)]">Auto-refund</span>
               <span className="font-mono-code text-[var(--hw-verified)]">
-                {fulfillment.refundAfterLabel} ({fulfillment.refundTimeoutBlocks} blks)
+                {fulfillment.refundAfterLabel}
               </span>
             </div>
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[var(--hw-ink-faint)]">Published</span>
+              <span className="text-[var(--hw-ink-muted)]">Published</span>
               <span className="font-mono-code text-[var(--hw-ink)]">{listing.publishedAt}</span>
             </div>
           </div>
@@ -966,35 +949,50 @@ export const ListingPage: React.FC<ListingPageProps> = ({
         <div className="lg:col-span-7 space-y-6">
           {/* Header & Price Card */}
           <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-6 sm:p-7 space-y-5">
-            <div className="space-y-2.5">
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center gap-2">
+                {fulfillment.kind === 'instant' && (
+                  <span className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 bg-[var(--hw-verified-soft)] text-[var(--hw-verified)] text-xs font-semibold">
+                    <Zap className="h-3.5 w-3.5" />
+                    Instant delivery
+                  </span>
+                )}
+                {fulfillment.kind === 'next-block' && (
+                  <span className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 bg-[var(--hw-accent-soft)] text-[var(--hw-accent)] text-xs font-semibold">
+                    <Clock className="h-3.5 w-3.5" />
+                    Automated · 1 block
+                  </span>
+                )}
+                {fulfillment.kind === 'manual' && (
+                  <span className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 bg-[var(--hw-warning-soft)] text-[var(--hw-warning)] text-xs font-semibold">
+                    <Hourglass className="h-3.5 w-3.5" />
+                    Manual · {fulfillment.typicalWait}
+                  </span>
+                )}
+                <span className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 bg-[var(--hw-surface-subtle)] text-[var(--hw-ink-muted)] text-xs">
+                  <RotateCcw className="h-3 w-3 text-[var(--hw-verified)]" />
+                  Refund after {fulfillment.refundAfterLabel}
+                </span>
+              </div>
+
               <h1 className="font-wordmark text-2xl sm:text-3xl font-bold tracking-[-0.025em] leading-tight text-[var(--hw-ink)]">
                 {listing.title}
               </h1>
-              <p className="text-sm sm:text-base leading-relaxed text-[var(--hw-ink-muted)]">
+              <p className="text-base leading-relaxed text-[var(--hw-ink-muted)]">
                 {listing.subtitle}
               </p>
 
-              <div className="pt-1 flex flex-wrap items-center gap-2 text-xs">
+              <div className="pt-1 flex flex-wrap items-center gap-2.5 text-sm">
                 <span className="font-semibold text-[var(--hw-ink)]">{listing.creatorName}</span>
-                {listing.verifiedDomain ? (
+                {listing.verifiedDomain && (
                   <span
-                    className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 bg-[var(--hw-verified-soft)] text-[var(--hw-verified)] font-medium"
+                    className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 bg-[var(--hw-verified-soft)] text-[var(--hw-verified)] text-xs font-medium"
                     title="Verified via /.well-known/hashwick.json signed by ML-DSA-65"
                   >
-                    <Globe className="h-3 w-3" />
+                    <Globe className="h-3.5 w-3.5" />
                     {listing.verifiedDomain}
                   </span>
-                ) : (
-                  <span
-                    className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 bg-[var(--hw-surface-subtle)] text-[var(--hw-ink-muted)]"
-                    title="No external domain linked — native post-quantum key only"
-                  >
-                    PQ Key Only
-                  </span>
                 )}
-                <span className="font-mono-code text-[11px] text-[var(--hw-ink-faint)]">
-                  {listing.creatorId.slice(0, 16)}…{listing.creatorId.slice(-6)}
-                </span>
               </div>
             </div>
 
@@ -1009,7 +1007,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                   </span>
                 </div>
                 <p className="text-xs text-[var(--hw-ink-faint)] mt-2">
-                  100% goes to creator · 0% platform cut · {listing.formatSummary}
+                  0% platform cut · {listing.formatSummary}
                 </p>
               </div>
 
@@ -1586,7 +1584,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
           )}
 
           {reportNote && (
-            <div className="rounded-xl bg-[var(--hw-verified-soft)] border border-[var(--hw-verified)]/30 px-4 py-3 text-xs text-[var(--hw-verified)] flex items-center justify-between gap-3">
+            <div className="rounded-xl bg-[var(--hw-verified-soft)] border border-[var(--hw-verified)]/30 px-4 py-3 text-sm text-[var(--hw-verified)] flex items-center justify-between gap-3">
               <span>{reportNote}</span>
               <button onClick={() => setReportNote(null)} className="cursor-pointer shrink-0">
                 <X className="h-4 w-4" />
@@ -1594,44 +1592,12 @@ export const ListingPage: React.FC<ListingPageProps> = ({
             </div>
           )}
 
-          {/* Delivery & Auto-Refund Explainer Banner */}
-          <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-5 flex items-start gap-4">
-            <div
-              className={`mt-0.5 h-9 w-9 rounded-xl flex items-center justify-center shrink-0 ${
-                fulfillment.kind === 'instant'
-                  ? 'bg-[var(--hw-verified-soft)] text-[var(--hw-verified)]'
-                  : fulfillment.kind === 'next-block'
-                    ? 'bg-[var(--hw-accent-soft)] text-[var(--hw-accent)]'
-                    : 'bg-[var(--hw-warning-soft)] text-[var(--hw-warning)]'
-              }`}
-            >
-              {fulfillment.usesServer ? (
-                <Server className="h-4 w-4" />
-              ) : (
-                <UserCheck className="h-4 w-4" />
-              )}
-            </div>
-            <div className="space-y-1.5 text-xs sm:text-sm min-w-0">
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                <span className="font-semibold text-[var(--hw-ink)]">{fulfillment.headline}</span>
-                <span className="text-[var(--hw-ink-faint)] hidden sm:inline">·</span>
-                <span className="inline-flex items-center gap-1 font-mono-code text-xs text-[var(--hw-verified)]">
-                  <RotateCcw className="h-3 w-3" />
-                  Auto-refund if unfilled after {fulfillment.refundAfterLabel}
-                </span>
-              </div>
-              <p className="text-[var(--hw-ink-muted)] leading-relaxed text-xs sm:text-sm">
-                {fulfillment.explanation}
-              </p>
-            </div>
-          </div>
-
           {/* About This Release */}
           <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-6 space-y-4">
             <h3 className="text-xs font-semibold uppercase tracking-[0.08em] text-[var(--hw-ink-faint)]">
-              About this release
+              About
             </h3>
-            <p className="text-sm leading-relaxed text-[var(--hw-ink-muted)]">
+            <p className="text-sm sm:text-[15px] leading-relaxed text-[var(--hw-ink-muted)]">
               {listing.description}
             </p>
 
@@ -1714,17 +1680,17 @@ export const ListingPage: React.FC<ListingPageProps> = ({
           <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] overflow-hidden">
             <button
               onClick={() => setShowProofs(!showProofs)}
-              className="w-full px-5 py-4 flex items-center justify-between text-xs font-semibold text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)] hover:bg-[var(--hw-surface-subtle)]/50 transition-colors cursor-pointer"
+              className="w-full px-5 py-4 flex items-center justify-between text-sm font-medium text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)] hover:bg-[var(--hw-surface-subtle)]/50 transition-colors cursor-pointer"
             >
               <span className="inline-flex items-center gap-2">
                 <ShieldCheck className="h-4 w-4 text-[var(--hw-verified)]" />
-                Cryptographic Commitments &amp; Post-Quantum Metadata
+                Cryptographic Metadata
               </span>
               {showProofs ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
             </button>
 
             {showProofs && (
-              <div className="px-5 pb-5 pt-2 border-t border-[var(--hw-border)] bg-[var(--hw-surface-subtle)]/40 space-y-2 font-mono-code text-[11px]">
+              <div className="px-5 pb-5 pt-2 border-t border-[var(--hw-border)] bg-[var(--hw-surface-subtle)]/40 space-y-2.5 font-mono-code text-xs">
                 {[
                   ['Creator ID (ML-DSA-65)', listing.creatorId],
                   ['Ciphertext Hash H(C)', listing.protocol.ciphertextHash],

@@ -372,18 +372,18 @@ export const App: React.FC = () => {
           <div className="flex items-center gap-1.5 sm:gap-2">
             <button
               onClick={() => navigate({ page: 'purchases' })}
-              className={`relative inline-flex items-center gap-1.5 rounded-xl px-2.5 sm:px-3 py-2 text-xs font-semibold border transition-colors cursor-pointer ${
+              className={`relative inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-sm font-medium border transition-colors cursor-pointer ${
                 route.page === 'purchases'
                   ? 'border-[var(--hw-verified)] bg-[var(--hw-verified-soft)] text-[var(--hw-verified)]'
                   : 'border-[var(--hw-border)] bg-[var(--hw-surface)] text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)]'
               }`}
-              title="My Purchases, browser refund keys & recovery receipts"
+              title="Purchases & browser refund vault"
             >
-              <ShoppingBag className="h-3.5 w-3.5 text-[var(--hw-verified)]" />
+              <ShoppingBag className="h-4 w-4 text-[var(--hw-verified)]" />
               <span className="hidden lg:inline">Purchases</span>
               {savedSwapsCount > 0 && (
                 <span
-                  className={`inline-flex items-center justify-center rounded-full px-1.5 py-0.5 text-[10px] font-bold leading-none ${
+                  className={`inline-flex items-center justify-center rounded-full px-1.5 py-0.5 text-[11px] font-bold leading-none ${
                     activeAttentionSwaps > 0
                       ? 'bg-[var(--hw-accent)] text-[var(--hw-accent-fg)]'
                       : 'bg-[var(--hw-surface-subtle)] text-[var(--hw-ink-muted)]'
@@ -399,17 +399,17 @@ export const App: React.FC = () => {
                 void refreshLiveState();
                 navigate({ page: 'seller' });
               }}
-              className={`relative inline-flex items-center gap-1.5 rounded-xl px-2.5 sm:px-3 py-2 text-xs font-semibold border transition-colors cursor-pointer ${
+              className={`relative inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-sm font-medium border transition-colors cursor-pointer ${
                 route.page === 'seller'
                   ? 'border-[var(--hw-accent)] bg-[var(--hw-accent-soft)] text-[var(--hw-accent)]'
                   : 'border-[var(--hw-border)] bg-[var(--hw-surface)] text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)]'
               }`}
-              title="Seller Dashboard, Moderation Queue & PoP Reports"
+              title="Seller Dashboard"
             >
-              <LayoutDashboard className="h-3.5 w-3.5 text-[var(--hw-accent)]" />
+              <LayoutDashboard className="h-4 w-4 text-[var(--hw-accent)]" />
               <span className="hidden sm:inline">Seller</span>
               {pendingManualCount > 0 && (
-                <span className="inline-flex items-center justify-center rounded-full px-1.5 py-0.5 text-[10px] font-bold bg-[var(--hw-lime)] text-[var(--hw-lime-fg)] leading-none">
+                <span className="inline-flex items-center justify-center rounded-full px-1.5 py-0.5 text-[11px] font-bold bg-[var(--hw-lime)] text-[var(--hw-lime-fg)] leading-none">
                   {pendingManualCount}
                 </span>
               )}
@@ -417,13 +417,13 @@ export const App: React.FC = () => {
 
             <button
               onClick={() => navigate({ page: 'publish' })}
-              className={`inline-flex items-center gap-1.5 rounded-xl px-3 sm:px-3.5 py-2 text-xs font-bold transition-colors cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-sm font-bold transition-colors cursor-pointer ${
                 route.page === 'publish'
                   ? 'bg-[var(--hw-lime)] text-[var(--hw-lime-fg)]'
                   : 'bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)]'
               }`}
             >
-              <Plus className="h-3.5 w-3.5" />
+              <Plus className="h-4 w-4" />
               <span>Publish</span>
             </button>
 
@@ -525,26 +525,25 @@ export const App: React.FC = () => {
         {route.page === 'catalog' && (
           <div className="space-y-8 sm:space-y-10">
             {/* Clean Geometric Intro Strip */}
-            <section className="flex flex-col md:flex-row md:items-end justify-between gap-5 sm:gap-6 pb-7 sm:pb-8 border-b border-[var(--hw-border)]">
-              <div className="max-w-2xl space-y-2.5">
+            <section className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-6 border-b border-[var(--hw-border)]">
+              <div className="max-w-2xl space-y-2">
                 <h1 className="font-wordmark text-2xl sm:text-[2.15rem] font-bold leading-[1.15] tracking-[-0.03em] text-[var(--hw-ink)]">
                   The digital goods marketplace.
                 </h1>
-                <p className="text-sm sm:text-[15px] leading-relaxed text-[var(--hw-ink-muted)]">
-                  Buy and sell DRM-free music, books, software, and datasets directly—settled
-                  atomically on Bitcoin Cash with post-quantum proofs, browser-held refund keys, and
-                  a 0% sales cut.
+                <p className="text-sm sm:text-base leading-relaxed text-[var(--hw-ink-muted)]">
+                  DRM-free music, books, software, and datasets settled atomically on Bitcoin Cash
+                  with 0% sales cut.
                 </p>
               </div>
 
-              <div className="flex flex-wrap gap-2 text-[11px] font-mono-code text-[var(--hw-ink-muted)]">
-                <span className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--hw-border)] bg-[var(--hw-surface)] px-2.5 py-1.5">
+              <div className="flex flex-wrap gap-2 text-xs font-mono-code text-[var(--hw-ink-muted)]">
+                <span className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--hw-border)] bg-[var(--hw-surface)] px-3 py-1.5">
                   <ShieldCheck className="h-3.5 w-3.5 text-[var(--hw-verified)]" />
-                  PQ Sealed (ML-DSA + KKW ZK)
+                  Post-Quantum
                 </span>
-                <span className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 font-semibold bg-[var(--hw-lime)] text-[var(--hw-lime-fg)]">
+                <span className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold bg-[var(--hw-lime)] text-[var(--hw-lime-fg)]">
                   <Zap className="h-3.5 w-3.5" />
-                  0% Sales Cut
+                  0% Cut
                 </span>
               </div>
             </section>
@@ -699,9 +698,6 @@ export const App: React.FC = () => {
                     ? 'Recent Releases'
                     : `Matching Releases (${filteredListings.length})`}
                 </h2>
-                <span className="font-mono-code text-[11px] text-[var(--hw-ink-faint)]">
-                  Anchored on BCH · Indexed by {STOREFRONT_INFO.name}
-                </span>
               </div>
 
               {gridListings.length === 0 ? (
@@ -747,7 +743,7 @@ export const App: React.FC = () => {
 
                       <div className="p-5 flex-1 flex flex-col justify-between gap-4">
                         <div className="space-y-2">
-                          <h3 className="font-semibold text-[15px] leading-snug text-[var(--hw-ink)] group-hover:text-[var(--hw-accent)] transition-colors">
+                          <h3 className="font-semibold text-base leading-snug text-[var(--hw-ink)] group-hover:text-[var(--hw-accent)] transition-colors">
                             {item.title}
                           </h3>
 
@@ -755,41 +751,37 @@ export const App: React.FC = () => {
                             <span className="font-medium text-[var(--hw-ink-muted)] truncate">
                               {item.creatorName}
                             </span>
-                            {item.verifiedDomain ? (
-                              <span className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 bg-[var(--hw-verified-soft)] text-[var(--hw-verified)] text-[11px] font-medium shrink-0">
-                                <Globe className="h-2.5 w-2.5" />
+                            {item.verifiedDomain && (
+                              <span className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 bg-[var(--hw-verified-soft)] text-[var(--hw-verified)] text-xs font-medium shrink-0">
+                                <Globe className="h-3 w-3" />
                                 {item.verifiedDomain}
-                              </span>
-                            ) : (
-                              <span className="font-mono-code text-[10px] text-[var(--hw-ink-faint)] shrink-0">
-                                {item.creatorId.slice(0, 10)}…
                               </span>
                             )}
                           </div>
 
-                          <p className="text-xs leading-relaxed text-[var(--hw-ink-muted)] line-clamp-2 pt-0.5">
+                          <p className="text-sm leading-relaxed text-[var(--hw-ink-muted)] line-clamp-2 pt-0.5">
                             {item.subtitle}
                           </p>
                         </div>
 
                         <div className="space-y-3">
-                          <div className="font-mono-code text-[11px] text-[var(--hw-ink-faint)] truncate">
+                          <div className="font-mono-code text-xs text-[var(--hw-ink-faint)] truncate">
                             {item.fileSize} · {item.formatSummary}
                           </div>
 
                           <div className="pt-3 border-t border-[var(--hw-border)] flex items-center justify-between gap-2">
                             <div className="flex items-center gap-2">
-                              <span className="inline-flex items-center rounded-full px-2.5 py-1 font-mono-code text-xs font-bold leading-none bg-[var(--hw-lime)] text-[var(--hw-lime-fg)]">
+                              <span className="inline-flex items-center rounded-full px-3 py-1 font-mono-code text-xs font-bold leading-none bg-[var(--hw-lime)] text-[var(--hw-lime-fg)]">
                                 {item.priceBch} BCH
                               </span>
-                              <span className="font-mono-code text-[11px] text-[var(--hw-ink-muted)]">
+                              <span className="font-mono-code text-xs text-[var(--hw-ink-muted)]">
                                 ${item.priceUsd.toFixed(2)}
                               </span>
                             </div>
 
                             {item.fulfillment.kind === 'instant' && (
                               <span
-                                className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 bg-[var(--hw-verified-soft)] text-[var(--hw-verified)] font-mono-code text-[11px] font-semibold leading-none shrink-0"
+                                className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 bg-[var(--hw-verified-soft)] text-[var(--hw-verified)] font-mono-code text-xs font-semibold leading-none shrink-0"
                                 title={item.fulfillment.explanation}
                               >
                                 <Zap className="h-3 w-3" />
@@ -798,7 +790,7 @@ export const App: React.FC = () => {
                             )}
                             {item.fulfillment.kind === 'next-block' && (
                               <span
-                                className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 bg-[var(--hw-accent-soft)] text-[var(--hw-accent)] font-mono-code text-[11px] font-semibold leading-none shrink-0"
+                                className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 bg-[var(--hw-accent-soft)] text-[var(--hw-accent)] font-mono-code text-xs font-semibold leading-none shrink-0"
                                 title={item.fulfillment.explanation}
                               >
                                 <Clock className="h-3 w-3" />
@@ -807,7 +799,7 @@ export const App: React.FC = () => {
                             )}
                             {item.fulfillment.kind === 'manual' && (
                               <span
-                                className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 bg-[var(--hw-warning-soft)] text-[var(--hw-warning)] font-mono-code text-[11px] font-semibold leading-none shrink-0"
+                                className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 bg-[var(--hw-warning-soft)] text-[var(--hw-warning)] font-mono-code text-xs font-semibold leading-none shrink-0"
                                 title={item.fulfillment.explanation}
                               >
                                 <Hourglass className="h-3 w-3" />

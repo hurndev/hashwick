@@ -207,29 +207,31 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
   return (
     <div className="space-y-8">
       {/* Page Top Header */}
-      <div className="flex flex-wrap items-center justify-between gap-4 pb-6 border-b border-[var(--hw-border)]">
-        <div className="space-y-2">
+      <div className="flex flex-wrap items-end justify-between gap-4 pb-6 border-b border-[var(--hw-border)]">
+        <div className="space-y-3">
           <button
             onClick={onBack}
-            className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)] transition-colors cursor-pointer"
+            className="inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-sm font-medium border border-[var(--hw-border)] bg-[var(--hw-surface)] text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)] transition-colors cursor-pointer"
           >
-            <ArrowLeft className="h-3.5 w-3.5" />
-            Back to Marketplace
+            <ArrowLeft className="h-4 w-4" />
+            Back
           </button>
-          <h1 className="font-wordmark text-2xl sm:text-3xl font-bold tracking-[-0.025em] text-[var(--hw-ink)]">
-            My Purchases &amp; Buyer Vault
-          </h1>
-          <p className="text-sm text-[var(--hw-ink-muted)]">
-            Self-custodial browser refund keys, active BCH escrows, and decrypted file downloads.
-          </p>
+          <div>
+            <h1 className="font-wordmark text-2xl sm:text-3xl font-bold tracking-[-0.025em] text-[var(--hw-ink)]">
+              Purchases
+            </h1>
+            <p className="mt-1 text-sm sm:text-base text-[var(--hw-ink-muted)]">
+              Your downloads, active escrows, and browser refund keys.
+            </p>
+          </div>
         </div>
 
         <label
-          className="inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-semibold border border-[var(--hw-border)] bg-[var(--hw-surface)] text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)] transition-colors cursor-pointer"
+          className="inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-medium border border-[var(--hw-border)] bg-[var(--hw-surface)] text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)] transition-colors cursor-pointer"
           title="Import a previously saved Hashwick JSON recovery receipt"
         >
-          <Upload className="h-3.5 w-3.5 text-[var(--hw-accent)]" />
-          Import Recovery Receipt (.json)
+          <Upload className="h-4 w-4 text-[var(--hw-accent)]" />
+          Import Receipt
           <input
             type="file"
             accept="application/json,.json"
@@ -283,24 +285,19 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
             <div className="space-y-1">
               <div className="flex items-center gap-2 text-sm font-semibold text-[var(--hw-ink)]">
                 <ShieldCheck className="h-4 w-4 text-[var(--hw-verified)]" />
-                Browser Self-Custody Vault
+                Browser Vault
               </div>
-              <p className="font-mono-code text-[11px] text-[var(--hw-ink-faint)]">
-                Seed ID: {vault.seedHex.slice(0, 14)}…
+              <p className="font-mono-code text-xs text-[var(--hw-ink-faint)]">
+                Seed: {vault.seedHex.slice(0, 14)}…
               </p>
             </div>
 
-            <p className="text-xs leading-relaxed text-[var(--hw-ink-muted)]">
-              Every checkout derives a fresh secp256k1 ephemeral refund key right inside your
-              browser. Set your own BCH address below for unilateral timeout refunds.
-            </p>
-
-            <div className="space-y-2">
-              <label className="block text-xs font-medium text-[var(--hw-ink-muted)]">
-                Default Refund BCH Address
+            <div className="space-y-2.5">
+              <label className="block text-sm font-medium text-[var(--hw-ink-muted)]">
+                Default Refund Address
               </label>
               <div className="relative">
-                <Wallet className="h-3.5 w-3.5 text-[var(--hw-ink-faint)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <Wallet className="h-4 w-4 text-[var(--hw-ink-faint)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
                   value={refundAddrDraft}
@@ -311,15 +308,15 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
               </div>
               <button
                 type="submit"
-                className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] transition-colors cursor-pointer"
+                className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl px-4 py-2.5 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] transition-colors cursor-pointer"
               >
                 {savedAddrFlash ? (
                   <>
-                    <CheckCircle2 className="h-3.5 w-3.5" />
-                    Saved to Browser Vault
+                    <CheckCircle2 className="h-4 w-4" />
+                    Saved
                   </>
                 ) : (
-                  'Save Default Refund Address'
+                  'Save Refund Address'
                 )}
               </button>
             </div>
@@ -328,14 +325,9 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
 
         {/* Main Column: Saved Swaps */}
         <div className="lg:col-span-8 space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="text-xs font-semibold uppercase tracking-[0.09em] text-[var(--hw-ink-faint)]">
-              Saved Swaps ({vault.swaps.length})
-            </h2>
-            <span className="text-xs text-[var(--hw-ink-faint)]">
-              Export JSON receipts for long-term cold backup
-            </span>
-          </div>
+          <h2 className="text-xs font-semibold uppercase tracking-[0.09em] text-[var(--hw-ink-faint)]">
+            History ({vault.swaps.length})
+          </h2>
 
           {vault.swaps.length === 0 ? (
             <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-12 text-center space-y-3">

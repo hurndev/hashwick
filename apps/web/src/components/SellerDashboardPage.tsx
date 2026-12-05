@@ -110,21 +110,22 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
     <div className="space-y-8">
       {/* Page Top Header */}
       <div className="flex flex-wrap items-end justify-between gap-4 pb-6 border-b border-[var(--hw-border)]">
-        <div className="space-y-2">
+        <div className="space-y-3">
           <button
             onClick={onBack}
-            className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)] transition-colors cursor-pointer"
+            className="inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-sm font-medium border border-[var(--hw-border)] bg-[var(--hw-surface)] text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)] transition-colors cursor-pointer"
           >
-            <ArrowLeft className="h-3.5 w-3.5" />
-            Back to Marketplace
+            <ArrowLeft className="h-4 w-4" />
+            Back
           </button>
-          <h1 className="font-wordmark text-2xl sm:text-3xl font-bold tracking-[-0.025em] text-[var(--hw-ink)]">
-            Seller &amp; Storefront Operator
-          </h1>
-          <p className="text-sm text-[var(--hw-ink-muted)]">
-            Claim pending manual escrows, monitor cold storage earnings, moderate submissions, and
-            review Proof-of-Purchase defect reports.
-          </p>
+          <div>
+            <h1 className="font-wordmark text-2xl sm:text-3xl font-bold tracking-[-0.025em] text-[var(--hw-ink)]">
+              Seller Dashboard
+            </h1>
+            <p className="mt-1 text-sm sm:text-base text-[var(--hw-ink-muted)]">
+              Claim manual escrows, moderate listings, and review defect reports.
+            </p>
+          </div>
         </div>
 
         <button
@@ -132,10 +133,10 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
             void onRefresh();
             void loadOperatorData();
           }}
-          className="inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-semibold border border-[var(--hw-border)] bg-[var(--hw-surface)] text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)] transition-colors cursor-pointer"
+          className="inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-medium border border-[var(--hw-border)] bg-[var(--hw-surface)] text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)] transition-colors cursor-pointer"
         >
-          <RefreshCw className={`h-3.5 w-3.5 ${loadingMod ? 'animate-spin' : ''}`} />
-          Refresh State
+          <RefreshCw className={`h-4 w-4 ${loadingMod ? 'animate-spin' : ''}`} />
+          Refresh
         </button>
       </div>
 
@@ -143,42 +144,39 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
       {walletStatus && (
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-5 space-y-2">
-            <div className="flex items-center gap-1.5 text-[11px] font-mono-code text-[var(--hw-ink-faint)] uppercase">
+            <div className="flex items-center gap-1.5 text-xs font-mono-code text-[var(--hw-ink-faint)] uppercase">
               <Wallet className="h-3.5 w-3.5 text-[var(--hw-accent)]" />
-              Local {walletStatus.network.toUpperCase()} Wallet · Block {walletStatus.blockHeight}
+              Dev Wallet · Block {walletStatus.blockHeight}
             </div>
             <div className="font-mono-code text-2xl font-bold text-[var(--hw-ink)]">
               {(walletStatus.balanceSats / 1e8).toFixed(6)}{' '}
               {walletStatus.network === 'mainnet' ? 'BCH' : 'tBCH'}
             </div>
-            <div className="font-mono-code text-[11px] text-[var(--hw-ink-muted)] truncate">
+            <div className="font-mono-code text-xs text-[var(--hw-ink-muted)] truncate">
               {walletStatus.funderAddress}
             </div>
           </div>
 
           <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-5 space-y-2">
-            <div className="flex items-center gap-1.5 text-[11px] font-mono-code text-[var(--hw-ink-faint)] uppercase">
+            <div className="flex items-center gap-1.5 text-xs font-mono-code text-[var(--hw-ink-faint)] uppercase">
               <ShieldCheck className="h-3.5 w-3.5 text-[var(--hw-verified)]" />
-              Seller Cold Payout Earnings
+              Cold Payout Earnings
             </div>
             <div className="font-mono-code text-2xl font-bold text-[var(--hw-verified)]">
               {(walletStatus.coldBalanceSats / 1e8).toFixed(6)}{' '}
               {walletStatus.network === 'mainnet' ? 'BCH' : 'tBCH'}
             </div>
-            <div className="font-mono-code text-[11px] text-[var(--hw-ink-muted)] truncate">
+            <div className="font-mono-code text-xs text-[var(--hw-ink-muted)] truncate">
               {walletStatus.sellerColdAddress}
             </div>
           </div>
 
           <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-5 space-y-2">
-            <div className="text-[11px] font-mono-code text-[var(--hw-ink-faint)] uppercase">
-              ML-DSA-65 Creator Identity
+            <div className="text-xs font-mono-code text-[var(--hw-ink-faint)] uppercase">
+              Creator ID (ML-DSA-65)
             </div>
-            <div className="font-mono-code text-sm font-semibold text-[var(--hw-ink)] break-all leading-snug">
+            <div className="font-mono-code text-xs font-semibold text-[var(--hw-ink)] break-all leading-relaxed">
               {walletStatus.creatorId}
-            </div>
-            <div className="text-[11px] text-[var(--hw-ink-muted)]">
-              0% platform sales cut · hot server never holds earned BCH
             </div>
           </div>
         </div>
@@ -208,7 +206,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
             <button
               key={tab.id}
               onClick={() => setActiveTab(tab.id)}
-              className={`whitespace-nowrap inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+              className={`whitespace-nowrap inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold transition-colors cursor-pointer ${
                 active
                   ? 'bg-[var(--hw-ink)] text-[var(--hw-surface)]'
                   : 'border border-[var(--hw-border)] bg-[var(--hw-surface)] text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)]'
