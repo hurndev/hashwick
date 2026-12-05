@@ -363,10 +363,12 @@ async function main() {
       const path = url.pathname;
 
       if (req.method === 'GET' && path === '/api/wallet/status') {
-        const height = await provider.getBlockHeight();
-        const utxos = await provider.getUtxos(funder.p2pkhAddress);
+        const [height, utxos, coldUtxos] = await Promise.all([
+          provider.getBlockHeight(),
+          provider.getUtxos(funder.p2pkhAddress),
+          provider.getUtxos(wallet.sellerColdAddress),
+        ]);
         const balanceSats = utxos.reduce((s, u) => s + u.satoshis, 0n);
-        const coldUtxos = await provider.getUtxos(wallet.sellerColdAddress);
         const coldBalanceSats = coldUtxos.reduce((s, u) => s + u.satoshis, 0n);
         sendJson(res, 200, {
           network: 'chipnet',

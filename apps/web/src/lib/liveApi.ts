@@ -187,7 +187,7 @@ export function mapRemoteRowToListing(row: RemoteSignedListingRow, index: number
 export async function fetchLiveWalletStatus(): Promise<LiveWalletStatus | null> {
   try {
     const res = await fetch(`${WALLET_BRIDGE_URL}/api/wallet/status`, {
-      signal: AbortSignal.timeout(1800),
+      signal: AbortSignal.timeout(10_000),
     });
     if (!res.ok) return null;
     return (await res.json()) as LiveWalletStatus;
@@ -199,7 +199,7 @@ export async function fetchLiveWalletStatus(): Promise<LiveWalletStatus | null> 
 export async function fetchLiveListings(): Promise<RemoteSignedListingRow[] | null> {
   try {
     const res = await fetch(`${INDEXER_URL}/api/listings`, {
-      signal: AbortSignal.timeout(2000),
+      signal: AbortSignal.timeout(8_000),
     });
     if (!res.ok) return null;
     const json = (await res.json()) as { listings: RemoteSignedListingRow[] };
@@ -212,7 +212,7 @@ export async function fetchLiveListings(): Promise<RemoteSignedListingRow[] | nu
 export async function fetchLiveOrders(): Promise<LiveManualOrder[]> {
   try {
     const res = await fetch(`${INDEXER_URL}/api/orders`, {
-      signal: AbortSignal.timeout(2000),
+      signal: AbortSignal.timeout(8_000),
     });
     if (!res.ok) return [];
     const json = (await res.json()) as { orders: LiveManualOrder[] };

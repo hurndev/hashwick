@@ -72,10 +72,10 @@ export const ListingModal: React.FC<ListingModalProps> = ({
   const [liveSwap, setLiveSwap] = useState<LiveSwapArtifacts | null>(null);
   const [wasmError, setWasmError] = useState<string | null>(null);
   const [payingBusy, setPayingBusy] = useState(false);
+  const [checkingPayment, setCheckingPayment] = useState(false);
 
   const { fulfillment } = listing;
-  const mockEscrowAddress =
-    liveSwap?.escrowAddress ?? `bchtest:p${listing.protocol.ciphertextHash.slice(0, 41)}`;
+  const escrowAddressDisplay = liveSwap?.escrowAddress ?? '';
   const mockPreimage =
     liveSwap?.preimageTHex ??
     listing.protocol.masterKeyCommitment.slice(0, 32) + '9a4f7c1e8b2d503a7f1c9e4b2d80a6f3';
@@ -247,7 +247,7 @@ export const ListingModal: React.FC<ListingModalProps> = ({
         if (!cancelled) {
           setLiveSwap({
             isOnChainChipnet: false,
-            escrowAddress: `bchtest:p${opened.h_t.slice(0, 41)}`,
+            escrowAddress: 'OFFLINE-PREVIEW-DO-NOT-SEND-REAL-BCH',
             ciphertextHex: enc.ciphertext_hex,
             hMasterHex: enc.h_master_hex,
             hTHex: opened.h_t,
@@ -262,7 +262,7 @@ export const ListingModal: React.FC<ListingModalProps> = ({
       } catch (err) {
         if (!cancelled) {
           setWasmError(err instanceof Error ? err.message : String(err));
-          setStage('funding');
+          // Stay on negotiating with the visible error instead of showing an invalid address!
         }
       }
     })();
@@ -354,6 +354,119 @@ export const ListingModal: React.FC<ListingModalProps> = ({
     return () => window.clearTimeout(timer);
   }, [stage, fulfillment.kind, fulfillment.usesServer, liveSwap?.isOnChainChipnet]);
 
+  const completeAfterFunding = async (fundTxId: string) => {
+    if (!liveSwap?.isOnChainChipnet) return;
+    const amountSats = Math.round(listing.priceBch * 1e8);
+    setLiveSwap((prev) => (prev ? { ...prev, fundTxId } : prev));
+    setStage('settling');
+
+    if (fulfillment.usesServer && listing.protocol.daemonEndpoint) {
+      await new Promise((r) => setTimeout(r, 1000));
+      const claimRes = await fetch(`${listing.protocol.daemonEndpoint}/escrow`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          offerId: liveSwap.offerId,
+          buyerPubkeyHex: liveSwap.buyerPubkeyHex,
+          escrowTxId: fundTxId,
+        }),
+      });
+      const claimJson = (await claimRes.json()) as {
+        status?: string;
+        claimTxId?: string;
+        claimTxHex?: string;
+        error?: string;
+      };
+      if (!claimRes.ok || claimJson.status !== 'claimed' || !claimJson.claimTxHex) {
+        throw new Error(claimJson.error ?? `Daemon claim returned ${claimRes.status}`);
+      }
+      const extRes = await fetch(`${WALLET_BRIDGE_URL}/api/wallet/extract-preimage`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          claimTxHex: claimJson.claimTxHex,
+          hashLockHex: liveSwap.hTHex,
+        }),
+      });
+      const extJson = (await extRes.json()) as { preimageTHex: string };
+      setLiveSwap((prev) =>
+        prev
+          ? {
+              ...prev,
+              fundTxId,
+              claimTxId: claimJson.claimTxId,
+              preimageTHex: extJson.preimageTHex,
+            }
+          : prev,
+      );
+      setStage('unlocked');
+      if (onRefreshLive) void onRefreshLive();
+    } else {
+      const orderRes = await fetch(`${INDEXER_URL}/api/orders`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          listingId: listing.id,
+          offerId: liveSwap.offerId,
+          escrowAddress: liveSwap.escrowAddress,
+          escrowTxId: fundTxId,
+          escrowVout: 0,
+          buyerPubkeyHex: liveSwap.buyerPubkeyHex,
+          hashLockHex: liveSwap.hTHex,
+          amountSats,
+          refundTimeoutBlocks: fulfillment.refundTimeoutBlocks,
+        }),
+      });
+      const orderJson = (await orderRes.json()) as { order: { orderId: string } };
+      setLiveSwap((prev) =>
+        prev ? { ...prev, fundTxId, orderId: orderJson.order.orderId } : prev,
+      );
+      if (onRefreshLive) void onRefreshLive();
+    }
+  };
+
+  const checkExternalEscrowFunding = async () => {
+    if (!liveSwap?.isOnChainChipnet || liveSwap.fundTxId) return;
+    setCheckingPayment(true);
+    try {
+      const amountSats = Math.round(listing.priceBch * 1e8);
+      const res = await fetch(
+        `${WALLET_BRIDGE_URL}/api/wallet/escrow-utxos?address=${encodeURIComponent(liveSwap.escrowAddress)}`,
+      );
+      if (!res.ok) return;
+      const json = (await res.json()) as {
+        utxos: Array<{ txid: string; vout: number; satoshis: number }>;
+      };
+      const funded = json.utxos.find((u) => u.satoshis >= amountSats);
+      if (funded) {
+        setWasmError(null);
+        await completeAfterFunding(funded.txid);
+      }
+    } catch (err) {
+      setWasmError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCheckingPayment(false);
+    }
+  };
+
+  // Automatically watch Chipnet every 2.5s for external wallet payments sent to the escrow address!
+  useEffect(() => {
+    if (stage !== 'funding' || !liveSwap?.isOnChainChipnet || liveSwap.fundTxId) return;
+    let active = true;
+    const check = async () => {
+      if (!active || payingBusy) return;
+      await checkExternalEscrowFunding();
+    };
+    void check();
+    const timer = window.setInterval(() => {
+      void check();
+    }, 2500);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [stage, liveSwap?.isOnChainChipnet, liveSwap?.escrowAddress, liveSwap?.fundTxId, payingBusy]);
+
   const handleFundOnChainOrSimulate = async () => {
     if (!liveSwap?.isOnChainChipnet) {
       setStage('settling');
@@ -379,75 +492,7 @@ export const ListingModal: React.FC<ListingModalProps> = ({
       if (!fundRes.ok || !fundJson.txid) {
         throw new Error(fundJson.error ?? 'Failed to broadcast Chipnet funding tx');
       }
-
-      setLiveSwap((prev) => (prev ? { ...prev, fundTxId: fundJson.txid } : prev));
-      setStage('settling');
-
-      if (fulfillment.usesServer && listing.protocol.daemonEndpoint) {
-        // Give Fulcrum 1.5s to see mempool UTXO, then ask daemon to verify 0-conf DSProof & claim!
-        await new Promise((r) => setTimeout(r, 1500));
-        const claimRes = await fetch(`${listing.protocol.daemonEndpoint}/escrow`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            offerId: liveSwap.offerId,
-            buyerPubkeyHex: liveSwap.buyerPubkeyHex,
-            escrowTxId: fundJson.txid,
-          }),
-        });
-        const claimJson = (await claimRes.json()) as {
-          status?: string;
-          claimTxId?: string;
-          claimTxHex?: string;
-          error?: string;
-        };
-        if (!claimRes.ok || claimJson.status !== 'claimed' || !claimJson.claimTxHex) {
-          throw new Error(claimJson.error ?? `Daemon claim returned ${claimRes.status}`);
-        }
-        const extRes = await fetch(`${WALLET_BRIDGE_URL}/api/wallet/extract-preimage`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            claimTxHex: claimJson.claimTxHex,
-            hashLockHex: liveSwap.hTHex,
-          }),
-        });
-        const extJson = (await extRes.json()) as { preimageTHex: string };
-        setLiveSwap((prev) =>
-          prev
-            ? {
-                ...prev,
-                fundTxId: fundJson.txid,
-                claimTxId: claimJson.claimTxId,
-                preimageTHex: extJson.preimageTHex,
-              }
-            : prev,
-        );
-        setStage('unlocked');
-        if (onRefreshLive) void onRefreshLive();
-      } else {
-        // Manual seller: register funded Chipnet order on Indexer so it appears in Seller Dashboard!
-        const orderRes = await fetch(`${INDEXER_URL}/api/orders`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            listingId: listing.id,
-            offerId: liveSwap.offerId,
-            escrowAddress: liveSwap.escrowAddress,
-            escrowTxId: fundJson.txid,
-            escrowVout: 0,
-            buyerPubkeyHex: liveSwap.buyerPubkeyHex,
-            hashLockHex: liveSwap.hTHex,
-            amountSats,
-            refundTimeoutBlocks: fulfillment.refundTimeoutBlocks,
-          }),
-        });
-        const orderJson = (await orderRes.json()) as { order: { orderId: string } };
-        setLiveSwap((prev) =>
-          prev ? { ...prev, fundTxId: fundJson.txid, orderId: orderJson.order.orderId } : prev,
-        );
-        if (onRefreshLive) void onRefreshLive();
-      }
+      await completeAfterFunding(fundJson.txid);
     } catch (err) {
       setWasmError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -690,22 +735,44 @@ export const ListingModal: React.FC<ListingModalProps> = ({
 
               {stage === 'negotiating' && (
                 <div className="py-3 text-sm text-[var(--hw-ink-muted)] space-y-2">
-                  <p className="font-medium text-[var(--hw-ink)]">
-                    {fulfillment.usesServer
-                      ? 'Connecting to seller server & verifying post-quantum proof…'
-                      : 'Loading seller’s pre-signed key offer & verifying post-quantum proof…'}
-                  </p>
-                  <ul className="font-mono-code text-xs space-y-1 text-[var(--hw-ink-muted)]">
-                    <li>• Checking encrypted archive H(C) ({listing.fileSize})</li>
-                    <li>• Verifying SHA256-STARK proof (pi_wrap) locally in browser…</li>
-                  </ul>
+                  {wasmError ? (
+                    <div className="rounded-lg bg-[var(--hw-warning-soft)] border border-[var(--hw-warning)]/30 p-3 text-xs text-[var(--hw-warning)] space-y-2">
+                      <div className="font-semibold">Checkout negotiation failed:</div>
+                      <div>{wasmError}</div>
+                      <button
+                        onClick={() => setStage('browse')}
+                        className="rounded-md px-3 py-1 bg-[var(--hw-surface)] border border-[var(--hw-border)] text-[var(--hw-ink)] font-semibold cursor-pointer"
+                      >
+                        Try Again
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      <p className="font-medium text-[var(--hw-ink)]">
+                        {fulfillment.usesServer
+                          ? 'Connecting to seller server & verifying post-quantum proof…'
+                          : 'Loading seller’s pre-signed key offer & verifying post-quantum proof…'}
+                      </p>
+                      <ul className="font-mono-code text-xs space-y-1 text-[var(--hw-ink-muted)]">
+                        <li>• Checking encrypted archive H(C) ({listing.fileSize})</li>
+                        <li>• Verifying SHA256-STARK proof (pi_wrap) locally in browser…</li>
+                      </ul>
+                    </>
+                  )}
                 </div>
               )}
 
               {stage === 'funding' && (
                 <div className="grid grid-cols-1 sm:grid-cols-12 gap-5 items-center pt-1">
                   <div className="sm:col-span-4 flex justify-center">
-                    <QrCodeSvg seed={mockEscrowAddress} size={152} />
+                    <QrCodeSvg
+                      value={
+                        liveSwap?.isOnChainChipnet
+                          ? `${escrowAddressDisplay}?amount=${listing.priceBch}`
+                          : escrowAddressDisplay
+                      }
+                      size={156}
+                    />
                   </div>
                   <div className="sm:col-span-8 space-y-3">
                     <div className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--hw-verified)]">
@@ -729,10 +796,10 @@ export const ListingModal: React.FC<ListingModalProps> = ({
                     </p>
                     <div className="flex items-center gap-2 rounded-lg bg-[var(--hw-surface)] border border-[var(--hw-border)] px-3 py-2">
                       <code className="font-mono-code text-[11px] text-[var(--hw-ink)] truncate flex-1">
-                        {mockEscrowAddress}
+                        {escrowAddressDisplay}
                       </code>
                       <button
-                        onClick={() => copyText('escrow', mockEscrowAddress)}
+                        onClick={() => copyText('escrow', escrowAddressDisplay)}
                         className="text-xs text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)] inline-flex items-center gap-1 cursor-pointer"
                       >
                         {copiedKey === 'escrow' ? (
@@ -742,17 +809,38 @@ export const ListingModal: React.FC<ListingModalProps> = ({
                         )}
                       </button>
                     </div>
-                    <button
-                      onClick={() => void handleFundOnChainOrSimulate()}
-                      disabled={payingBusy}
-                      className="inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-60 transition-colors cursor-pointer"
-                    >
-                      {payingBusy
-                        ? 'Broadcasting Chipnet Escrow Tx…'
-                        : liveSwap?.isOnChainChipnet
-                          ? `Pay ${listing.priceBch} tBCH on Live Chipnet`
-                          : 'Simulate BCH Payment'}
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      {liveSwap?.isOnChainChipnet ? (
+                        <>
+                          <button
+                            onClick={() => void checkExternalEscrowFunding()}
+                            disabled={checkingPayment || payingBusy}
+                            className="inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-bold bg-[var(--hw-verified)] text-[#09090d] hover:opacity-90 disabled:opacity-60 transition-opacity cursor-pointer"
+                          >
+                            {checkingPayment
+                              ? 'Checking Chipnet…'
+                              : 'Watching Chipnet — Check Now'}
+                          </button>
+                          <button
+                            onClick={() => void handleFundOnChainOrSimulate()}
+                            disabled={payingBusy}
+                            className="inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold border border-[var(--hw-border-strong)] bg-[var(--hw-surface)] text-[var(--hw-ink)] hover:border-[var(--hw-accent)] disabled:opacity-60 transition-colors cursor-pointer"
+                          >
+                            {payingBusy
+                              ? 'Sending from Dev Wallet…'
+                              : `Or Pay from Dev Wallet (${listing.priceBch} tBCH)`}
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          onClick={() => void handleFundOnChainOrSimulate()}
+                          disabled={payingBusy}
+                          className="inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-60 transition-colors cursor-pointer"
+                        >
+                          Simulate BCH Payment
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
               )}
