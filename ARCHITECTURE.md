@@ -81,6 +81,7 @@ Instant is a purchase-specific service level, not a server feature. The Seller D
 * **Configurable Storefront Policy (`GET /api/indexer-info`):**
   * Each storefront/indexer sets its own anti-spam policy (`fee` to operator's BCH address, `free`, `burn`, or `bond`) and moderation rules.
   * Flagship Hashwick requires a non-refundable BCH submission fee output in the initial anchor tx to fund infrastructure and moderation while taking a **0% cut on sales**.
+  * Purchase requests and blob uploads use per-client-IP fixed-window rate limits. Abandoned pre-funding requests expire automatically (default 7 days); funded escrows are never cleaned up by the indexer.
 * **Moderation, Approval Queue & Anti-Bait-and-Switch:**
   * Storefronts fetch, `SHA-256`-verify, and cache/re-encode cover thumbnails and previews on their own origin (preventing visitor IP leaks and post-approval image swaps), with a manual approval queue for new/untrusted sellers.
   * Negative defect reports require an on-chain **Proof-of-Purchase** (`buyerPk` signature referencing a settled escrow txid) to prevent review-bombing while avoiding easily wash-traded positive star ratings.

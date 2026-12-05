@@ -29,6 +29,7 @@ import {
 } from '@hashwick/contracts';
 import type { ElectrumNetworkProvider, NetworkProvider } from 'cashscript';
 import { BlobStore } from './blobs.js';
+import { clientKey, FixedWindowRateLimiter } from './rateLimit.js';
 import { IndexerStore, type ApprovalStatus, type StoredListingRow } from './store.js';
 
 export interface IndexerServerOptions {
@@ -50,6 +51,12 @@ export interface IndexerServerOptions {
   presenceTtlMs?: number;
   /** Test/dev escape hatch: skip DNS/private-IP checks when fetching .well-known files. */
   allowPrivateDomainVerification?: boolean;
+  /** Max purchase requests per client IP per minute (default 30). */
+  requestRatePerMinute?: number;
+  /** Max blob uploads per client IP per minute (default 10). */
+  blobUploadRatePerMinute?: number;
+  /** Cancel unfunded requested/offered requests older than this (default 7 days). */
+  staleRequestTtlMs?: number;
 }
 
 export interface RunningIndexer {
@@ -142,6 +149,9 @@ export async function startIndexerServer(
   const presenceTtlMs = opts.presenceTtlMs ?? 45_000;
   const store = new IndexerStore(opts.dbPath);
   const blobs = new BlobStore(opts.blobDir, maxUploadBytes);
+  const requestLimiter = new FixedWindowRateLimiter(opts.requestRatePerMinute ?? 30, 60_000);
+  const blobLimiter = new FixedWindowRateLimiter(opts.blobUploadRatePerMinute ?? 10, 60_000);
+  const staleRequestTtlMs = opts.staleRequestTtlMs ?? 7 * 24 * 60 * 60 * 1000;
 
   // Live SSE subscriber registries (outbound-only seller servers + waiting buyers)
   const sellerStreams = new Map<string, Set<ServerResponse>>();
@@ -208,6 +218,13 @@ export async function startIndexerServer(
     }
   }, 20_000);
   sseKeepAlive.unref();
+
+  // Pre-funding requests have no escrow obligation; expire abandoned mailboxes automatically.
+  const staleRequestCleanup = setInterval(() => {
+    const cutoff = new Date(Date.now() - staleRequestTtlMs).toISOString();
+    store.expireStaleRequests(cutoff);
+  }, 60_000);
+  staleRequestCleanup.unref();
 
   const enrichListing = (row: StoredListingRow) => {
     const presence = store.getPresence(row.listingId);
@@ -404,6 +421,10 @@ export async function startIndexerServer(
 
       // 2. Content-addressed encrypted blob upload & download (opaque AES-256-GCM ciphertext only)
       if (req.method === 'POST' && path === '/api/blobs') {
+        if (!blobLimiter.consume(clientKey(req)).allowed) {
+          sendJson(res, 429, { error: 'Blob upload rate limit exceeded; retry in a minute' });
+          return;
+        }
         const raw = await readBody(req, maxUploadBytes);
         const stored = blobs.put(raw);
         sendJson(res, 201, stored);
@@ -754,6 +775,10 @@ export async function startIndexerServer(
 
       // 8. Blind PQ-Sealed Mailbox: Buyer creates purchase request (ML-KEM-768 pubkey only)
       if (req.method === 'POST' && path === '/api/requests') {
+        if (!requestLimiter.consume(clientKey(req)).allowed) {
+          sendJson(res, 429, { error: 'Purchase request rate limit exceeded; retry in a minute' });
+          return;
+        }
         const raw = await readBody(req, 64 * 1024);
         const { listingId, buyerKemPubkeyHex, cancelTokenHash, purchaseMode: requestedMode } =
           JSON.parse(raw.toString('utf8')) as {
@@ -1123,6 +1148,7 @@ export async function startIndexerServer(
     blobs,
     close: async () => {
       clearInterval(sseKeepAlive);
+      clearInterval(staleRequestCleanup);
       for (const set of sellerStreams.values()) {
         for (const r of set) {
           try {

@@ -388,6 +388,19 @@ export class IndexerStore {
     return result.changes > 0 ? this.getPurchaseRequest(requestId) : null;
   }
 
+  /** Expire abandoned mailboxes. Only pre-funding statuses are eligible; funded escrows stay recoverable. */
+  expireStaleRequests(olderThanIso: string): number {
+    const now = new Date().toISOString();
+    const result = this.db
+      .prepare(
+        `UPDATE purchase_requests
+         SET status = 'cancelled', status_note = 'Expired before funding', updated_at = ?
+         WHERE status IN ('requested', 'offered') AND created_at < ?`,
+      )
+      .run(now, olderThanIso);
+    return Number(result.changes);
+  }
+
   markRequestFunded(
     requestId: string,
     params: {
