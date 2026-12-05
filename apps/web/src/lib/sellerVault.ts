@@ -8,7 +8,7 @@ import {
   derivePubkeyHex,
   type BrowserBchNetwork,
 } from '@hashwick/contracts/browser';
-import { bytesToHex, hexToBytes, wasmCrypto, type WasmIdentity } from './wasmCrypto';
+import { bytesToHex, wasmCrypto, type WasmIdentity } from './wasmCrypto';
 import {
   INDEXER_URL,
   INSTANT_REFUND_TIMEOUT_BLOCKS,
@@ -447,7 +447,11 @@ export async function prepareListingFromBrowserVault(params: {
   typicalWaitLabel: string;
   refundTimeoutBlocks: number;
   fileName: string;
-  fileBytes: Uint8Array;
+  fileSource: Blob;
+  onEncryptionProgress?: (progress: {
+    processedBytes: number;
+    totalBytes: number;
+  }) => void;
   cover?: { bytes: Uint8Array; mimeType: string } | null;
   previews?: Array<{ title: string; bytes: Uint8Array; mimeType: string }>;
   payoutAddress: string;
@@ -457,20 +461,28 @@ export async function prepareListingFromBrowserVault(params: {
     throw new Error('Connect a BCH wallet or enter a payout address before adding a listing.');
   }
 
-  // 1. Encrypt locally in WASM — K_master never leaves browser
-  const enc = await wasmCrypto.encryptArchive(params.fileBytes);
-  const ciphertextBytes = hexToBytes(enc.ciphertext_hex);
+  // 1. Stream-encrypt locally in WASM — K_master never leaves the browser and only
+  //    one 1 MiB plaintext/ciphertext chunk is held at a time.
+  const enc = await wasmCrypto.encryptArchiveStream(params.fileSource, (progress) =>
+    params.onEncryptionProgress?.({
+      processedBytes: progress.processedBytes,
+      totalBytes: progress.totalBytes,
+    }),
+  );
 
-  // 2. Upload opaque ciphertext blob to storefront mirror
-  const uploadBuf = new Uint8Array(ciphertextBytes.byteLength);
-  uploadBuf.set(ciphertextBytes);
+  // 2. Upload the opaque encrypted archive. Passing the OPFS-backed Blob lets the
+  //    browser stream it instead of buffering the whole ciphertext in JS memory.
   const blobRes = await fetch(`${INDEXER_URL}/api/blobs`, {
     method: 'POST',
     headers: { 'content-type': 'application/octet-stream' },
-    body: uploadBuf,
+    body: enc.archive.blob,
   });
-  if (!blobRes.ok) {
-    throw new Error(`Encrypted blob upload failed (${blobRes.status})`);
+  const storedBlob = (await blobRes.json().catch(() => null)) as
+    | { sha256?: string; sizeBytes?: number; error?: string }
+    | null;
+  await enc.archive.dispose();
+  if (!blobRes.ok || !storedBlob?.sha256) {
+    throw new Error(storedBlob?.error ?? `Encrypted blob upload failed (${blobRes.status})`);
   }
 
   const coverSource = params.cover
@@ -520,10 +532,10 @@ export async function prepareListingFromBrowserVault(params: {
     },
     masterKeyCommitment: enc.h_master_hex,
     archive: {
-      sha256: enc.ciphertext_sha256,
-      sizeBytes: ciphertextBytes.length,
+      sha256: storedBlob.sha256,
+      sizeBytes: storedBlob.sizeBytes ?? enc.archive.blob.size,
       mimeType: 'application/octet-stream',
-      mirrors: [`${INDEXER_URL}/blobs/${enc.ciphertext_sha256}`],
+      mirrors: [`${INDEXER_URL}/blobs/${storedBlob.sha256}`],
     },
     cover: coverSource,
     previews: previewSources,
@@ -551,8 +563,8 @@ export async function prepareListingFromBrowserVault(params: {
     refundTimeoutBlocks: body.fulfillment.refundTimeoutBlocks,
     kMasterHex: enc.k_master_hex,
     hMasterHex: enc.h_master_hex,
-    ciphertextSha256: enc.ciphertext_sha256,
-    sizeBytes: ciphertextBytes.length,
+    ciphertextSha256: storedBlob.sha256,
+    sizeBytes: storedBlob.sizeBytes ?? enc.archive.blob.size,
     createdAt: body.publishedAt,
   };
 

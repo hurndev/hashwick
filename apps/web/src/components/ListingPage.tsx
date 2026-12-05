@@ -52,7 +52,7 @@ import {
   type LiveEscrowStatus,
   type LivePurchaseRequest,
 } from '../lib/liveApi';
-import { bytesToHex, wasmCrypto } from '../lib/wasmCrypto';
+import { bytesToHex, hexToBytes, wasmCrypto } from '../lib/wasmCrypto';
 import {
   notificationsEnabled,
   notificationsSupported,
@@ -62,12 +62,14 @@ import {
 } from '../lib/browserNotifications';
 import {
   bchWalletConnector,
+  WalletBroadcastError,
   type ConnectedWalletState,
   type PreparedWalletTransaction,
   type WalletTransactionReview,
 } from '../lib/walletConnector';
 import { CoverArt } from './CoverArt';
 import { CopyableHash } from './CopyableHash';
+import { CryptoProgressPanel } from './CryptoProgressPanel';
 import { QrCodeSvg } from './QrCodeSvg';
 import { TransactionBreakdown } from './TransactionBreakdown';
 
@@ -119,7 +121,9 @@ interface LiveSwapArtifacts {
   fundVout?: number;
   claimTxId?: string;
   refundTxId?: string;
-  ciphertextHex: string;
+  ciphertextHex?: string;
+  ciphertextBlob?: Blob;
+  ciphertextUrl?: string;
   hMasterHex: string;
   hTHex: string;
   eHex: string;
@@ -127,7 +131,8 @@ interface LiveSwapArtifacts {
   proofBytesKb: number;
   verifyMs: number;
   verified: boolean;
-  decryptedBytes?: Uint8Array;
+  decryptedBytes?: Blob;
+  decryptedDispose?: () => Promise<void>;
   decryptedText?: string;
 }
 
@@ -156,6 +161,10 @@ export const ListingPage: React.FC<ListingPageProps> = ({
   const [wasmError, setWasmError] = useState<string | null>(null);
   const [payingBusy, setPayingBusy] = useState(false);
   const [paymentPhase, setPaymentPhase] = useState<'idle' | 'confirm' | 'submitting'>('idle');
+  const [pendingBroadcast, setPendingBroadcast] = useState<{
+    signedTransaction: string;
+    txid: string;
+  } | null>(null);
   const [transactionReview, setTransactionReview] = useState<WalletTransactionReview | null>(null);
   const [reviewBusy, setReviewBusy] = useState(false);
   const [waitingConfirmReason, setWaitingConfirmReason] = useState<string | null>(
@@ -164,6 +173,10 @@ export const ListingPage: React.FC<ListingPageProps> = ({
   const [escrowStatus, setEscrowStatus] = useState<LiveEscrowStatus | null>(null);
   const [refundBusy, setRefundBusy] = useState(false);
   const [refundAddressInput, setRefundAddressInput] = useState(defaultRefundAddress);
+  const [decryptProgress, setDecryptProgress] = useState<{
+    processedBytes: number;
+    totalBytes: number;
+  } | null>(null);
 
   // Proof-of-Purchase Defect Report form state
   const [showReportForm, setShowReportForm] = useState(false);
@@ -321,12 +334,8 @@ export const ListingPage: React.FC<ListingPageProps> = ({
         refundTimeoutBlocks: signedOffer.body.refundTimeoutBlocks,
       });
 
-      const ctResp = await fetch(listing.protocol.ipfsCid);
-      if (!ctResp.ok) {
-        throw new Error(`Could not download encrypted archive from mirror (${ctResp.status})`);
-      }
-      const ctBytes = new Uint8Array(await ctResp.arrayBuffer());
-
+      // Do not preload the full encrypted archive before payment. The content-addressed
+      // mirror is fetched chunk-by-chunk only after the seller's claim reveals the key.
       return {
         isOnChainChipnet: true,
         requestId: req.requestId,
@@ -340,7 +349,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
         buyerPrivkeyHex: buyerKp.privateKeyHex,
         buyerPubkeyHex: buyerKp.publicKeyHex,
         sellerPubkeyHex: signedOffer.body.sellerBchPubkeyHex,
-        ciphertextHex: bytesToHex(ctBytes),
+        ciphertextUrl: listing.protocol.ipfsCid,
         hMasterHex: listing.protocol.masterKeyCommitment,
         hTHex: signedOffer.body.hashLockHex,
         eHex: signedOffer.body.wrappedKeyHex,
@@ -358,13 +367,6 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     let cancelled = false;
     (async () => {
       try {
-        let ctHex = '';
-        if (resumeSwap.status !== 'requested' && resumeSwap.ciphertextUrl) {
-          const ctResp = await fetch(resumeSwap.ciphertextUrl);
-          if (ctResp.ok) {
-            ctHex = bytesToHex(new Uint8Array(await ctResp.arrayBuffer()));
-          }
-        }
         if (cancelled) return;
         setLiveSwap({
           isOnChainChipnet: true,
@@ -383,7 +385,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
           fundVout: resumeSwap.fundVout,
           claimTxId: resumeSwap.claimTxId,
           refundTxId: resumeSwap.refundTxId,
-          ciphertextHex: ctHex,
+          ciphertextUrl: resumeSwap.ciphertextUrl,
           hMasterHex: resumeSwap.hMasterHex,
           hTHex: resumeSwap.hashLockHex,
           eHex: resumeSwap.wrappedKeyHex,
@@ -872,7 +874,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
       stage !== 'unlocked' ||
       !liveSwap ||
       !liveSwap.preimageTHex ||
-      !liveSwap.ciphertextHex ||
+      (!liveSwap.ciphertextBlob && !liveSwap.ciphertextHex && !liveSwap.ciphertextUrl) ||
       liveSwap.decryptedBytes
     ) {
       return;
@@ -880,39 +882,72 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     let cancelled = false;
     (async () => {
       try {
+        setDecryptProgress({ processedBytes: 0, totalBytes: 0 });
         const kMasterHex = await wasmCrypto.unwrapKey(
           liveSwap.eHex,
           liveSwap.preimageTHex!,
           liveSwap.hMasterHex,
         );
-        const dec = await wasmCrypto.decryptArchive(liveSwap.ciphertextHex, kMasterHex);
-        if (!cancelled) {
-          let previewText: string | undefined;
-          try {
-            previewText = new TextDecoder('utf-8', { fatal: false }).decode(dec.plaintext);
-          } catch {
-            previewText = undefined;
+
+        let ciphertext = liveSwap.ciphertextBlob;
+        if (!ciphertext && liveSwap.ciphertextHex) {
+          ciphertext = new Blob([hexToBytes(liveSwap.ciphertextHex)], {
+            type: 'application/octet-stream',
+          });
+        } else if (!ciphertext && liveSwap.ciphertextUrl) {
+          const ctResp = await fetch(liveSwap.ciphertextUrl);
+          if (!ctResp.ok) {
+            throw new Error(`Could not download encrypted archive (${ctResp.status})`);
           }
+          ciphertext = await ctResp.blob();
+        }
+        if (!ciphertext) throw new Error('Encrypted archive is unavailable.');
+
+        const decrypted = await wasmCrypto.decryptArchiveStream(
+          ciphertext,
+          kMasterHex,
+          (progress) => {
+            if (!cancelled) {
+              setDecryptProgress({
+                processedBytes: progress.processedBytes,
+                totalBytes: progress.totalBytes,
+              });
+            }
+          },
+        );
+        if (!cancelled) {
           setLiveSwap((prev) =>
             prev
               ? {
                   ...prev,
-                  decryptedBytes: dec.plaintext,
-                  decryptedText: previewText,
+                  ciphertextBlob: ciphertext ?? undefined,
+                  decryptedBytes: decrypted.blob,
+                  decryptedDispose: decrypted.dispose,
+                  decryptedText: undefined,
                 }
               : prev,
           );
+        } else {
+          await decrypted.dispose();
         }
       } catch (err) {
         if (!cancelled) {
           setWasmError(err instanceof Error ? err.message : String(err));
         }
+      } finally {
+        if (!cancelled) setDecryptProgress(null);
       }
     })();
     return () => {
       cancelled = true;
     };
   }, [stage, liveSwap]);
+
+  useEffect(() => {
+    return () => {
+      void liveSwap?.decryptedDispose?.();
+    };
+  }, [liveSwap?.decryptedDispose]);
 
   useEffect(() => {
     if (stage !== 'settling' || liveSwap?.isOnChainChipnet || !fulfillment.usesServer) return;
@@ -1029,6 +1064,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     setPayingBusy(true);
     setPaymentPhase('confirm');
     setWasmError(null);
+    setPendingBroadcast(null);
     try {
       const prepared =
         preparedFundingRef.current ??
@@ -1042,7 +1078,35 @@ export const ListingPage: React.FC<ListingPageProps> = ({
       const res = await bchWalletConnector.signPreparedWalletTransaction(prepared, () =>
         setPaymentPhase('submitting'),
       );
+      setPendingBroadcast(null);
       await completeAfterFunding(res.txid, 0);
+    } catch (err) {
+      if (err instanceof WalletBroadcastError) {
+        setPendingBroadcast({
+          signedTransaction: err.signedTransaction,
+          txid: err.txid,
+        });
+        setWasmError(
+          `${err.message} Keep this checkout open and retry broadcasting — your wallet signature is saved locally and will not be requested again.`,
+        );
+      } else {
+        setWasmError(err instanceof Error ? err.message : String(err));
+      }
+    } finally {
+      setPayingBusy(false);
+      setPaymentPhase('idle');
+    }
+  };
+
+  const handleRetryWalletBroadcast = async () => {
+    if (!pendingBroadcast) return;
+    setPayingBusy(true);
+    setWasmError(null);
+    try {
+      await bchWalletConnector.broadcastSignedTransaction(pendingBroadcast.signedTransaction);
+      const txid = pendingBroadcast.txid;
+      setPendingBroadcast(null);
+      await completeAfterFunding(txid, 0);
     } catch (err) {
       setWasmError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -1197,29 +1261,28 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     setWaitingConfirmReason(null);
     setPayingBusy(false);
     setPaymentPhase('idle');
+    setPendingBroadcast(null);
+    setDecryptProgress(null);
     preparedFundingRef.current = null;
     setTransactionReview(null);
   };
 
   const handleDownloadDecrypted = () => {
-    const fileBlob = liveSwap?.decryptedBytes
-      ? new Blob([new Uint8Array(liveSwap.decryptedBytes)], { type: 'application/octet-stream' })
-      : new Blob(
-          [
-            liveSwap?.decryptedText ??
-              [
-                `Hashwick Decrypted Receipt (UI Preview)`,
-                `=======================================`,
-                `Title: ${listing.title}`,
-                `Creator: ${listing.creatorName} (${listing.creatorId})`,
-                `Delivery: ${fulfillment.headline}`,
-                `Ciphertext Hash H(C): ${listing.protocol.ciphertextHash}`,
-                `Master Key Commitment: ${listing.protocol.masterKeyCommitment}`,
-                `Extracted Preimage t: ${mockPreimage}`,
-              ].join('\n'),
-          ],
-          { type: 'text/plain;charset=utf-8' },
-        );
+    const fileBlob = liveSwap?.decryptedBytes ?? new Blob(
+      [
+        [
+          `Hashwick Decrypted Receipt (UI Preview)`,
+          `=======================================`,
+          `Title: ${listing.title}`,
+          `Creator: ${listing.creatorName} (${listing.creatorId})`,
+          `Delivery: ${fulfillment.headline}`,
+          `Ciphertext Hash H(C): ${listing.protocol.ciphertextHash}`,
+          `Master Key Commitment: ${listing.protocol.masterKeyCommitment}`,
+          `Extracted Preimage t: ${mockPreimage}`,
+        ].join('\n'),
+      ],
+      { type: 'text/plain;charset=utf-8' },
+    );
 
     const url = URL.createObjectURL(fileBlob);
     const a = document.createElement('a');
@@ -1711,6 +1774,21 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                                   : `Confirm in ${connectedWallet.walletName}…`
                                 : `Pay with ${connectedWallet.walletName}`}
                             </button>
+                            {pendingBroadcast && (
+                              <button
+                                type="button"
+                                onClick={() => void handleRetryWalletBroadcast()}
+                                disabled={payingBusy}
+                                className="inline-flex items-center gap-2 rounded-xl border border-[var(--hw-warning)]/40 bg-[var(--hw-warning-soft)] px-4 py-2.5 text-sm font-bold text-[var(--hw-warning)] hover:opacity-90 disabled:opacity-60 transition-colors cursor-pointer"
+                              >
+                                {payingBusy ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : (
+                                  <RotateCcw className="h-3.5 w-3.5" />
+                                )}
+                                Retry signed payment broadcast
+                              </button>
+                            )}
                             </>
                           )}
                           {hasDevWallet && (
@@ -1935,7 +2013,11 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                 <div className="space-y-4 pt-1">
                   <div className="flex items-center gap-2 text-sm font-semibold text-[var(--hw-verified)]">
                     <KeyRound className="h-4 w-4 shrink-0" />
-                    Order fulfilled — archive decrypted &amp; verified locally
+                    {decryptProgress
+                      ? 'Order fulfilled — decrypting your archive locally…'
+                      : liveSwap?.decryptedBytes
+                        ? 'Order fulfilled — archive decrypted & verified locally'
+                        : 'Order fulfilled — preparing your local decryption…'}
                   </div>
                   <div className="rounded-xl bg-[var(--hw-bg)] border border-[var(--hw-border)] p-3.5 space-y-2">
                     {liveSwap?.claimTxId && (
@@ -1960,10 +2042,19 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                       {wasmError}
                     </div>
                   )}
+                  {decryptProgress && (
+                    <CryptoProgressPanel
+                      phase="decrypt"
+                      processedBytes={decryptProgress.processedBytes}
+                      totalBytes={decryptProgress.totalBytes}
+                      label="Verifying and decrypting chunk-by-chunk"
+                    />
+                  )}
                   <div className="flex flex-wrap items-center gap-2.5">
                     <button
                       onClick={handleDownloadDecrypted}
-                      className="inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-bold bg-[var(--hw-verified)] text-[#09090d] hover:opacity-90 transition-opacity cursor-pointer"
+                      disabled={Boolean(decryptProgress) && !liveSwap?.decryptedBytes}
+                      className="inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-bold bg-[var(--hw-verified)] text-[#09090d] hover:opacity-90 disabled:opacity-60 transition-opacity cursor-pointer"
                     >
                       <Download className="h-4 w-4" />
                       Download Decrypted File ({listing.fileSize})

@@ -8,7 +8,8 @@ use std::alloc::{alloc, dealloc, Layout};
 use std::slice;
 
 use hashwick_crypto::{
-    creator_id_hash, decrypt_archive, derive_manual_preimage, encode_creator_id, encrypt_archive,
+    archive_header, creator_id_hash, decrypt_archive, decrypt_archive_chunk,
+    derive_manual_preimage, encode_creator_id, encrypt_archive, encrypt_archive_chunk,
     master_key_commitment, open_envelope, random_32, seal_envelope, sha256, unwrap_master_key,
     verify_signature, wrap_master_key, CreatorKeypair, KemKeypair, SealedEnvelope,
     DEFAULT_CHUNK_SIZE,
@@ -105,6 +106,23 @@ enum Request {
     DecryptArchive {
         ciphertext_hex: String,
         k_master_hex: String,
+    },
+    BeginArchiveEncryption,
+    EncryptArchiveChunk {
+        k_master_hex: String,
+        base_nonce_hex: String,
+        chunk_size: u32,
+        chunk_index: u64,
+        is_final: bool,
+        plaintext_hex: String,
+    },
+    DecryptArchiveChunk {
+        k_master_hex: String,
+        base_nonce_hex: String,
+        chunk_size: u32,
+        chunk_index: u64,
+        is_final: bool,
+        ciphertext_hex: String,
     },
     ProveWrap {
         k_master_hex: String,
@@ -239,6 +257,71 @@ fn dispatch(req: Request) -> Result<serde_json::Value, String> {
                 "plaintext_hex": hex::encode(&pt),
                 "plaintext_sha256": hex::encode(sha256(&pt)),
             }))
+        }
+        Request::BeginArchiveEncryption => {
+            let k_master = random_32();
+            let base_nonce = random_32();
+            let base_nonce: [u8; 12] = base_nonce[..12]
+                .try_into()
+                .map_err(|_| "nonce generation failed".to_string())?;
+            let header = archive_header(DEFAULT_CHUNK_SIZE, &base_nonce);
+            Ok(serde_json::json!({
+                "k_master_hex": hex::encode(k_master),
+                "h_master_hex": hex::encode(master_key_commitment(&k_master)),
+                "base_nonce_hex": hex::encode(base_nonce),
+                "chunk_size": DEFAULT_CHUNK_SIZE,
+                "header_hex": hex::encode(header),
+            }))
+        }
+        Request::EncryptArchiveChunk {
+            k_master_hex,
+            base_nonce_hex,
+            chunk_size,
+            chunk_index,
+            is_final,
+            plaintext_hex,
+        } => {
+            let k_master = decode_32(&k_master_hex, "k_master_hex")?;
+            let base_nonce = hex::decode(&base_nonce_hex)
+                .map_err(|e| format!("base_nonce_hex: {e}"))?
+                .try_into()
+                .map_err(|_| "base_nonce_hex: expected 12 bytes".to_string())?;
+            let plaintext = hex::decode(&plaintext_hex).map_err(|e| e.to_string())?;
+            let ciphertext = encrypt_archive_chunk(
+                &k_master,
+                &base_nonce,
+                chunk_size,
+                chunk_index,
+                is_final,
+                &plaintext,
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(serde_json::json!({ "ciphertext_hex": hex::encode(ciphertext) }))
+        }
+        Request::DecryptArchiveChunk {
+            k_master_hex,
+            base_nonce_hex,
+            chunk_size,
+            chunk_index,
+            is_final,
+            ciphertext_hex,
+        } => {
+            let k_master = decode_32(&k_master_hex, "k_master_hex")?;
+            let base_nonce = hex::decode(&base_nonce_hex)
+                .map_err(|e| format!("base_nonce_hex: {e}"))?
+                .try_into()
+                .map_err(|_| "base_nonce_hex: expected 12 bytes".to_string())?;
+            let ciphertext = hex::decode(&ciphertext_hex).map_err(|e| e.to_string())?;
+            let plaintext = decrypt_archive_chunk(
+                &k_master,
+                &base_nonce,
+                chunk_size,
+                chunk_index,
+                is_final,
+                &ciphertext,
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(serde_json::json!({ "plaintext_hex": hex::encode(plaintext) }))
         }
         Request::ProveWrap {
             k_master_hex,

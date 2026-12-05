@@ -20,6 +20,25 @@ export interface WasmEncryptedArchive {
   size_bytes: number;
 }
 
+export interface WasmArchiveBegin {
+  k_master_hex: string;
+  h_master_hex: string;
+  base_nonce_hex: string;
+  chunk_size: number;
+  header_hex: string;
+}
+
+export interface CryptoProgress {
+  phase: 'encrypt' | 'decrypt';
+  processedBytes: number;
+  totalBytes: number;
+}
+
+export interface StreamedArchive {
+  blob: Blob;
+  dispose: () => Promise<void>;
+}
+
 export interface WasmProveWrapResult {
   preimage_t_hex: string;
   h_t_hex: string;
@@ -100,12 +119,86 @@ export function bytesToHex(bytes: Uint8Array): string {
   return out;
 }
 
-export function hexToBytes(hex: string): Uint8Array {
-  const out = new Uint8Array(hex.length / 2);
+export function hexToBytes(hex: string): Uint8Array<ArrayBuffer> {
+  const out = new Uint8Array(new ArrayBuffer(hex.length / 2));
   for (let i = 0; i < out.length; i++) {
     out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
   }
   return out;
+}
+
+const ARCHIVE_HEADER_LENGTH = 21;
+const GCM_TAG_LENGTH = 16;
+
+async function createArchiveSink(kind: 'encrypted' | 'decrypted'): Promise<{
+  write: (chunk: BufferSource) => Promise<void>;
+  close: () => Promise<void>;
+  abort: () => Promise<void>;
+  finish: () => Promise<StreamedArchive>;
+}> {
+  if (typeof navigator !== 'undefined' && navigator.storage?.getDirectory) {
+    try {
+      const root = await navigator.storage.getDirectory();
+      const name = `hashwick-${kind}-${Date.now()}-${Math.random().toString(36).slice(2)}.tmp`;
+      const handle = await root.getFileHandle(name, { create: true });
+      const writable = await handle.createWritable();
+      let closed = false;
+      return {
+        write: async (chunk) => writable.write(chunk),
+        close: async () => {
+          if (!closed) {
+            closed = true;
+            await writable.close();
+          }
+        },
+        abort: async () => {
+          if (!closed) {
+            closed = true;
+            await writable.close().catch(() => undefined);
+          }
+          try {
+            await root.removeEntry(name);
+          } catch {
+            // Best-effort private filesystem cleanup.
+          }
+        },
+        finish: async () => {
+          if (!closed) {
+            closed = true;
+            await writable.close();
+          }
+          const file = await handle.getFile();
+          return {
+            blob: file,
+            dispose: async () => {
+              try {
+                await root.removeEntry(name);
+              } catch {
+                // Best-effort private filesystem cleanup.
+              }
+            },
+          };
+        },
+      };
+    } catch {
+      // Fall back to an in-memory Blob when OPFS is blocked.
+    }
+  }
+
+  const chunks: BlobPart[] = [];
+  return {
+    write: async (chunk) => {
+      chunks.push(chunk);
+    },
+    close: async () => undefined,
+    abort: async () => {
+      chunks.length = 0;
+    },
+    finish: async () => ({
+      blob: new Blob(chunks, { type: 'application/octet-stream' }),
+      dispose: async () => undefined,
+    }),
+  };
 }
 
 export const wasmCrypto = {
@@ -175,6 +268,104 @@ export const wasmCrypto = {
       plaintext: hexToBytes(res.plaintext_hex),
       sha256: res.plaintext_sha256,
     };
+  },
+
+  /**
+   * Stream-encrypt a File/Blob into the exact Hashwick chunked AES-256-GCM archive
+   * format. Plaintext and ciphertext are held one chunk at a time; output is written
+   * to Origin Private File System storage when available.
+   */
+  async encryptArchiveStream(
+    source: Blob,
+    onProgress?: (progress: CryptoProgress) => void,
+  ): Promise<
+    WasmArchiveBegin & { archive: StreamedArchive }
+  > {
+    const begin = await callWasm<WasmArchiveBegin>({ op: 'begin_archive_encryption' });
+    const sink = await createArchiveSink('encrypted');
+    try {
+      await sink.write(hexToBytes(begin.header_hex));
+      const chunkSize = begin.chunk_size;
+      const totalChunks = source.size === 0 ? 1 : Math.ceil(source.size / chunkSize);
+      for (let index = 0; index < totalChunks; index++) {
+        const start = index * chunkSize;
+        const end = Math.min(start + chunkSize, source.size);
+        const plaintext = new Uint8Array(await source.slice(start, end).arrayBuffer());
+        const chunk = await callWasm<{ ciphertext_hex: string }>({
+          op: 'encrypt_archive_chunk',
+          k_master_hex: begin.k_master_hex,
+          base_nonce_hex: begin.base_nonce_hex,
+          chunk_size: chunkSize,
+          chunk_index: index,
+          is_final: index + 1 === totalChunks,
+          plaintext_hex: bytesToHex(plaintext),
+        });
+        await sink.write(hexToBytes(chunk.ciphertext_hex));
+        onProgress?.({
+          phase: 'encrypt',
+          processedBytes: end,
+          totalBytes: source.size,
+        });
+      }
+      const archive = await sink.finish();
+      return { ...begin, archive };
+    } catch (err) {
+      await sink.abort().catch(() => undefined);
+      throw err;
+    }
+  },
+
+  /**
+   * Stream-decrypt a Hashwick archive without loading it into memory. Output is
+   * written to OPFS when available, otherwise an in-memory Blob is used.
+   */
+  async decryptArchiveStream(
+    ciphertext: Blob,
+    kMasterHex: string,
+    onProgress?: (progress: CryptoProgress) => void,
+  ): Promise<StreamedArchive> {
+    if (ciphertext.size < ARCHIVE_HEADER_LENGTH + GCM_TAG_LENGTH) {
+      throw new Error('Encrypted archive is truncated.');
+    }
+    const header = new Uint8Array(await ciphertext.slice(0, ARCHIVE_HEADER_LENGTH).arrayBuffer());
+    const magic = new TextDecoder().decode(header.slice(0, 4));
+    if (magic !== 'HWKC' || header[4] !== 1) {
+      throw new Error('Encrypted archive has an invalid header.');
+    }
+    const chunkSize =
+      (header[5] << 24) | (header[6] << 16) | (header[7] << 8) | header[8];
+    if (!chunkSize) throw new Error('Encrypted archive has an invalid chunk size.');
+    const baseNonceHex = bytesToHex(header.slice(9, 21));
+    const encryptedChunkLength = chunkSize + GCM_TAG_LENGTH;
+    const bodyLength = ciphertext.size - ARCHIVE_HEADER_LENGTH;
+    const totalChunks = Math.max(1, Math.ceil(bodyLength / encryptedChunkLength));
+    const sink = await createArchiveSink('decrypted');
+    try {
+      for (let index = 0; index < totalChunks; index++) {
+        const start = ARCHIVE_HEADER_LENGTH + index * encryptedChunkLength;
+        const end = Math.min(start + encryptedChunkLength, ciphertext.size);
+        const encryptedChunk = new Uint8Array(await ciphertext.slice(start, end).arrayBuffer());
+        const chunk = await callWasm<{ plaintext_hex: string }>({
+          op: 'decrypt_archive_chunk',
+          k_master_hex: kMasterHex,
+          base_nonce_hex: baseNonceHex,
+          chunk_size: chunkSize,
+          chunk_index: index,
+          is_final: index + 1 === totalChunks,
+          ciphertext_hex: bytesToHex(encryptedChunk),
+        });
+        await sink.write(hexToBytes(chunk.plaintext_hex));
+        onProgress?.({
+          phase: 'decrypt',
+          processedBytes: end,
+          totalBytes: ciphertext.size,
+        });
+      }
+      return await sink.finish();
+    } catch (err) {
+      await sink.abort().catch(() => undefined);
+      throw err;
+    }
   },
 
   proveWrap(kMasterHex: string): Promise<WasmProveWrapResult> {

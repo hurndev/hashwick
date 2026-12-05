@@ -10,8 +10,8 @@ pub const ARCHIVE_MAGIC: &[u8; 4] = b"HWKC";
 pub const ARCHIVE_VERSION: u8 = 1;
 /// Default 1 MiB plaintext chunk size for authenticated streaming encryption.
 pub const DEFAULT_CHUNK_SIZE: u32 = 1024 * 1024;
-const HEADER_LEN: usize = 4 + 1 + 4 + 12; // magic + version + chunk_size + base_nonce
-const GCM_TAG_LEN: usize = 16;
+pub const ARCHIVE_HEADER_LEN: usize = 4 + 1 + 4 + 12; // magic + version + chunk_size + base_nonce
+pub const GCM_TAG_LEN: usize = 16;
 
 /// Domain prefix for wrapping `K_master` with per-buyer secret `t` (16 bytes -> 16+32=48B fits 1 SHA-256 block).
 pub const WRAP_DOMAIN: &[u8; 16] = b"hashwick:wrap:v1";
@@ -107,6 +107,72 @@ fn chunk_aad(chunk_size: u32, chunk_index: u64, is_final: bool) -> [u8; 17] {
     aad
 }
 
+pub fn archive_header(chunk_size: u32, base_nonce: &[u8; 12]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(ARCHIVE_HEADER_LEN);
+    out.extend_from_slice(ARCHIVE_MAGIC);
+    out.push(ARCHIVE_VERSION);
+    out.extend_from_slice(&chunk_size.to_be_bytes());
+    out.extend_from_slice(base_nonce);
+    out
+}
+
+/// Encrypt one archive chunk. `is_final` is authenticated, preventing chunk
+/// reordering, duplication, or silent truncation of a streamed archive.
+pub fn encrypt_archive_chunk(
+    k_master: &[u8; 32],
+    base_nonce: &[u8; 12],
+    chunk_size: u32,
+    chunk_index: u64,
+    is_final: bool,
+    plaintext: &[u8],
+) -> Result<Vec<u8>, CryptoError> {
+    if chunk_size == 0 || (!is_final && plaintext.len() != chunk_size as usize) {
+        return Err(CryptoError::InvalidArchive);
+    }
+    if is_final && plaintext.len() > chunk_size as usize {
+        return Err(CryptoError::InvalidArchive);
+    }
+    let cipher = Aes256Gcm::new_from_slice(k_master).map_err(|_| CryptoError::Encrypt)?;
+    let nonce = chunk_nonce(base_nonce, chunk_index);
+    let aad = chunk_aad(chunk_size, chunk_index, is_final);
+    cipher
+        .encrypt(
+            Nonce::from_slice(&nonce),
+            Payload {
+                msg: plaintext,
+                aad: &aad,
+            },
+        )
+        .map_err(|_| CryptoError::Encrypt)
+}
+
+/// Decrypt and authenticate one archive chunk. Callers must supply the archive
+/// header values and the correct `is_final` flag.
+pub fn decrypt_archive_chunk(
+    k_master: &[u8; 32],
+    base_nonce: &[u8; 12],
+    chunk_size: u32,
+    chunk_index: u64,
+    is_final: bool,
+    ciphertext: &[u8],
+) -> Result<Vec<u8>, CryptoError> {
+    if chunk_size == 0 || ciphertext.len() < GCM_TAG_LEN {
+        return Err(CryptoError::InvalidArchive);
+    }
+    let cipher = Aes256Gcm::new_from_slice(k_master).map_err(|_| CryptoError::Decrypt)?;
+    let nonce = chunk_nonce(base_nonce, chunk_index);
+    let aad = chunk_aad(chunk_size, chunk_index, is_final);
+    cipher
+        .decrypt(
+            Nonce::from_slice(&nonce),
+            Payload {
+                msg: ciphertext,
+                aad: &aad,
+            },
+        )
+        .map_err(|_| CryptoError::Decrypt)
+}
+
 /// Encrypt a digital good into Hashwick's chunked, authenticated AES-256-GCM archive format.
 /// Prevents chunk reordering, duplication, or stream truncation.
 pub fn encrypt_archive(
@@ -128,11 +194,8 @@ pub fn encrypt_archive(
         plaintext.len().div_ceil(cs)
     };
 
-    let mut out = Vec::with_capacity(HEADER_LEN + plaintext.len() + total_chunks * GCM_TAG_LEN);
-    out.extend_from_slice(ARCHIVE_MAGIC);
-    out.push(ARCHIVE_VERSION);
-    out.extend_from_slice(&chunk_size.to_be_bytes());
-    out.extend_from_slice(&base_nonce);
+    let mut out = Vec::with_capacity(ARCHIVE_HEADER_LEN + plaintext.len() + total_chunks * GCM_TAG_LEN);
+    out.extend_from_slice(&archive_header(chunk_size, &base_nonce));
 
     for idx in 0..total_chunks {
         let start = idx * cs;
@@ -159,7 +222,7 @@ pub fn encrypt_archive(
 
 /// Decrypt and authenticate a Hashwick chunked AES-256-GCM archive.
 pub fn decrypt_archive(ciphertext: &[u8], k_master: &[u8; 32]) -> Result<Vec<u8>, CryptoError> {
-    if ciphertext.len() < HEADER_LEN + GCM_TAG_LEN {
+    if ciphertext.len() < ARCHIVE_HEADER_LEN + GCM_TAG_LEN {
         return Err(CryptoError::InvalidArchive);
     }
     if &ciphertext[0..4] != ARCHIVE_MAGIC || ciphertext[4] != ARCHIVE_VERSION {
@@ -177,7 +240,7 @@ pub fn decrypt_archive(ciphertext: &[u8], k_master: &[u8; 32]) -> Result<Vec<u8>
         .try_into()
         .map_err(|_| CryptoError::InvalidArchive)?;
 
-    let body = &ciphertext[HEADER_LEN..];
+    let body = &ciphertext[ARCHIVE_HEADER_LEN..];
     let enc_chunk_len = (chunk_size as usize) + GCM_TAG_LEN;
     let total_chunks = body.len().div_ceil(enc_chunk_len);
 

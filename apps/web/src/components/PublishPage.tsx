@@ -24,6 +24,7 @@ import {
 import { bchWalletConnector, type ConnectedWalletState } from '../lib/walletConnector';
 import { wasmCrypto } from '../lib/wasmCrypto';
 import { CopyableHash } from './CopyableHash';
+import { CryptoProgressPanel } from './CryptoProgressPanel';
 
 interface PublishPageProps {
   liveMode?: boolean;
@@ -83,6 +84,10 @@ export const PublishPage: React.FC<PublishPageProps> = ({
   const [submitted, setSubmitted] = useState(false);
   const [working, setWorking] = useState(false);
   const [workingLabel, setWorkingLabel] = useState('Adding listing…');
+  const [encryptionProgress, setEncryptionProgress] = useState<{
+    processedBytes: number;
+    totalBytes: number;
+  } | null>(null);
   const [publishError, setPublishError] = useState<string | null>(null);
   const [livePublish, setLivePublish] = useState<{
     listingId?: string;
@@ -126,9 +131,12 @@ export const PublishPage: React.FC<PublishPageProps> = ({
     setWorking(true);
     setPublishError(null);
     try {
-      const fileBytes = selectedFile
-        ? new Uint8Array(await selectedFile.arrayBuffer())
-        : new TextEncoder().encode(`Hashwick listing package: ${title} (${priceBch} BCH)\n`);
+      const fileSource = selectedFile
+        ? selectedFile
+        : new Blob(
+            [new TextEncoder().encode(`Hashwick listing package: ${title} (${priceBch} BCH)\n`)],
+            { type: 'text/plain' },
+          );
       const fileName = selectedFile?.name ?? 'listing-master.txt';
       const priceSats = Math.max(2000, Math.round(Number(priceBch || '0.00005') * 1e8));
 
@@ -159,7 +167,8 @@ export const PublishPage: React.FC<PublishPageProps> = ({
           typicalWaitLabel: manualTypicalWait,
           refundTimeoutBlocks: effectiveRefundTimeoutBlocks,
           fileName,
-          fileBytes,
+          fileSource,
+          onEncryptionProgress: setEncryptionProgress,
           cover: coverFile
             ? {
                 bytes: new Uint8Array(await coverFile.arrayBuffer()),
@@ -206,10 +215,8 @@ export const PublishPage: React.FC<PublishPageProps> = ({
       // Path 2: Local Dev Wallet Bridge fallback (when running `npm run dev:chipnet`)
       if (liveMode && hasDevWallet) {
         setWorkingLabel('Adding listing via local Chipnet dev wallet…');
-        let bin = '';
-        for (let i = 0; i < fileBytes.length; i++) {
-          bin += String.fromCharCode(fileBytes[i]);
-        }
+        const fileBytes = new Uint8Array(await fileSource.arrayBuffer());
+        const bin = bytesToBase64(fileBytes);
         const res = await publishListingLive({
           title,
           subtitle: subtitle.trim() || `DRM-free direct listing (${fileName})`,
@@ -221,7 +228,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
           typicalWaitLabel: manualTypicalWait,
           refundTimeoutBlocks: effectiveRefundTimeoutBlocks,
           fileName,
-          fileContentBase64: btoa(bin),
+          fileContentBase64: bin,
           cover: coverFile
             ? {
                 mimeType: coverFile.type || 'image/jpeg',
@@ -258,6 +265,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
       }
 
       setWorkingLabel('Encrypting & signing preview…');
+      const fileBytes = new Uint8Array(await fileSource.arrayBuffer());
       const id = await wasmCrypto.generateIdentity();
       const enc = await wasmCrypto.encryptArchive(fileBytes);
       const sig = await wasmCrypto.sign(
@@ -276,6 +284,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
       setPublishError(err instanceof Error ? err.message : String(err));
     } finally {
       setWorking(false);
+      setEncryptionProgress(null);
     }
   };
 
@@ -765,6 +774,15 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                 <div className="rounded-xl bg-[var(--hw-warning-soft)] border border-[var(--hw-warning)]/30 px-4 py-3 text-sm text-[var(--hw-warning)]">
                   {publishError}
                 </div>
+              )}
+
+              {working && encryptionProgress && (
+                <CryptoProgressPanel
+                  phase="encrypt"
+                  processedBytes={encryptionProgress.processedBytes}
+                  totalBytes={encryptionProgress.totalBytes}
+                  label="Encrypting your file chunk-by-chunk"
+                />
               )}
 
               <button

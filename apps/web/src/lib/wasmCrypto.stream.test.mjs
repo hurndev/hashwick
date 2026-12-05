@@ -1,0 +1,127 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+
+const wasmBytes = await readFile(new URL('../../public/hashwick.wasm', import.meta.url));
+const { instance } = await WebAssembly.instantiate(wasmBytes, {
+  env: {
+    hw_random_fill(ptr, len) {
+      const view = new Uint8Array(instance.exports.memory.buffer, ptr, len);
+      for (let offset = 0; offset < len; offset += 65536) {
+        globalThis.crypto.getRandomValues(
+          new Uint8Array(
+            view.buffer,
+            view.byteOffset + offset,
+            Math.min(65536, len - offset),
+          ),
+        );
+      }
+    },
+  },
+});
+
+function call(payload) {
+  const request = Buffer.from(JSON.stringify(payload), 'utf8');
+  const reqPtr = instance.exports.hw_alloc(request.length);
+  new Uint8Array(instance.exports.memory.buffer, reqPtr, request.length).set(request);
+  const packed = instance.exports.hw_call(reqPtr, request.length);
+  instance.exports.hw_dealloc(reqPtr, request.length);
+
+  const outPtr = Number(packed >> 32n);
+  const outLen = Number(packed & 0xffffffffn);
+  const response = JSON.parse(
+    Buffer.from(instance.exports.memory.buffer, outPtr, outLen).toString('utf8'),
+  );
+  instance.exports.hw_dealloc(outPtr, outLen);
+  if (response?.error) throw new Error(response.error);
+  return response;
+}
+
+function hexToBytes(hex) {
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+function bytesToHex(bytes) {
+  return Buffer.from(bytes).toString('hex');
+}
+
+test('WASM streaming chunk encryption and decryption round-trips', () => {
+  const begin = call({ op: 'begin_archive_encryption' });
+  assert.equal(begin.chunk_size, 1024 * 1024);
+  assert.equal(hexToBytes(begin.header_hex).length, 21);
+
+  const first = new Uint8Array(begin.chunk_size).fill(0x41);
+  const second = new Uint8Array(250_000).fill(0x42);
+
+  const firstChunk = call({
+    op: 'encrypt_archive_chunk',
+    k_master_hex: begin.k_master_hex,
+    base_nonce_hex: begin.base_nonce_hex,
+    chunk_size: begin.chunk_size,
+    chunk_index: 0,
+    is_final: false,
+    plaintext_hex: bytesToHex(first),
+  });
+  const secondChunk = call({
+    op: 'encrypt_archive_chunk',
+    k_master_hex: begin.k_master_hex,
+    base_nonce_hex: begin.base_nonce_hex,
+    chunk_size: begin.chunk_size,
+    chunk_index: 1,
+    is_final: true,
+    plaintext_hex: bytesToHex(second),
+  });
+  assert.equal(hexToBytes(firstChunk.ciphertext_hex).length, first.length + 16);
+  assert.equal(hexToBytes(secondChunk.ciphertext_hex).length, second.length + 16);
+
+  const recoveredFirst = call({
+    op: 'decrypt_archive_chunk',
+    k_master_hex: begin.k_master_hex,
+    base_nonce_hex: begin.base_nonce_hex,
+    chunk_size: begin.chunk_size,
+    chunk_index: 0,
+    is_final: false,
+    ciphertext_hex: firstChunk.ciphertext_hex,
+  });
+  const recoveredSecond = call({
+    op: 'decrypt_archive_chunk',
+    k_master_hex: begin.k_master_hex,
+    base_nonce_hex: begin.base_nonce_hex,
+    chunk_size: begin.chunk_size,
+    chunk_index: 1,
+    is_final: true,
+    ciphertext_hex: secondChunk.ciphertext_hex,
+  });
+  assert.deepEqual(hexToBytes(recoveredFirst.plaintext_hex), first);
+  assert.deepEqual(hexToBytes(recoveredSecond.plaintext_hex), second);
+});
+
+test('WASM streaming chunks reject final-flag forgery', () => {
+  const begin = call({ op: 'begin_archive_encryption' });
+  const plaintext = new Uint8Array(begin.chunk_size).fill(0x43);
+  const chunk = call({
+    op: 'encrypt_archive_chunk',
+    k_master_hex: begin.k_master_hex,
+    base_nonce_hex: begin.base_nonce_hex,
+    chunk_size: begin.chunk_size,
+    chunk_index: 0,
+    is_final: false,
+    plaintext_hex: bytesToHex(plaintext),
+  });
+
+  assert.throws(() =>
+    call({
+      op: 'decrypt_archive_chunk',
+      k_master_hex: begin.k_master_hex,
+      base_nonce_hex: begin.base_nonce_hex,
+      chunk_size: begin.chunk_size,
+      chunk_index: 0,
+      is_final: true,
+      ciphertext_hex: chunk.ciphertext_hex,
+    }),
+  );
+});

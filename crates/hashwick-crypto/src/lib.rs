@@ -4,9 +4,10 @@ pub mod error;
 pub mod identity;
 
 pub use cipher::{
-    decrypt_archive, derive_manual_preimage, encrypt_archive, master_key_commitment, random_32,
-    sha256, unwrap_master_key, wrap_mask, wrap_master_key, ARCHIVE_MAGIC, ARCHIVE_VERSION,
-    DEFAULT_CHUNK_SIZE, WRAP_DOMAIN,
+    archive_header, decrypt_archive, decrypt_archive_chunk, derive_manual_preimage,
+    encrypt_archive, encrypt_archive_chunk, master_key_commitment, random_32, sha256,
+    unwrap_master_key, wrap_mask, wrap_master_key, ARCHIVE_HEADER_LEN, ARCHIVE_MAGIC,
+    ARCHIVE_VERSION, DEFAULT_CHUNK_SIZE, GCM_TAG_LEN, WRAP_DOMAIN,
 };
 pub use envelope::{open_envelope, seal_envelope, KemKeypair, SealedEnvelope};
 pub use error::CryptoError;
@@ -70,6 +71,63 @@ mod tests {
         let mut tampered = ct.clone();
         tampered[40] ^= 0x01;
         assert!(decrypt_archive(&tampered, &k_master).is_err());
+    }
+
+    #[test]
+    fn incremental_chunk_roundtrip_matches_whole_archive() {
+        let k_master = random_32();
+        let plaintext = vec![0x5au8; 2600];
+        let ct = encrypt_archive(&plaintext, &k_master, 1024).unwrap();
+
+        let chunk_size = u32::from_be_bytes(ct[5..9].try_into().unwrap());
+        let base_nonce: [u8; 12] = ct[9..21].try_into().unwrap();
+        let mut streamed = archive_header(chunk_size, &base_nonce);
+        let total_chunks =
+            (ct.len() - ARCHIVE_HEADER_LEN).div_ceil(chunk_size as usize + GCM_TAG_LEN);
+        for idx in 0..total_chunks {
+            let start = ARCHIVE_HEADER_LEN + idx * (chunk_size as usize + GCM_TAG_LEN);
+            let end = (start + chunk_size as usize + GCM_TAG_LEN).min(ct.len());
+            let pt_len = end - start - GCM_TAG_LEN as usize;
+            let chunk = encrypt_archive_chunk(
+                &k_master,
+                &base_nonce,
+                chunk_size,
+                idx as u64,
+                idx + 1 == total_chunks,
+                &plaintext[idx * chunk_size as usize..idx * chunk_size as usize + pt_len],
+            )
+            .unwrap();
+            streamed.extend_from_slice(&chunk);
+        }
+        assert_eq!(streamed, ct);
+
+        let mut recovered = Vec::new();
+        for idx in 0..total_chunks {
+            let start = ARCHIVE_HEADER_LEN + idx * (chunk_size as usize + GCM_TAG_LEN);
+            let end = (start + chunk_size as usize + GCM_TAG_LEN).min(ct.len());
+            let pt = decrypt_archive_chunk(
+                &k_master,
+                &base_nonce,
+                chunk_size,
+                idx as u64,
+                idx + 1 == total_chunks,
+                &ct[start..end],
+            )
+            .unwrap();
+            recovered.extend_from_slice(&pt);
+        }
+        assert_eq!(recovered, plaintext);
+
+        // A non-final chunk cannot be replayed as the final chunk.
+        assert!(decrypt_archive_chunk(
+            &k_master,
+            &base_nonce,
+            chunk_size,
+            0,
+            true,
+            &ct[ARCHIVE_HEADER_LEN..ARCHIVE_HEADER_LEN + chunk_size as usize + GCM_TAG_LEN]
+        )
+        .is_err());
     }
 
     #[test]

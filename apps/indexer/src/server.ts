@@ -145,7 +145,7 @@ export async function startIndexerServer(
   opts: IndexerServerOptions,
   port = 0,
 ): Promise<RunningIndexer> {
-  const maxUploadBytes = opts.maxUploadBytes ?? 64 * 1024 * 1024;
+  const maxUploadBytes = opts.maxUploadBytes ?? 2 * 1024 * 1024 * 1024;
   const presenceTtlMs = opts.presenceTtlMs ?? 45_000;
   const store = new IndexerStore(opts.dbPath);
   const blobs = new BlobStore(opts.blobDir, maxUploadBytes);
@@ -425,8 +425,7 @@ export async function startIndexerServer(
           sendJson(res, 429, { error: 'Blob upload rate limit exceeded; retry in a minute' });
           return;
         }
-        const raw = await readBody(req, maxUploadBytes);
-        const stored = blobs.put(raw);
+        const stored = await blobs.putStream(req, maxUploadBytes);
         sendJson(res, 201, stored);
         return;
       }

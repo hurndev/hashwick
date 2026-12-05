@@ -56,6 +56,18 @@ export interface PreparedWalletTransaction {
   review: WalletTransactionReview;
 }
 
+/** Wallet signed successfully, but the signed transaction still needs a network retry. */
+export class WalletBroadcastError extends Error {
+  constructor(
+    message: string,
+    readonly signedTransaction: string,
+    readonly txid: string,
+  ) {
+    super(message);
+    this.name = 'WalletBroadcastError';
+  }
+}
+
 const WC_PROJECT_ID_STORAGE_KEY = 'hashwick.wc.projectId';
 
 export function getSavedWcProjectId(): string {
@@ -102,6 +114,63 @@ async function broadcastRawTx(rawTxHex: string): Promise<string> {
     throw new Error(data.error ?? `Transaction broadcast failed (${res.status})`);
   }
   return data.txid;
+}
+
+function friendlyWalletError(err: unknown, action: string): Error {
+  const raw = err instanceof Error ? err.message : String(err);
+  const message = raw.toLowerCase();
+  if (
+    message.includes('cancelled') ||
+    message.includes('canceled') ||
+    message.includes('user rejected') ||
+    message.includes('user disapproved') ||
+    message.includes('rejected the request')
+  ) {
+    return new Error(`You rejected the ${action} request in your wallet. Nothing was broadcast.`);
+  }
+  if (message.includes('session_expire') || message.includes('session deleted')) {
+    return new Error('Your wallet session expired. Reconnect the wallet and try again.');
+  }
+  if (message.includes('disconnect')) {
+    return new Error('The wallet disconnected before signing. Reconnect and try again.');
+  }
+  if (
+    message.includes('insufficient') ||
+    message.includes('not enough') ||
+    message.includes('exceeds available')
+  ) {
+    return new Error(
+      'Your wallet does not have enough spendable BCH for this transaction and its network fee.',
+    );
+  }
+  if (message.includes('chain') && message.includes('mismatch')) {
+    return new Error('The wallet is connected to a different BCH network. Reconnect on the matching network.');
+  }
+  if (message.includes('timeout')) {
+    return new Error(`The wallet did not respond while ${action}. Reconnect and try again.`);
+  }
+  return new Error(raw || `Wallet failed while ${action}.`);
+}
+
+function walletBroadcastFailure(
+  err: unknown,
+  signedTransaction: string,
+  txid: string,
+): WalletBroadcastError {
+  const raw = err instanceof Error ? err.message : String(err);
+  // Some nodes report an already-known transaction as an error even though it is in mempool.
+  if (/already (known|broadcast|have)|txn-already-known|mempool conflict/i.test(raw)) {
+    return new WalletBroadcastError(
+      'The transaction was already accepted by the BCH network.',
+      signedTransaction,
+      txid,
+    );
+  }
+  return new WalletBroadcastError(
+    `Your wallet signed the transaction, but broadcasting failed: ${raw}`,
+    signedTransaction,
+    txid,
+  );
 }
 
 class BchWalletConnector {
@@ -303,50 +372,83 @@ class BchWalletConnector {
     }
 
     let cancelled = false;
-    const waitForConnection = (async () => {
-      const session = await approval();
-      if (cancelled) throw new Error('Connection cancelled');
+    let rejectConnection: ((err: Error) => void) | null = null;
+    const waitForConnection = new Promise<ConnectedWalletState>((resolve, reject) => {
+      rejectConnection = reject;
+      void (async () => {
+        let approvedTopic: string | null = null;
+        try {
+          const session = await approval();
+          approvedTopic = session.topic;
+          if (cancelled) {
+            await client
+              .disconnect({
+                topic: session.topic,
+                reason: { code: 6000, message: 'User closed pairing' },
+              })
+              .catch(() => undefined);
+            throw new Error('Connection cancelled');
+          }
 
-      const addresses = (await client.request({
-        topic: session.topic,
-        chainId,
-        request: {
-          method: 'bch_getAddresses',
-          params: {},
-        },
-      })) as string[];
+          const addresses = (await client.request({
+            topic: session.topic,
+            chainId,
+            request: {
+              method: 'bch_getAddresses',
+              params: {},
+            },
+          })) as string[];
 
-      const address = addresses?.[0];
-      if (!address) {
-        throw new Error('Connected WalletConnect wallet returned no BCH address.');
-      }
+          const address = addresses?.[0];
+          if (!address) {
+            throw new Error('Connected WalletConnect wallet returned no BCH address.');
+          }
 
-      await this.disconnectInternal();
-      this.wcClient = client;
-      this.wcSessionTopic = session.topic;
+          await this.disconnectInternal();
+          this.wcClient = client;
+          this.wcSessionTopic = session.topic;
 
-      client.on('session_delete', () => {
-        if (this.wcSessionTopic === session.topic) {
-          this.wcSessionTopic = null;
-          this.setState(null);
+          client.on('session_delete', () => {
+            if (this.wcSessionTopic === session.topic) {
+              this.wcSessionTopic = null;
+              this.setState(null);
+            }
+          });
+          client.on('session_expire', () => {
+            if (this.wcSessionTopic === session.topic) {
+              this.wcSessionTopic = null;
+              this.setState(null);
+            }
+          });
+
+          const connected: ConnectedWalletState = {
+            protocol: 'wc2',
+            network,
+            address,
+            walletName: session.peer?.metadata?.name || 'WalletConnect BCH',
+          };
+          this.setState(connected);
+          resolve(connected);
+        } catch (err) {
+          if (approvedTopic) {
+            await client
+              .disconnect({
+                topic: approvedTopic,
+                reason: { code: 6000, message: 'Pairing did not complete' },
+              })
+              .catch(() => undefined);
+          }
+          reject(friendlyWalletError(err, 'pairing the wallet'));
         }
-      });
-
-      const connected: ConnectedWalletState = {
-        protocol: 'wc2',
-        network,
-        address,
-        walletName: session.peer?.metadata?.name || 'WalletConnect BCH',
-      };
-      this.setState(connected);
-      return connected;
-    })();
+      })();
+    });
 
     return {
       qrUri: uri,
       waitForConnection,
       cancel: () => {
         cancelled = true;
+        rejectConnection?.(new Error('Connection cancelled'));
       },
     };
   }
@@ -467,20 +569,26 @@ class BchWalletConnector {
       // WizardConnect transmits JSON over Nostr NIP-17 and expects libauth extended JSON
       // (`<bigint: ...n>` and `<Uint8Array: 0x...>`) — identical to wc2-bch-bcr.
       const serializedTx = JSON.parse(libauthStringify(wcTx));
-      const resp = await this.wizardManager.signTransaction({
-        transaction: serializedTx,
-        inputPaths,
-      });
+      let resp: Awaited<ReturnType<DappConnectionManager['signTransaction']>>;
+      try {
+        resp = await this.wizardManager.signTransaction({
+          transaction: serializedTx,
+          inputPaths,
+        });
+      } catch (err) {
+        throw friendlyWalletError(err, 'signing the transaction');
+      }
       if (resp.error || !resp.signedTransaction) {
-        throw new Error(resp.error || 'Wallet rejected transaction signing.');
+        throw friendlyWalletError(resp.error || 'Wallet rejected transaction signing.', 'signing the transaction');
       }
       const txid = computeTxId(hexToBin(resp.signedTransaction));
       onSigned?.();
-      // Ensure broadcast even if wallet left broadcast to dApp
+      // Ensure broadcast even if wallet left broadcast to dApp. A network failure is
+      // recoverable because the signed transaction is returned to the checkout UI.
       try {
         await broadcastRawTx(resp.signedTransaction);
-      } catch {
-        // Ignore if wallet already broadcast it
+      } catch (err) {
+        throw walletBroadcastFailure(err, resp.signedTransaction, txid);
       }
       return { signedTransaction: resp.signedTransaction, txid };
     }
@@ -488,20 +596,35 @@ class BchWalletConnector {
     if (this.state.protocol === 'wc2' && this.wcClient && this.wcSessionTopic) {
       const chainId = this.state.network === 'mainnet' ? 'bch:bitcoincash' : 'bch:bchtest';
       const serializedParams = JSON.parse(libauthStringify(wcTx));
-      const resp = (await this.wcClient.request({
-        topic: this.wcSessionTopic,
-        chainId,
-        request: {
-          method: 'bch_signTransaction',
-          params: serializedParams,
-        },
-      })) as { signedTransaction?: string; signedTransactionHash?: string } | undefined;
+      let resp: {
+        signedTransaction?: string;
+        signedTransactionHash?: string;
+      } | undefined;
+      try {
+        resp = (await this.wcClient.request({
+          topic: this.wcSessionTopic,
+          chainId,
+          request: {
+            method: 'bch_signTransaction',
+            params: serializedParams,
+          },
+        })) as { signedTransaction?: string; signedTransactionHash?: string } | undefined;
+      } catch (err) {
+        throw friendlyWalletError(err, 'signing the transaction');
+      }
 
       if (!resp?.signedTransaction) {
         throw new Error('Wallet rejected transaction signing.');
       }
       const txid = resp.signedTransactionHash || computeTxId(hexToBin(resp.signedTransaction));
       onSigned?.();
+      // WalletConnect wallets commonly return only the signed hex. Broadcast it through
+      // the stateless indexer; checkout can retry from the retained signed transaction.
+      try {
+        await broadcastRawTx(resp.signedTransaction);
+      } catch (err) {
+        throw walletBroadcastFailure(err, resp.signedTransaction, txid);
+      }
       return { signedTransaction: resp.signedTransaction, txid };
     }
 
@@ -515,14 +638,36 @@ class BchWalletConnector {
     listingTitle: string;
     refundTimeoutBlocks: number;
   }): Promise<PreparedWalletTransaction> {
-    const { utxos, changeAddress } = await this.resolveWalletUtxos();
-    const wcTx = buildUnsignedFundWcTx({
+    let utxos: Awaited<ReturnType<BchWalletConnector['resolveWalletUtxos']>>['utxos'];
+    let changeAddress: string;
+    try {
+      ({ utxos, changeAddress } = await this.resolveWalletUtxos());
+    } catch (err) {
+      throw friendlyWalletError(err, 'reading your wallet balance');
+    }
+    if (utxos.length === 0) {
+      throw new Error(
+        'No spendable BCH coins were found for your wallet. Fund the connected address and try again.',
+      );
+    }
+
+    let wcTx: ReturnType<typeof buildUnsignedFundWcTx>;
+    try {
+      wcTx = buildUnsignedFundWcTx({
       walletAddress: changeAddress,
       walletUtxos: utxos,
       escrowAddress: params.escrowAddress,
       amountSats: params.amountSats,
       listingTitle: params.listingTitle,
     });
+    } catch (err) {
+      const friendly = friendlyWalletError(err, 'preparing the escrow payment');
+      throw new Error(
+        friendly.message.includes('spendable BCH')
+          ? friendly.message
+          : 'Your wallet cannot fund this payment with its current spendable coins. Add BCH or use the BIP21 QR address.',
+      );
+    }
 
     const inputPaths: [number, PathName, number][] = wcTx.transaction.inputs.map((inp, i) => {
       const txidHex = binToHex(inp.outpointTransactionHash);
@@ -586,6 +731,16 @@ class BchWalletConnector {
     return this.signAndBroadcastWcTx(prepared.wcTx, prepared.inputPaths, onSigned);
   }
 
+  /** Retry broadcasting a wallet-signed transaction without asking the wallet to sign again. */
+  async broadcastSignedTransaction(rawTxHex: string): Promise<{ txid: string }> {
+    try {
+      const txid = await broadcastRawTx(rawTxHex);
+      return { txid };
+    } catch (err) {
+      throw friendlyWalletError(err, 'broadcasting the signed transaction');
+    }
+  }
+
   /** 1-tap Buyer Checkout: fund a HashLockEscrow P2SH32 address from a connected BCH wallet. */
   async fundEscrowWithConnectedWallet(params: {
     escrowAddress: string;
@@ -606,16 +761,38 @@ class BchWalletConnector {
     storefrontFeeAddress?: string | null;
     storefrontFeeSats?: number;
   }): Promise<{ txid: string; signedTransaction: string }> {
-    const { utxos, changeAddress } = await this.resolveWalletUtxos();
-    const wcTx = buildUnsignedAnchorWcTx({
-      walletAddress: changeAddress,
-      walletUtxos: utxos,
-      creatorIdPrefixHex: params.creatorIdPrefixHex,
-      listingSha256Hex: params.listingSha256Hex,
-      listingTitle: params.listingTitle,
-      storefrontFeeAddress: params.storefrontFeeAddress,
-      storefrontFeeSats: params.storefrontFeeSats,
-    });
+    let utxos: Awaited<ReturnType<BchWalletConnector['resolveWalletUtxos']>>['utxos'];
+    let changeAddress: string;
+    try {
+      ({ utxos, changeAddress } = await this.resolveWalletUtxos());
+    } catch (err) {
+      throw friendlyWalletError(err, 'reading your wallet balance');
+    }
+    if (utxos.length === 0) {
+      throw new Error(
+        'No spendable BCH coins were found for your wallet. Fund the connected address before anchoring a listing.',
+      );
+    }
+
+    let wcTx: ReturnType<typeof buildUnsignedAnchorWcTx>;
+    try {
+      wcTx = buildUnsignedAnchorWcTx({
+        walletAddress: changeAddress,
+        walletUtxos: utxos,
+        creatorIdPrefixHex: params.creatorIdPrefixHex,
+        listingSha256Hex: params.listingSha256Hex,
+        listingTitle: params.listingTitle,
+        storefrontFeeAddress: params.storefrontFeeAddress,
+        storefrontFeeSats: params.storefrontFeeSats,
+      });
+    } catch (err) {
+      const friendly = friendlyWalletError(err, 'preparing the listing anchor');
+      throw new Error(
+        friendly.message.includes('spendable BCH')
+          ? friendly.message
+          : 'Your wallet cannot pay the listing anchor and network fee with its current spendable coins.',
+      );
+    }
 
     const inputPaths: [number, PathName, number][] = wcTx.transaction.inputs.map((inp, i) => {
       const txidHex = binToHex(inp.outpointTransactionHash);
