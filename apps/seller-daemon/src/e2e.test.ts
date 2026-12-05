@@ -12,14 +12,12 @@ import {
   pqCrypto,
   sha256Hex,
   type ListingBody,
-  type SealedEnvelope,
+  type PurchaseRequestRecord,
   type SignedListing,
   type SignedWrappedOffer,
-  type WrappedOfferBody,
 } from '@hashwick/protocol';
 import {
   buildAnchorTx,
-  buildClaimEscrowTx,
   buildFundEscrowTx,
   createHashLockEscrow,
   deriveEphemeralBuyerKeypair,
@@ -27,10 +25,29 @@ import {
   generateBchKeypair,
 } from '@hashwick/contracts';
 import { startIndexerServer } from '@hashwick/indexer';
-import { startSellerDaemon } from './server.js';
+import { DaemonStore } from './store.js';
+import { OutboundSellerWorker } from './outbound-worker.js';
 
-test('END-TO-END: Automated server listing -> anchor + fee -> ML-KEM + PQ ZK -> BCH escrow -> decrypt', async () => {
-  const workDir = mkdtempSync(join(tmpdir(), 'hashwick-e2e-'));
+async function waitForRequestStatus(
+  indexerUrl: string,
+  requestId: string,
+  targetStatus: PurchaseRequestRecord['status'],
+  timeoutMs = 15_000,
+): Promise<PurchaseRequestRecord> {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    const res = await fetch(`${indexerUrl}/api/requests/${requestId}`);
+    if (res.ok) {
+      const json = (await res.json()) as { request: PurchaseRequestRecord };
+      if (json.request.status === targetStatus) return json.request;
+    }
+    await new Promise((r) => setTimeout(r, 80));
+  }
+  throw new Error(`Timed out waiting for request ${requestId} to reach status '${targetStatus}'`);
+}
+
+test('END-TO-END: Outbound-only lightweight seller server (zero port forwarding) -> blind PQ mailbox -> Instant swap -> dynamic fallback to Manual', async () => {
+  const workDir = mkdtempSync(join(tmpdir(), 'hashwick-outbound-e2e-'));
   const provider = new MockNetworkProvider({
     updateUtxoSet: true,
     validateTransactions: true,
@@ -40,8 +57,6 @@ test('END-TO-END: Automated server listing -> anchor + fee -> ML-KEM + PQ ZK -> 
   const sellerHotKey = generateBchKeypair('chipnet');
   const sellerColdPayout = generateBchKeypair('chipnet');
   const buyerSeed = new Uint8Array(randomBytes(32));
-
-  // Generate real ML-DSA-65 post-quantum creator identity
   const creatorId = await pqCrypto.generateIdentity();
 
   const indexer = await startIndexerServer({
@@ -54,32 +69,41 @@ test('END-TO-END: Automated server listing -> anchor + fee -> ML-KEM + PQ ZK -> 
     minFeeSats: 250_000,
     approvalRequired: true,
     adminToken: 'secret-admin',
+    presenceTtlMs: 10_000,
   });
 
-  const daemon = await startSellerDaemon({
-    dbPath: join(workDir, 'daemon.sqlite'),
-    blobDir: join(workDir, 'daemon-blobs'),
+  const sellerStore = new DaemonStore(join(workDir, 'seller-local.sqlite'));
+  const worker = new OutboundSellerWorker({
+    indexerUrl: indexer.baseUrl,
+    store: sellerStore,
     provider,
+    dsProofWaitMs: 0,
+    creatorId: creatorId.creator_id,
+    creatorPublicKeyHex: creatorId.public_key_hex,
+    creatorSecretKeyHex: creatorId.secret_key_hex,
     sellerBchPrivateKeyHex: sellerHotKey.privateKeyHex,
     sellerBchPublicKeyHex: sellerHotKey.publicKeyHex,
     payoutAddress: sellerColdPayout.p2pkhAddress,
-    creatorPublicKeyHex: creatorId.public_key_hex,
-    creatorSecretKeyHex: creatorId.secret_key_hex,
+    defaultMode: 'instant',
+    heartbeatIntervalMs: 2_000,
+    pollIntervalMs: 500,
   });
 
   try {
-    // 1. Seller encrypts real digital good with chunked AES-256-GCM & hosts ciphertext on daemon
+    // 1. Seller encrypts digital good locally, uploads ONLY opaque ciphertext C to indexer
     const originalFile = new TextEncoder().encode(
-      'HASHWICK MASTER ALBUM FLAC PAYLOAD — 100% POST-QUANTUM ATOMIC SWAP TEST!',
+      'HASHWICK MASTER ALBUM FLAC PAYLOAD — ZERO PORT FORWARDING & BLIND INDEXER TEST!',
     );
     const enc = await pqCrypto.encryptArchive(originalFile);
     const ciphertextBytes = Buffer.from(enc.ciphertext_hex, 'hex');
-    const storedBlob = daemon.blobs.put(ciphertextBytes);
-    assert.equal(storedBlob.sha256, enc.ciphertext_sha256);
+    const blobRes = (await (
+      await fetch(`${indexer.baseUrl}/api/blobs`, { method: 'POST', body: ciphertextBytes })
+    ).json()) as { sha256: string; sizeBytes: number };
+    assert.equal(blobRes.sha256, enc.ciphertext_sha256);
 
-    const listingId = 'amber-telemetry-e2e';
+    const listingId = 'amber-telemetry-outbound';
     const priceSats = 22_000;
-    daemon.store.upsertCatalogItem({
+    sellerStore.upsertCatalogItem({
       listingId,
       revision: 1,
       priceSats,
@@ -90,7 +114,7 @@ test('END-TO-END: Automated server listing -> anchor + fee -> ML-KEM + PQ ZK -> 
       ciphertextSha256: enc.ciphertext_sha256,
     });
 
-    // 2. Seller creates & signs listing.json with ML-DSA-65
+    // 2. Seller creates & anchors listing (NO daemonEndpoint / NO open port!)
     const listingBody: ListingBody = {
       version: 1,
       listingId,
@@ -110,8 +134,8 @@ test('END-TO-END: Automated server listing -> anchor + fee -> ML-KEM + PQ ZK -> 
       priceSats,
       fulfillment: {
         mode: 'instant',
-        daemonEndpoint: daemon.baseUrl,
-        typicalWaitLabel: '~5 seconds',
+        daemonEndpoint: null,
+        typicalWaitLabel: '~6 hours',
         refundTimeoutBlocks: 144,
       },
       masterKeyCommitment: enc.h_master_hex,
@@ -119,7 +143,7 @@ test('END-TO-END: Automated server listing -> anchor + fee -> ML-KEM + PQ ZK -> 
         sha256: enc.ciphertext_sha256,
         sizeBytes: ciphertextBytes.length,
         mimeType: 'application/octet-stream',
-        mirrors: [`${daemon.baseUrl}/blobs/${enc.ciphertext_sha256}`],
+        mirrors: [`${indexer.baseUrl}/blobs/${enc.ciphertext_sha256}`],
       },
       cover: null,
       previews: [],
@@ -137,7 +161,6 @@ test('END-TO-END: Automated server listing -> anchor + fee -> ML-KEM + PQ ZK -> 
       signatureHex: listingSig,
     };
 
-    // 3. Seller anchors HWK1 OP_RETURN + pays storefront listing fee on BCH VM
     provider.addUtxo(sellerHotKey.p2pkhAddress, randomUtxo({ satoshis: 500_000n }));
     const sellerUtxos = await provider.getUtxos(sellerHotKey.p2pkhAddress);
     const listingSha256 = sha256Hex(canonicalJson(signedListing));
@@ -154,25 +177,14 @@ test('END-TO-END: Automated server listing -> anchor + fee -> ML-KEM + PQ ZK -> 
       storefrontFees: [{ address: storefrontFeeWallet.p2pkhAddress, amountSats: 250_000n }],
     }).send();
 
-    // Submit to indexer (enters approval queue)
     const submitRes = await fetch(`${indexer.baseUrl}/api/listings`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        signedListing,
-        anchorTxHex: anchorTx.hex,
-        anchorTxId: anchorTx.txid,
-      }),
+      body: JSON.stringify({ signedListing, anchorTxHex: anchorTx.hex, anchorTxId: anchorTx.txid }),
     });
     assert.equal(submitRes.status, 201);
 
-    // Before approval, public catalog does not list it yet
-    const beforeMod = (await (await fetch(`${indexer.baseUrl}/api/listings`)).json()) as {
-      listings: unknown[];
-    };
-    assert.equal(beforeMod.listings.length, 0);
-
-    // Storefront moderator approves listing
+    // Moderator approves listing
     const modRes = await fetch(`${indexer.baseUrl}/api/admin/listings/${listingId}/moderate`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-admin-token': 'secret-admin' },
@@ -180,53 +192,97 @@ test('END-TO-END: Automated server listing -> anchor + fee -> ML-KEM + PQ ZK -> 
     });
     assert.equal(modRes.status, 200);
 
-    // 4. Buyer discovers listing, downloads encrypted C & verifies SHA-256
-    const catalog = (await (await fetch(`${indexer.baseUrl}/api/listings`)).json()) as {
-      listings: Array<{ signedListing: SignedListing }>;
+    // Before outbound server starts -> listing automatically shows Manual (offline)!
+    const catalogOffline = (await (await fetch(`${indexer.baseUrl}/api/listings`)).json()) as {
+      listings: Array<{
+        sellerOnline: boolean;
+        liveFulfillmentMode: string;
+        signedListing: SignedListing;
+      }>;
     };
-    assert.equal(catalog.listings.length, 1);
-    const discovered = catalog.listings[0].signedListing;
+    assert.equal(catalogOffline.listings.length, 1);
+    assert.equal(catalogOffline.listings[0].sellerOnline, false);
+    assert.equal(catalogOffline.listings[0].liveFulfillmentMode, 'manual');
 
-    const dlBytes = new Uint8Array(
-      await (await fetch(discovered.body.archive.mirrors[0])).arrayBuffer(),
-    );
-    assert.equal(sha256Hex(dlBytes), discovered.body.archive.sha256);
+    // 3. Start outbound-only seller worker (NO inbound port!) -> listing flips to Instant!
+    await worker.start();
+    const catalogOnline = (await (await fetch(`${indexer.baseUrl}/api/listings`)).json()) as {
+      listings: Array<{
+        sellerOnline: boolean;
+        liveFulfillmentMode: string;
+        signedListing: SignedListing;
+      }>;
+    };
+    assert.equal(catalogOnline.listings[0].sellerOnline, true);
+    assert.equal(catalogOnline.listings[0].liveFulfillmentMode, 'instant');
 
-    // 5. Buyer generates ephemeral ML-KEM-768 keypair & negotiates sealed wrapped offer from daemon
+    // 4. Buyer posts ONLY an ephemeral ML-KEM-768 public key to the blind indexer mailbox
     const buyerKem = await pqCrypto.generateKem();
-    const purchRes = (await (
-      await fetch(`${discovered.body.fulfillment.daemonEndpoint}/purchase`, {
+    const createReqRes = (await (
+      await fetch(`${indexer.baseUrl}/api/requests`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
-          listingId: discovered.body.listingId,
-          buyerKemEncapsKeyHex: buyerKem.encaps_key_hex,
+          listingId,
+          buyerKemPubkeyHex: buyerKem.encaps_key_hex,
         }),
       })
-    ).json()) as { sealed: boolean; envelope: SealedEnvelope };
-    assert.equal(purchRes.sealed, true);
+    ).json()) as { request: PurchaseRequestRecord; sellerOnline: boolean };
+    assert.equal(createReqRes.sellerOnline, true);
 
-    const openedBytes = await pqCrypto.openEnvelope(buyerKem.decaps_key_hex, purchRes.envelope);
+    // Outbound worker automatically seals (h_t, e, pi_wrap) to buyerKem within milliseconds!
+    const offeredReq = await waitForRequestStatus(
+      indexer.baseUrl,
+      createReqRes.request.requestId,
+      'offered',
+    );
+    assert.ok(offeredReq.sealedOfferEnvelope, 'sealed ML-KEM-768 envelope must be attached');
+
+    // SECURITY ASSERTION: Indexer database MUST NOT contain plaintext wrapped key `e` or `k_master`!
+    const rawIndexerRow = JSON.stringify(offeredReq);
+    assert.equal(
+      rawIndexerRow.includes(enc.k_master_hex),
+      false,
+      'Indexer must never see k_master',
+    );
+
+    // 5. Buyer unseals envelope locally, verifies ML-DSA-65 + 128-bit PQ KKW pi_wrap proof
+    const openedBytes = await pqCrypto.openEnvelope(
+      buyerKem.decaps_key_hex,
+      offeredReq.sealedOfferEnvelope,
+    );
     const signedOffer = JSON.parse(Buffer.from(openedBytes).toString('utf8')) as SignedWrappedOffer;
 
-    // Buyer verifies ML-DSA-65 signature AND real 128-bit PQ KKW pi_wrap proof!
+    // Verify plaintext wrappedKeyHex (`e`) was NOT visible anywhere in indexer record!
+    assert.equal(
+      rawIndexerRow.includes(signedOffer.body.wrappedKeyHex),
+      false,
+      'Indexer must NEVER see plaintext wrapped key e!',
+    );
+
     const offerSigCheck = await pqCrypto.verifySignature(
       signedOffer.creatorPublicKeyHex,
       canonicalOfferBytes(signedOffer.body),
       signedOffer.signatureHex,
     );
     assert.equal(offerSigCheck.valid, true);
-    assert.equal(offerSigCheck.creator_id, discovered.body.creatorId);
+    assert.equal(offerSigCheck.creator_id, creatorId.creator_id);
 
     const zkValid = await pqCrypto.verifyWrap({
       hTHex: signedOffer.body.hashLockHex,
-      hMasterHex: discovered.body.masterKeyCommitment,
+      hMasterHex: listingBody.masterKeyCommitment,
       eHex: signedOffer.body.wrappedKeyHex,
       piWrapHex: signedOffer.body.piWrapHex,
     });
     assert.equal(zkValid, true, 'PQ KKW pi_wrap proof must verify');
 
-    // 6. Buyer funds per-purchase HashLockEscrow on BCH VM
+    // Download encrypted C from mirror and verify SHA-256 before funding
+    const dlBytes = new Uint8Array(
+      await (await fetch(listingBody.archive.mirrors[0])).arrayBuffer(),
+    );
+    assert.equal(sha256Hex(dlBytes), listingBody.archive.sha256);
+
+    // 6. Buyer funds per-purchase HashLockEscrow on BCH VM & notifies mailbox
     const buyerEphemeral = deriveEphemeralBuyerKeypair(
       buyerSeed,
       signedOffer.body.offerId,
@@ -250,45 +306,65 @@ test('END-TO-END: Automated server listing -> anchor + fee -> ML-KEM + PQ ZK -> 
       amountSats: BigInt(signedOffer.body.priceSats),
     }).send();
 
-    // 7. Seller daemon claims escrow directly to seller's cold payout address
-    const claimRes = (await (
-      await fetch(`${discovered.body.fulfillment.daemonEndpoint}/escrow`, {
+    const fundRes = await fetch(
+      `${indexer.baseUrl}/api/requests/${createReqRes.request.requestId}/fund`,
+      {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
-          offerId: signedOffer.body.offerId,
-          buyerPubkeyHex: buyerEphemeral.publicKeyHex,
+          escrowAddress: escrow.address,
           escrowTxId: fundTx.txid,
+          escrowVout: 0,
+          buyerPubkeyHex: buyerEphemeral.publicKeyHex,
+          hashLockHex: signedOffer.body.hashLockHex,
+          amountSats: signedOffer.body.priceSats,
+          refundTimeoutBlocks: signedOffer.body.refundTimeoutBlocks,
         }),
-      })
-    ).json()) as { status: string; claimTxId: string; claimTxHex: string };
-    assert.equal(claimRes.status, 'claimed');
+      },
+    );
+    assert.equal(fundRes.status, 200);
 
-    // Verify seller cold storage received exact payment (minus 450 sat claim fee)
+    // 7. Outbound seller worker auto-claims escrow directly to seller's cold payout address!
+    const claimedReq = await waitForRequestStatus(
+      indexer.baseUrl,
+      createReqRes.request.requestId,
+      'claimed',
+    );
+    assert.ok(claimedReq.claimTxHex);
+
     const coldUtxos = await provider.getUtxos(sellerColdPayout.p2pkhAddress);
     assert.equal(coldUtxos.length, 1);
     assert.equal(coldUtxos[0].satoshis, BigInt(priceSats) - 450n);
 
     // 8. Buyer extracts preimage t from claim tx, unwraps K_master, decrypts file byte-for-byte!
-    const preimage = extractPreimageFromClaimTx(claimRes.claimTxHex, signedOffer.body.hashLockHex);
+    const preimage = extractPreimageFromClaimTx(claimedReq.claimTxHex, signedOffer.body.hashLockHex);
     assert.ok(preimage, 'must extract preimage from on-chain claim tx');
 
     const kMasterHex = await pqCrypto.unwrapKey(
       signedOffer.body.wrappedKeyHex,
       Buffer.from(preimage).toString('hex'),
-      discovered.body.masterKeyCommitment,
+      listingBody.masterKeyCommitment,
     );
     const decrypted = await pqCrypto.decryptArchive(dlBytes, kMasterHex);
     assert.deepEqual(decrypted.plaintext, originalFile);
+
+    // 9. Stopping the outbound worker immediately flips listing back to Manual!
+    await worker.stop();
+    const catalogBackToManual = (await (await fetch(`${indexer.baseUrl}/api/listings`)).json()) as {
+      listings: Array<{ sellerOnline: boolean; liveFulfillmentMode: string }>;
+    };
+    assert.equal(catalogBackToManual.listings[0].sellerOnline, false);
+    assert.equal(catalogBackToManual.listings[0].liveFulfillmentMode, 'manual');
   } finally {
-    await daemon.close();
+    await worker.stop();
+    sellerStore.close();
     await indexer.close();
     rmSync(workDir, { recursive: true, force: true });
   }
 });
 
-test('END-TO-END: Manual (no-server) seller offer pool -> buyer funds -> seller claims manually -> decrypt', async () => {
-  const workDir = mkdtempSync(join(tmpdir(), 'hashwick-manual-'));
+test('END-TO-END: Offline Manual Approval via blind PQ-sealed mailbox (zero indexer visibility)', async () => {
+  const workDir = mkdtempSync(join(tmpdir(), 'hashwick-manual-pq-'));
   const provider = new MockNetworkProvider({
     updateUtxoSet: true,
     validateTransactions: true,
@@ -297,7 +373,6 @@ test('END-TO-END: Manual (no-server) seller offer pool -> buyer funds -> seller 
   const sellerKey = generateBchKeypair('chipnet');
   const buyerKey = generateBchKeypair('chipnet');
   const creatorId = await pqCrypto.generateIdentity();
-  const manualSeedHex = randomBytes(32).toString('hex');
 
   const indexer = await startIndexerServer({
     dbPath: join(workDir, 'indexer.sqlite'),
@@ -311,18 +386,43 @@ test('END-TO-END: Manual (no-server) seller offer pool -> buyer funds -> seller 
     adminToken: 'admin',
   });
 
+  const sellerStore = new DaemonStore(join(workDir, 'seller-manual.sqlite'));
+  // Worker is NOT started — simulates a completely offline seller using 1-click manual dashboard actions!
+  const manualController = new OutboundSellerWorker({
+    indexerUrl: indexer.baseUrl,
+    store: sellerStore,
+    provider,
+    dsProofWaitMs: 0,
+    creatorId: creatorId.creator_id,
+    creatorPublicKeyHex: creatorId.public_key_hex,
+    creatorSecretKeyHex: creatorId.secret_key_hex,
+    sellerBchPrivateKeyHex: sellerKey.privateKeyHex,
+    sellerBchPublicKeyHex: sellerKey.publicKeyHex,
+    payoutAddress: sellerKey.p2pkhAddress,
+  });
+
   try {
-    const zineBytes = new TextEncoder().encode('%PDF-1.7 Mono Grid Issue 04 Risograph Zine');
+    const zineBytes = new TextEncoder().encode('%PDF-1.7 Mono Grid Issue 04 Blind PQ Zine');
     const enc = await pqCrypto.encryptArchive(zineBytes);
     const ctBytes = Buffer.from(enc.ciphertext_hex, 'hex');
 
-    // Manual seller uploads ciphertext blob directly to storefront HTTP storage
     const blobRes = (await (
       await fetch(`${indexer.baseUrl}/api/blobs`, { method: 'POST', body: ctBytes })
     ).json()) as { sha256: string; sizeBytes: number };
     assert.equal(blobRes.sha256, enc.ciphertext_sha256);
 
     const listingId = 'mono-grid-04-manual';
+    sellerStore.upsertCatalogItem({
+      listingId,
+      revision: 1,
+      priceSats: 15_000,
+      fulfillmentMode: 'instant',
+      refundTimeoutBlocks: 432,
+      kMasterHex: enc.k_master_hex,
+      hMasterHex: enc.h_master_hex,
+      ciphertextSha256: enc.ciphertext_sha256,
+    });
+
     const listingBody: ListingBody = {
       version: 1,
       listingId,
@@ -335,7 +435,7 @@ test('END-TO-END: Manual (no-server) seller offer pool -> buyer funds -> seller 
       payoutAddress: sellerKey.p2pkhAddress,
       title: 'Mono Grid: Issue 04',
       subtitle: 'Risograph zine.',
-      description: 'Manual fulfillment zine.',
+      description: 'Offline manual PQ-sealed zine.',
       category: 'Books & Zines',
       formatSummary: 'PDF',
       contents: ['issue-04.pdf'],
@@ -388,50 +488,40 @@ test('END-TO-END: Manual (no-server) seller offer pool -> buyer funds -> seller 
     });
     assert.equal(sub.status, 201);
 
-    // Manual seller pre-generates 1 deterministic offer slot (offer_index = 0) & uploads to indexer pool
-    const proven0 = await pqCrypto.proveWrap({
-      kMasterHex: enc.k_master_hex,
-      manualSeedHex,
-      listingId,
-      offerIndex: 0,
-    });
-    const offerBody: WrappedOfferBody = {
-      version: 1,
-      offerId: `${listingId}:0`,
-      listingId,
-      revision: 1,
-      hashLockHex: proven0.h_t_hex,
-      wrappedKeyHex: proven0.e_hex,
-      piWrapHex: proven0.pi_wrap_hex,
-      sellerBchPubkeyHex: sellerKey.publicKeyHex,
-      priceSats: 15_000,
-      refundTimeoutBlocks: 432,
-      expiresAt: new Date(Date.now() + 30 * 86400 * 1000).toISOString(),
-    };
-    const { signature_hex: oSig } = await pqCrypto.sign(
-      creatorId.public_key_hex,
-      creatorId.secret_key_hex,
-      canonicalOfferBytes(offerBody),
-    );
-    const uploadRes = await fetch(`${indexer.baseUrl}/api/listings/${listingId}/offers`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        offers: [{ body: offerBody, creatorPublicKeyHex: creatorId.public_key_hex, signatureHex: oSig }],
-      }),
-    });
-    assert.equal(uploadRes.status, 201);
+    // 1. Buyer requests purchase while seller is offline (0 BCH locked, sends ML-KEM-768 pubkey)
+    const buyerKem = await pqCrypto.generateKem();
+    const reqCreate = (await (
+      await fetch(`${indexer.baseUrl}/api/requests`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ listingId, buyerKemPubkeyHex: buyerKem.encaps_key_hex }),
+      })
+    ).json()) as { request: PurchaseRequestRecord; sellerOnline: boolean };
+    assert.equal(reqCreate.sellerOnline, false);
+    assert.equal(reqCreate.request.status, 'requested');
 
-    // Buyer reserves offer while seller is offline, funds escrow, and registers order
-    const resv = (await (
-      await fetch(`${indexer.baseUrl}/api/listings/${listingId}/offers/reserve`, { method: 'POST' })
-    ).json()) as { offer: SignedWrappedOffer };
+    // 2. Seller opens app -> approves & seals (h_t, e, pi_wrap) strictly to buyer's ML-KEM-768 key
+    const offered = await manualController.sealOfferForRequest(reqCreate.request);
+    assert.equal(offered.status, 'offered');
+    assert.ok(offered.sealedOfferEnvelope);
+
+    // 3. Buyer unseals offer, verifies pi_wrap, funds BCH escrow
+    const openedBytes = await pqCrypto.openEnvelope(
+      buyerKem.decaps_key_hex,
+      offered.sealedOfferEnvelope,
+    );
+    const signedOffer = JSON.parse(Buffer.from(openedBytes).toString('utf8')) as SignedWrappedOffer;
+    assert.equal(
+      JSON.stringify(offered).includes(signedOffer.body.wrappedKeyHex),
+      false,
+      'Indexer must never see plaintext wrapped key e in manual mode either!',
+    );
 
     const escrow = createHashLockEscrow(provider, {
       buyerPubkey: buyerKey.publicKey,
-      sellerPubkey: resv.offer.body.sellerBchPubkeyHex,
-      hashLock: resv.offer.body.hashLockHex,
-      refundTimeoutBlocks: resv.offer.body.refundTimeoutBlocks,
+      sellerPubkey: signedOffer.body.sellerBchPubkeyHex,
+      hashLock: signedOffer.body.hashLockHex,
+      refundTimeoutBlocks: signedOffer.body.refundTimeoutBlocks,
     });
 
     provider.addUtxo(buyerKey.p2pkhAddress, randomUtxo({ satoshis: 50_000n }));
@@ -445,54 +535,41 @@ test('END-TO-END: Manual (no-server) seller offer pool -> buyer funds -> seller 
       amountSats: 15_000n,
     }).send();
 
-    const orderRes = (await (
-      await fetch(`${indexer.baseUrl}/api/orders`, {
+    const fundRes = (await (
+      await fetch(`${indexer.baseUrl}/api/requests/${offered.requestId}/fund`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
-          listingId,
-          offerId: resv.offer.body.offerId,
           escrowAddress: escrow.address,
           escrowTxId: fundTx.txid,
           escrowVout: 0,
           buyerPubkeyHex: buyerKey.publicKeyHex,
-          hashLockHex: resv.offer.body.hashLockHex,
+          hashLockHex: signedOffer.body.hashLockHex,
           amountSats: 15_000,
           refundTimeoutBlocks: 432,
         }),
       })
-    ).json()) as { order: { orderId: string } };
+    ).json()) as { request: PurchaseRequestRecord };
 
-    // Later, manual seller opens Hashwick, sees pending order, claims escrow using derived preimage!
-    const escrowUtxos = await escrow.getUtxos();
-    const claimTx = await buildClaimEscrowTx({
-      provider,
-      escrow,
-      escrowUtxo: escrowUtxos[0],
-      sellerPrivateKey: sellerKey.privateKey,
-      preimage: proven0.preimage_t_hex,
-      payoutAddress: sellerKey.p2pkhAddress,
-    }).send();
-
-    const markRes = await fetch(`${indexer.baseUrl}/api/orders/${orderRes.order.orderId}/claim`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ claimTxId: claimTx.txid, claimTxHex: claimTx.hex }),
+    // 4. Seller manually claims funded BCH escrow -> reveals preimage t on-chain
+    const claimResult = await manualController.claimFundedRequest(fundRes.request, {
+      manualBypassZeroConf: true,
     });
-    assert.equal(markRes.status, 200);
+    assert.equal(claimResult.status, 'claimed');
 
-    // Buyer fetches ciphertext from storefront mirror, extracts preimage, unwraps & decrypts!
+    // 5. Buyer downloads ciphertext C, extracts t, unwraps k_master, decrypts byte-for-byte!
     const dl = new Uint8Array(await (await fetch(listingBody.archive.mirrors[0])).arrayBuffer());
-    const extracted = extractPreimageFromClaimTx(claimTx.hex, resv.offer.body.hashLockHex);
+    const extracted = extractPreimageFromClaimTx(claimResult.claimTxHex, signedOffer.body.hashLockHex);
     assert.ok(extracted);
     const kMaster = await pqCrypto.unwrapKey(
-      resv.offer.body.wrappedKeyHex,
+      signedOffer.body.wrappedKeyHex,
       Buffer.from(extracted).toString('hex'),
       listingBody.masterKeyCommitment,
     );
     const dec = await pqCrypto.decryptArchive(dl, kMaster);
     assert.deepEqual(dec.plaintext, zineBytes);
   } finally {
+    sellerStore.close();
     await indexer.close();
     rmSync(workDir, { recursive: true, force: true });
   }

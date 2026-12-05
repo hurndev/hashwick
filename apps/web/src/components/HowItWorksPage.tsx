@@ -5,12 +5,14 @@ import {
   CheckCircle2,
   Cpu,
   Download,
+  EyeOff,
   FileLock2,
   Hourglass,
   KeyRound,
   Lock,
+  Mail,
+  Radio,
   RotateCcw,
-  Server,
   ShieldCheck,
   UserCheck,
   Wallet,
@@ -23,7 +25,7 @@ interface HowItWorksPageProps {
 }
 
 type FlowMode = 'instant' | 'manual';
-type Actor = 'buyer' | 'seller' | 'bch';
+type Actor = 'buyer' | 'seller' | 'indexer' | 'bch';
 
 const ACTOR_STYLES: Record<Actor, { label: string; badge: string; border: string }> = {
   buyer: {
@@ -32,9 +34,14 @@ const ACTOR_STYLES: Record<Actor, { label: string; badge: string; border: string
     border: 'border-[var(--hw-accent)]/35',
   },
   seller: {
-    label: 'Seller',
+    label: 'Seller Device',
     badge: 'bg-[var(--hw-warning-soft)] text-[var(--hw-warning)]',
     border: 'border-[var(--hw-warning)]/35',
+  },
+  indexer: {
+    label: 'Blind Storefront',
+    badge: 'bg-[var(--hw-surface-subtle)] text-[var(--hw-ink-muted)]',
+    border: 'border-[var(--hw-border-strong)]',
   },
   bch: {
     label: 'Bitcoin Cash L1',
@@ -123,15 +130,15 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
             How Hashwick Works Under the Hood
           </h1>
           <p className="text-sm sm:text-base text-[var(--hw-ink-muted)]">
-            A visual walkthrough of how a buyer gets a guaranteed decryption key and a seller gets
-            guaranteed Bitcoin Cash—with no trusted third party.
+            Every listing uses one unified protocol with zero port forwarding. The storefront acts
+            only as a blind relay—it can never decrypt files or steal keys, even after a sale.
           </p>
         </div>
 
-        {/* Legend + Fulfillment Mode Toggle */}
+        {/* Legend + Dynamic Presence Toggle */}
         <div className="pt-2 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex flex-wrap items-center gap-2">
-            {(['buyer', 'seller', 'bch'] as Actor[]).map((actor) => (
+            {(['buyer', 'seller', 'indexer', 'bch'] as Actor[]).map((actor) => (
               <span
                 key={actor}
                 className={`rounded-full px-3 py-1 font-mono-code text-xs font-semibold ${ACTOR_STYLES[actor].badge}`}
@@ -151,7 +158,7 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
               }`}
             >
               <Zap className="h-3.5 w-3.5" />
-              Automated (0-conf)
+              Server Online (Instant)
             </button>
             <button
               onClick={() => setFlowMode('manual')}
@@ -162,7 +169,7 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
               }`}
             >
               <UserCheck className="h-3.5 w-3.5" />
-              Manual (No Server)
+              Server Offline (Manual)
             </button>
           </div>
         </div>
@@ -171,7 +178,7 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
       {/* PHASE 1: PUBLISH */}
       <section className="space-y-2">
         <div className="text-xs font-mono-code font-semibold uppercase tracking-[0.1em] text-[var(--hw-ink-faint)]">
-          Phase 1 · Publish Once
+          Phase 1 · Publish Once (No Server Required)
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-11 gap-3 items-center">
@@ -179,8 +186,8 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
             <FlowNode
               actor="seller"
               icon={FileLock2}
-              title="Encrypt & Sign File"
-              body="Seller encrypts the file with a random master key K_master, commits to its hash h_master, and signs the listing with ML-DSA-65."
+              title="Encrypt Locally & Keep Key Private"
+              body="Seller encrypts the file with a random master key K_master, commits to its hash h_master, and signs the listing with ML-DSA-65. K_master never leaves the seller's device."
               formula="C = AES-256-GCM(file, K_master)   ·   h_master = SHA256(K_master)"
             />
           </div>
@@ -193,54 +200,90 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
             <FlowNode
               actor="bch"
               icon={ShieldCheck}
-              title="Anchor Listing on BCH"
-              body="Encrypted file C is hosted on any HTTPS mirror. The listing hash is anchored on-chain so anyone can verify authenticity."
+              title="Upload Opaque Blob & Anchor on BCH"
+              body="Only the encrypted ciphertext C is uploaded to the storefront (or any HTTPS mirror). The listing hash is anchored on Bitcoin Cash so anyone can verify authenticity."
               formula='OP_RETURN "HWK1" <creator_id_20B> <listing_sha256>'
             />
           </div>
         </div>
       </section>
 
-      <FlowArrow label="Buyer picks a release" />
+      <FlowArrow label="Same listing flips Instant ↔ Manual automatically via signed heartbeats" />
 
-      {/* PHASE 2: PROOF BEFORE PAYMENT */}
+      {/* PHASE 2: BLIND PQ-SEALED MAILBOX */}
       <section className="space-y-2">
         <div className="text-xs font-mono-code font-semibold uppercase tracking-[0.1em] text-[var(--hw-ink-faint)]">
-          Phase 2 · Zero-Knowledge Proof Before Payment
+          Phase 2 · Blind Post-Quantum Sealed Offer (Before Payment)
         </div>
 
         <div className="max-w-2xl mx-auto">
+          <FlowNode
+            actor="buyer"
+            icon={Mail}
+            title="Send One-Time ML-KEM-768 Public Key (0 BCH Locked)"
+            body="Buyer's browser generates a fresh ephemeral ML-KEM-768 keypair and drops the public key into the storefront's blind mailbox. No BCH is locked yet."
+            formula="(buyer_pk, buyer_sk) = ML-KEM-768.KeyGen()   →   POST /api/requests"
+          />
+
+          <FlowArrow
+            label={
+              flowMode === 'instant'
+                ? 'Outbound SSE pushes request to seller server (no port forwarding!)'
+                : 'Request waits in mailbox until seller opens Seller Dashboard'
+            }
+          />
+
           {flowMode === 'instant' ? (
             <FlowNode
               actor="seller"
-              icon={Server}
-              title="Wrap Key & Prove Correctness"
-              body="Seller picks a fresh random secret t, wraps K_master inside a one-time pad e, generates a 128-bit post-quantum ZK proof (pi_wrap), and seals it to the buyer via ML-KEM-768."
-              formula='h_t = SHA256(t)   ·   e = K_master XOR SHA256("wrap" || t)'
+              icon={Radio}
+              title="Outbound Server Seals Offer in <1s"
+              body="Seller's lightweight server connects outbound-only (no router port forwarding, no public IP). It picks a fresh secret t, proves e wraps K_master with 128-bit PQ ZK (pi_wrap), and seals the offer strictly to buyer_pk."
+              formula='envelope = ML-KEM-768.Seal(buyer_pk, { h_t, e, pi_wrap })'
             />
           ) : (
             <FlowNode
               actor="seller"
-              icon={Hourglass}
-              title="Reserve Pre-Signed Offer (Offline Seller)"
-              body="No server needed: when publishing, the seller pre-generated single-use (h_t, e, pi_wrap) offers signed with ML-DSA-65. The buyer reserves one from the storefront."
-              formula='h_t = SHA256(t_i)   ·   e = K_master XOR SHA256("wrap" || t_i)'
+              icon={UserCheck}
+              title="Seller Approves & Seals Offer in Dashboard"
+              body="When the seller opens Hashwick, they click Approve & Seal Offer. Their device picks a fresh secret t, generates pi_wrap, and seals (h_t, e, pi_wrap) strictly to buyer_pk before posting it to the mailbox."
+              formula='envelope = ML-KEM-768.Seal(buyer_pk, { h_t, e, pi_wrap })'
             />
           )}
 
-          <FlowArrow label="Sealed offer (h_t, e, pi_wrap) + encrypted archive C" />
+          {/* Blind Indexer Callout */}
+          <div className="my-3 rounded-2xl border border-[var(--hw-border-strong)] bg-[var(--hw-surface-subtle)]/70 p-4 flex items-start gap-3">
+            <EyeOff className="h-5 w-5 text-[var(--hw-verified)] shrink-0 mt-0.5" />
+            <div className="space-y-1 text-sm">
+              <div className="font-bold text-[var(--hw-ink)]">
+                Why the storefront can never read your files
+              </div>
+              <p className="text-[var(--hw-ink-muted)] leading-relaxed">
+                The wrapped key <code className="font-mono-code text-[var(--hw-ink)]">e</code> only
+                travels inside the buyer&apos;s{' '}
+                <code className="font-mono-code text-[var(--hw-ink)]">ML-KEM-768</code> ciphertext.
+                Even after preimage{' '}
+                <code className="font-mono-code text-[var(--hw-ink)]">t</code> becomes public on
+                Bitcoin Cash, the storefront never saw{' '}
+                <code className="font-mono-code text-[var(--hw-ink)]">e</code>—so it can never
+                derive <code className="font-mono-code text-[var(--hw-ink)]">K_master</code>.
+              </p>
+            </div>
+          </div>
+
+          <FlowArrow label="Opaque sealed envelope + encrypted archive C downloaded before paying" />
 
           <FlowNode
             actor="buyer"
             icon={Cpu}
-            title="Verify Proof Locally in Browser WASM"
-            body="Before paying anything, the buyer's browser verifies pi_wrap in ~180 ms. This mathematically guarantees that whoever reveals preimage t automatically hands over the true K_master for file C."
+            title="Unseal & Verify ZK Proof Locally in WASM"
+            body="Buyer decrypts the envelope with buyer_sk, verifies the 128-bit PQ proof pi_wrap in ~180 ms, and downloads encrypted file C before sending a single satoshi."
             formula="verify_kkw(h_t, h_master, e, pi_wrap) == true ✓"
           />
         </div>
       </section>
 
-      <FlowArrow label="Proof verified — safe to pay" />
+      <FlowArrow label="Proof verified & encrypted file C held locally — safe to pay" />
 
       {/* PHASE 3: LOCK ESCROW */}
       <section className="space-y-2">
@@ -304,15 +347,15 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
             <FlowNode
               actor="seller"
               icon={Zap}
-              title="3.5s BCH DSProof Safety Check"
-              body="Seller daemon waits 3.5s for any Bitcoin Cash Double-Spend Proof and confirms parent inputs are mined. (If unconfirmed change was spent, it waits 1 block.)"
+              title="3.5s BCH DSProof Check (Auto)"
+              body="Seller's outbound server receives the funded event, waits 3.5s for any BCH Double-Spend Proof, and confirms parent inputs are mined. (If unconfirmed change was spent, it waits 1 block automatically.)"
             />
           ) : (
             <FlowNode
               actor="seller"
               icon={UserCheck}
-              title="Seller Opens Dashboard"
-              body="Next time the seller comes online, they see the funded escrow in their Seller Dashboard and click Claim."
+              title="Seller Claims in Dashboard"
+              body="Next time the seller opens Hashwick (or turns their lightweight server back on), the funded escrow is claimed directly to cold storage."
             />
           )}
 
@@ -332,7 +375,7 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
             actor="buyer"
             icon={Download}
             title="Extract t & Decrypt File"
-            body="Buyer's browser reads preimage t directly from the claim transaction, unwraps K_master, verifies h_master, and decrypts the file locally."
+            body="Buyer's browser reads preimage t from the claim transaction, combines it with their private unwrapped e, verifies h_master, and decrypts file C locally."
             formula='K_master = e XOR SHA256("wrap" || t)'
           />
         </div>
@@ -348,7 +391,7 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
             actor="bch"
             icon={Hourglass}
             title="Timelock Expires"
-            body="If the seller is offline or refuses to claim, the BCH block height advances past the agreed timeout (e.g. 24h = 144 blocks, 72h = 432 blocks)."
+            body="If the seller goes offline and never claims, the BCH block height advances past the agreed timeout (e.g. 24h = 144 blocks, 48h = 288 blocks)."
             formula="require(this.age >= refundTimeoutBlocks)"
           />
 
@@ -362,12 +405,13 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
             formula="100% of escrowed BCH → Buyer's refund address"
           />
 
-          <div className="rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-4 text-xs text-[var(--hw-ink-muted)] leading-relaxed mt-3">
-            <strong className="text-[var(--hw-ink)]">Why neither side can cheat:</strong> The seller
-            cannot take your BCH without revealing <code className="font-mono-code">t</code>, and
-            thanks to <code className="font-mono-code">pi_wrap</code>, revealing{' '}
-            <code className="font-mono-code">t</code> is guaranteed to unlock the real decryption
-            key.
+          <div className="rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-4 text-sm text-[var(--hw-ink-muted)] leading-relaxed mt-3">
+            <strong className="text-[var(--hw-ink)]">Why nobody can cheat:</strong> The seller
+            cannot take BCH without revealing <code className="font-mono-code">t</code>,{' '}
+            <code className="font-mono-code">pi_wrap</code> guarantees{' '}
+            <code className="font-mono-code">t</code> unlocks the real file, and{' '}
+            <code className="font-mono-code">ML-KEM-768</code> ensures the storefront never sees{' '}
+            <code className="font-mono-code">e</code>.
           </div>
         </div>
       </section>
@@ -382,12 +426,12 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
             {
               name: 'ML-DSA-65',
               tag: 'FIPS 204',
-              desc: 'Post-quantum lattice signatures for creator identities and listings.',
+              desc: 'Post-quantum lattice signatures for creator identities, listings, and live heartbeats.',
             },
             {
               name: 'ML-KEM-768',
               tag: 'FIPS 203',
-              desc: 'Post-quantum key encapsulation sealing off-chain buyer/seller offers.',
+              desc: 'End-to-end post-quantum sealing so the storefront mailbox never sees wrapped keys.',
             },
             {
               name: 'KKW ZK (pi_wrap)',

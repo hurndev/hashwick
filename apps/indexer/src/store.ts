@@ -3,8 +3,10 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type {
   ProofOfPurchaseReport,
+  PurchaseRequestRecord,
+  PurchaseRequestStatus,
+  SealedEnvelope,
   SignedListing,
-  SignedWrappedOffer,
 } from '@hashwick/protocol';
 
 export type ApprovalStatus = 'pending' | 'approved' | 'rejected';
@@ -23,21 +25,11 @@ export interface StoredListingRow {
   updatedAt: string;
 }
 
-export interface StoredOrderRow {
-  orderId: string;
+export interface SellerPresenceRow {
   listingId: string;
-  offerId: string;
-  escrowAddress: string;
-  escrowTxId: string;
-  escrowVout: number;
-  buyerPubkeyHex: string;
-  hashLockHex: string;
-  amountSats: number;
-  refundTimeoutBlocks: number;
-  status: 'funded' | 'claimed' | 'refunded';
-  claimTxId: string | null;
-  claimTxHex: string | null;
-  createdAt: string;
+  creatorId: string;
+  mode: 'instant' | 'next-block';
+  lastSeenMs: number;
 }
 
 export class IndexerStore {
@@ -64,30 +56,35 @@ export class IndexerStore {
         updated_at TEXT NOT NULL
       );
 
-      CREATE TABLE IF NOT EXISTS manual_offers (
-        offer_id TEXT PRIMARY KEY,
+      -- Blind PQ-sealed mailbox: indexer NEVER sees plaintext wrapped keys (e) or k_master.
+      CREATE TABLE IF NOT EXISTS purchase_requests (
+        request_id TEXT PRIMARY KEY,
         listing_id TEXT NOT NULL,
-        hash_lock_hex TEXT NOT NULL,
+        creator_id TEXT NOT NULL,
+        buyer_kem_pubkey_hex TEXT NOT NULL,
         status TEXT NOT NULL,
-        offer_json TEXT NOT NULL,
-        created_at TEXT NOT NULL
-      );
-
-      CREATE TABLE IF NOT EXISTS orders (
-        order_id TEXT PRIMARY KEY,
-        listing_id TEXT NOT NULL,
-        offer_id TEXT NOT NULL,
-        escrow_address TEXT NOT NULL,
-        escrow_txid TEXT NOT NULL,
-        escrow_vout INTEGER NOT NULL,
-        buyer_pubkey_hex TEXT NOT NULL,
-        hash_lock_hex TEXT NOT NULL,
-        amount_sats INTEGER NOT NULL,
-        refund_timeout_blocks INTEGER NOT NULL,
-        status TEXT NOT NULL,
+        offer_id TEXT,
+        sealed_offer_json TEXT,
+        escrow_address TEXT,
+        escrow_txid TEXT,
+        escrow_vout INTEGER,
+        buyer_pubkey_hex TEXT,
+        hash_lock_hex TEXT,
+        amount_sats INTEGER,
+        refund_timeout_blocks INTEGER,
         claim_txid TEXT,
         claim_tx_hex TEXT,
-        created_at TEXT NOT NULL
+        status_note TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      -- Live outbound seller heartbeats (drives automatic Instant <-> Manual switching).
+      CREATE TABLE IF NOT EXISTS seller_presence (
+        listing_id TEXT PRIMARY KEY,
+        creator_id TEXT NOT NULL,
+        mode TEXT NOT NULL,
+        last_seen_ms INTEGER NOT NULL
       );
 
       CREATE TABLE IF NOT EXISTS defect_reports (
@@ -164,7 +161,6 @@ export class IndexerStore {
     includePending?: boolean;
     includeDelisted?: boolean;
     category?: string;
-    mode?: string;
     query?: string;
   }): StoredListingRow[] {
     const rows = this.db
@@ -176,127 +172,232 @@ export class IndexerStore {
       .filter((item) => {
         if (!filters?.includePending && item.approvalStatus !== 'approved') return false;
         if (!filters?.includeDelisted && item.status !== 'active') return false;
-        if (filters?.category && filters.category !== 'All' && item.signedListing.body.category !== filters.category) {
-          return false;
-        }
-        if (filters?.mode && item.signedListing.body.fulfillment.mode !== filters.mode) {
+        if (
+          filters?.category &&
+          filters.category !== 'All' &&
+          item.signedListing.body.category !== filters.category
+        ) {
           return false;
         }
         if (q) {
           const b = item.signedListing.body;
-          const hay = `${b.title} ${b.subtitle} ${b.creatorName} ${b.verifiedDomain ?? ''} ${b.category}`.toLowerCase();
+          const hay =
+            `${b.title} ${b.subtitle} ${b.creatorName} ${b.verifiedDomain ?? ''} ${b.category}`.toLowerCase();
           if (!hay.includes(q)) return false;
         }
         return true;
       });
   }
 
-  addManualOffers(listingId: string, offers: SignedWrappedOffer[]): number {
-    const now = new Date().toISOString();
+  // --- Live Outbound Seller Presence ---
+
+  recordPresence(
+    creatorId: string,
+    listingIds: string[],
+    mode: 'instant' | 'next-block',
+    seenMs: number,
+  ): void {
     const stmt = this.db.prepare(
-      `INSERT OR IGNORE INTO manual_offers (offer_id, listing_id, hash_lock_hex, status, offer_json, created_at)
-       VALUES (?, ?, ?, 'available', ?, ?)`,
+      `INSERT INTO seller_presence (listing_id, creator_id, mode, last_seen_ms)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(listing_id) DO UPDATE SET
+         creator_id = excluded.creator_id,
+         mode = excluded.mode,
+         last_seen_ms = excluded.last_seen_ms`,
     );
-    let inserted = 0;
-    for (const offer of offers) {
-      const res = stmt.run(
-        offer.body.offerId,
-        listingId,
-        offer.body.hashLockHex,
-        JSON.stringify(offer),
-        now,
-      );
-      if (Number(res.changes) > 0) inserted++;
+    for (const listingId of listingIds) {
+      stmt.run(listingId, creatorId, mode, seenMs);
     }
-    return inserted;
   }
 
-  countAvailableManualOffers(listingId: string): number {
+  clearPresence(creatorId: string, listingIds?: string[]): void {
+    if (listingIds && listingIds.length > 0) {
+      const stmt = this.db.prepare(
+        `DELETE FROM seller_presence WHERE creator_id = ? AND listing_id = ?`,
+      );
+      for (const listingId of listingIds) {
+        stmt.run(creatorId, listingId);
+      }
+    } else {
+      this.db.prepare(`DELETE FROM seller_presence WHERE creator_id = ?`).run(creatorId);
+    }
+  }
+
+  getPresence(listingId: string): SellerPresenceRow | null {
     const row = this.db
-      .prepare(`SELECT COUNT(*) AS cnt FROM manual_offers WHERE listing_id = ? AND status = 'available'`)
+      .prepare(`SELECT * FROM seller_presence WHERE listing_id = ?`)
+      .get(listingId) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    return {
+      listingId: String(row.listing_id),
+      creatorId: String(row.creator_id),
+      mode: String(row.mode) === 'next-block' ? 'next-block' : 'instant',
+      lastSeenMs: Number(row.last_seen_ms),
+    };
+  }
+
+  // --- Blind PQ-Sealed Mailbox Requests ---
+
+  createPurchaseRequest(params: {
+    requestId: string;
+    listingId: string;
+    creatorId: string;
+    buyerKemPubkeyHex: string;
+  }): PurchaseRequestRecord {
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO purchase_requests (
+          request_id, listing_id, creator_id, buyer_kem_pubkey_hex, status,
+          created_at, updated_at
+        ) VALUES (?, ?, ?, ?, 'requested', ?, ?)`,
+      )
+      .run(
+        params.requestId,
+        params.listingId,
+        params.creatorId,
+        params.buyerKemPubkeyHex,
+        now,
+        now,
+      );
+    return this.getPurchaseRequest(params.requestId)!;
+  }
+
+  getPurchaseRequest(requestId: string): PurchaseRequestRecord | null {
+    const row = this.db
+      .prepare(`SELECT * FROM purchase_requests WHERE request_id = ?`)
+      .get(requestId) as Record<string, unknown> | undefined;
+    return row ? this.mapPurchaseRequest(row) : null;
+  }
+
+  listPurchaseRequests(filters?: {
+    listingId?: string;
+    creatorId?: string;
+    status?: PurchaseRequestStatus;
+  }): PurchaseRequestRecord[] {
+    const clauses: string[] = [];
+    const args: Array<string> = [];
+    if (filters?.listingId) {
+      clauses.push('listing_id = ?');
+      args.push(filters.listingId);
+    }
+    if (filters?.creatorId) {
+      clauses.push('creator_id = ?');
+      args.push(filters.creatorId);
+    }
+    if (filters?.status) {
+      clauses.push('status = ?');
+      args.push(filters.status);
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const rows = this.db
+      .prepare(`SELECT * FROM purchase_requests ${where} ORDER BY created_at DESC`)
+      .all(...args) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapPurchaseRequest(r));
+  }
+
+  attachSealedOffer(
+    requestId: string,
+    offerId: string,
+    sealedOfferEnvelope: SealedEnvelope,
+  ): PurchaseRequestRecord | null {
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `UPDATE purchase_requests
+         SET offer_id = ?, sealed_offer_json = ?, status = 'offered', status_note = NULL, updated_at = ?
+         WHERE request_id = ? AND status = 'requested'`,
+      )
+      .run(offerId, JSON.stringify(sealedOfferEnvelope), now, requestId);
+    return this.getPurchaseRequest(requestId);
+  }
+
+  markRequestFunded(
+    requestId: string,
+    params: {
+      escrowAddress: string;
+      escrowTxId: string;
+      escrowVout: number;
+      buyerPubkeyHex: string;
+      hashLockHex: string;
+      amountSats: number;
+      refundTimeoutBlocks: number;
+    },
+  ): PurchaseRequestRecord | null {
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `UPDATE purchase_requests
+         SET escrow_address = ?, escrow_txid = ?, escrow_vout = ?,
+             buyer_pubkey_hex = ?, hash_lock_hex = ?, amount_sats = ?,
+             refund_timeout_blocks = ?, status = 'funded', status_note = NULL, updated_at = ?
+         WHERE request_id = ? AND status IN ('offered', 'funded', 'waiting_confirm')`,
+      )
+      .run(
+        params.escrowAddress,
+        params.escrowTxId,
+        params.escrowVout,
+        params.buyerPubkeyHex,
+        params.hashLockHex,
+        params.amountSats,
+        params.refundTimeoutBlocks,
+        now,
+        requestId,
+      );
+    return this.getPurchaseRequest(requestId);
+  }
+
+  markRequestWaitingConfirm(requestId: string, statusNote: string): PurchaseRequestRecord | null {
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `UPDATE purchase_requests
+         SET status = 'waiting_confirm', status_note = ?, updated_at = ?
+         WHERE request_id = ? AND status IN ('funded', 'waiting_confirm')`,
+      )
+      .run(statusNote, now, requestId);
+    return this.getPurchaseRequest(requestId);
+  }
+
+  markRequestClaimed(
+    requestId: string,
+    claimTxId: string,
+    claimTxHex: string,
+  ): PurchaseRequestRecord | null {
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `UPDATE purchase_requests
+         SET status = 'claimed', claim_txid = ?, claim_tx_hex = ?, status_note = NULL, updated_at = ?
+         WHERE request_id = ?`,
+      )
+      .run(claimTxId, claimTxHex, now, requestId);
+    return this.getPurchaseRequest(requestId);
+  }
+
+  markRequestRefunded(requestId: string, refundTxId?: string): PurchaseRequestRecord | null {
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `UPDATE purchase_requests
+         SET status = 'refunded', claim_txid = COALESCE(?, claim_txid), status_note = NULL, updated_at = ?
+         WHERE request_id = ?`,
+      )
+      .run(refundTxId ?? null, now, requestId);
+    return this.getPurchaseRequest(requestId);
+  }
+
+  countPendingRequests(listingId: string): number {
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM purchase_requests
+         WHERE listing_id = ? AND status IN ('requested', 'funded', 'waiting_confirm')`,
+      )
       .get(listingId) as { cnt: number };
     return Number(row?.cnt ?? 0);
   }
 
-  reserveManualOffer(listingId: string): SignedWrappedOffer | null {
-    const row = this.db
-      .prepare(
-        `SELECT offer_id, offer_json FROM manual_offers
-         WHERE listing_id = ? AND status = 'available'
-         ORDER BY created_at ASC LIMIT 1`,
-      )
-      .get(listingId) as { offer_id: string; offer_json: string } | undefined;
-    if (!row) return null;
-    this.db
-      .prepare(`UPDATE manual_offers SET status = 'reserved' WHERE offer_id = ?`)
-      .run(row.offer_id);
-    return JSON.parse(row.offer_json) as SignedWrappedOffer;
-  }
-
-  createOrder(order: Omit<StoredOrderRow, 'status' | 'claimTxId' | 'claimTxHex' | 'createdAt'>): StoredOrderRow {
-    const now = new Date().toISOString();
-    this.db
-      .prepare(
-        `INSERT INTO orders (
-          order_id, listing_id, offer_id, escrow_address, escrow_txid, escrow_vout,
-          buyer_pubkey_hex, hash_lock_hex, amount_sats, refund_timeout_blocks,
-          status, claim_txid, claim_tx_hex, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'funded', NULL, NULL, ?)`,
-      )
-      .run(
-        order.orderId,
-        order.listingId,
-        order.offerId,
-        order.escrowAddress,
-        order.escrowTxId,
-        order.escrowVout,
-        order.buyerPubkeyHex,
-        order.hashLockHex,
-        order.amountSats,
-        order.refundTimeoutBlocks,
-        now,
-      );
-    return this.getOrder(order.orderId)!;
-  }
-
-  getOrder(orderId: string): StoredOrderRow | null {
-    const row = this.db
-      .prepare(`SELECT * FROM orders WHERE order_id = ?`)
-      .get(orderId) as Record<string, unknown> | undefined;
-    return row ? this.mapOrder(row) : null;
-  }
-
-  listOrders(listingId?: string): StoredOrderRow[] {
-    const rows = (
-      listingId
-        ? this.db
-            .prepare(`SELECT * FROM orders WHERE listing_id = ? ORDER BY created_at DESC`)
-            .all(listingId)
-        : this.db.prepare(`SELECT * FROM orders ORDER BY created_at DESC`).all()
-    ) as Array<Record<string, unknown>>;
-    return rows.map((r) => this.mapOrder(r));
-  }
-
-  markOrderClaimed(orderId: string, claimTxId: string, claimTxHex: string): StoredOrderRow | null {
-    const existing = this.getOrder(orderId);
-    if (!existing) return null;
-    this.db
-      .prepare(`UPDATE orders SET status = 'claimed', claim_txid = ?, claim_tx_hex = ? WHERE order_id = ?`)
-      .run(claimTxId, claimTxHex, orderId);
-    this.db
-      .prepare(`UPDATE manual_offers SET status = 'claimed' WHERE offer_id = ?`)
-      .run(existing.offerId);
-    return this.getOrder(orderId);
-  }
-
-  markOrderRefunded(orderId: string, refundTxId?: string): StoredOrderRow | null {
-    const existing = this.getOrder(orderId);
-    if (!existing) return null;
-    this.db
-      .prepare(`UPDATE orders SET status = 'refunded', claim_txid = COALESCE(?, claim_txid) WHERE order_id = ?`)
-      .run(refundTxId ?? null, orderId);
-    return this.getOrder(orderId);
-  }
+  // --- Proof-of-Purchase Defect Reports ---
 
   countDefectReports(listingId: string): number {
     const row = this.db
@@ -351,22 +452,32 @@ export class IndexerStore {
     };
   }
 
-  private mapOrder(row: Record<string, unknown>): StoredOrderRow {
+  private mapPurchaseRequest(row: Record<string, unknown>): PurchaseRequestRecord {
     return {
-      orderId: String(row.order_id),
+      requestId: String(row.request_id),
       listingId: String(row.listing_id),
-      offerId: String(row.offer_id),
-      escrowAddress: String(row.escrow_address),
-      escrowTxId: String(row.escrow_txid),
-      escrowVout: Number(row.escrow_vout),
-      buyerPubkeyHex: String(row.buyer_pubkey_hex),
-      hashLockHex: String(row.hash_lock_hex),
-      amountSats: Number(row.amount_sats),
-      refundTimeoutBlocks: Number(row.refund_timeout_blocks),
-      status: String(row.status) as 'funded' | 'claimed' | 'refunded',
+      creatorId: String(row.creator_id),
+      buyerKemPubkeyHex: String(row.buyer_kem_pubkey_hex),
+      status: String(row.status) as PurchaseRequestStatus,
+      offerId: row.offer_id ? String(row.offer_id) : null,
+      sealedOfferEnvelope: row.sealed_offer_json
+        ? (JSON.parse(String(row.sealed_offer_json)) as SealedEnvelope)
+        : null,
+      escrowAddress: row.escrow_address ? String(row.escrow_address) : null,
+      escrowTxId: row.escrow_txid ? String(row.escrow_txid) : null,
+      escrowVout: row.escrow_vout !== null && row.escrow_vout !== undefined ? Number(row.escrow_vout) : null,
+      buyerPubkeyHex: row.buyer_pubkey_hex ? String(row.buyer_pubkey_hex) : null,
+      hashLockHex: row.hash_lock_hex ? String(row.hash_lock_hex) : null,
+      amountSats: row.amount_sats !== null && row.amount_sats !== undefined ? Number(row.amount_sats) : null,
+      refundTimeoutBlocks:
+        row.refund_timeout_blocks !== null && row.refund_timeout_blocks !== undefined
+          ? Number(row.refund_timeout_blocks)
+          : null,
       claimTxId: row.claim_txid ? String(row.claim_txid) : null,
       claimTxHex: row.claim_tx_hex ? String(row.claim_tx_hex) : null,
+      statusNote: row.status_note ? String(row.status_note) : null,
       createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at),
     };
   }
 }

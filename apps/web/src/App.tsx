@@ -24,11 +24,11 @@ import { loadBuyerVault, type StoredBuyerSwap } from './lib/buyerVault';
 import {
   fetchChainStatus,
   fetchLiveListings,
-  fetchLiveOrders,
+  fetchLiveRequests,
   fetchLiveWalletStatus,
   mapRemoteRowToListing,
   type LiveChainStatus,
-  type LiveManualOrder,
+  type LivePurchaseRequest,
   type LiveWalletStatus,
 } from './lib/liveApi';
 import { HashwickLogo, HashwickMark } from './components/Logo';
@@ -175,7 +175,7 @@ export const App: React.FC = () => {
   const [walletStatus, setWalletStatus] = useState<LiveWalletStatus | null>(null);
   const [chainStatus, setChainStatus] = useState<LiveChainStatus | null>(null);
   const [liveListings, setLiveListings] = useState<Listing[] | null>(null);
-  const [liveOrders, setLiveOrders] = useState<LiveManualOrder[]>([]);
+  const [liveRequests, setLiveRequests] = useState<LivePurchaseRequest[]>([]);
   const [initialLoading, setInitialLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [vaultVersion, setVaultVersion] = useState(0);
@@ -207,11 +207,11 @@ export const App: React.FC = () => {
   const refreshLiveState = useCallback(async () => {
     setRefreshing(true);
     try {
-      const [status, chain, rows, orders] = await Promise.all([
+      const [status, chain, rows, requests] = await Promise.all([
         fetchLiveWalletStatus(),
         fetchChainStatus(),
         fetchLiveListings(),
-        fetchLiveOrders(),
+        fetchLiveRequests(),
       ]);
       setWalletStatus(status);
       setChainStatus(chain);
@@ -220,7 +220,7 @@ export const App: React.FC = () => {
       } else if (rows) {
         setLiveListings([]);
       }
-      setLiveOrders(orders);
+      setLiveRequests(requests);
     } finally {
       setInitialLoading(false);
       setRefreshing(false);
@@ -269,10 +269,12 @@ export const App: React.FC = () => {
   const activeBlockHeight = chainStatus?.blockHeight ?? walletStatus?.blockHeight ?? null;
   const isLiveBackend = Boolean((chainStatus || walletStatus) && liveListings);
   const hasDevWallet = Boolean(walletStatus);
-  const pendingManualCount = liveOrders.filter((o) => o.status === 'funded').length;
+  const pendingManualCount = liveRequests.filter(
+    (r) => r.status === 'requested' || r.status === 'funded' || r.status === 'waiting_confirm',
+  ).length;
   const savedSwapsCount = buyerVault.swaps.length;
   const activeAttentionSwaps = buyerVault.swaps.filter(
-    (s) => s.status === 'waiting_confirm' || s.status === 'settling',
+    (s) => s.status === 'requested' || s.status === 'waiting_confirm' || s.status === 'settling',
   ).length;
 
   const featuredListing = useMemo(
@@ -570,7 +572,7 @@ export const App: React.FC = () => {
         {route.page === 'seller' && (
           <SellerDashboardPage
             walletStatus={walletStatus}
-            orders={liveOrders}
+            requests={liveRequests}
             onRefresh={refreshLiveState}
             onBack={() => navigate({ page: 'catalog' })}
           />

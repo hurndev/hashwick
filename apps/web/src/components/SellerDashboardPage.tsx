@@ -7,18 +7,23 @@ import {
   Hourglass,
   KeyRound,
   Loader2,
+  Power,
   RefreshCw,
+  Send,
   ShieldAlert,
   ShieldCheck,
   Wallet,
+  Zap,
 } from 'lucide-react';
 import {
+  approveManualRequestLive,
+  claimManualRequestLive,
   fetchAdminListingsLive,
   fetchDefectReportsLive,
-  fulfillManualOrderLive,
   moderateListingLive,
+  toggleOutboundDaemonLive,
   type LiveDefectReport,
-  type LiveManualOrder,
+  type LivePurchaseRequest,
   type LiveWalletStatus,
   type RemoteSignedListingRow,
 } from '../lib/liveApi';
@@ -26,7 +31,7 @@ import { CopyableHash } from './CopyableHash';
 
 interface SellerDashboardPageProps {
   walletStatus: LiveWalletStatus | null;
-  orders: LiveManualOrder[];
+  requests: LivePurchaseRequest[];
   onRefresh: () => Promise<void>;
   onBack: () => void;
 }
@@ -35,12 +40,13 @@ type DashTab = 'orders' | 'moderation' | 'reports';
 
 export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
   walletStatus,
-  orders,
+  requests,
   onRefresh,
   onBack,
 }) => {
   const [activeTab, setActiveTab] = useState<DashTab>('orders');
-  const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
+  const [busyRequestId, setBusyRequestId] = useState<string | null>(null);
+  const [busyDaemonToggle, setBusyDaemonToggle] = useState(false);
   const [busyModId, setBusyModId] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -50,8 +56,13 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
   const [reports, setReports] = useState<LiveDefectReport[]>([]);
   const [loadingMod, setLoadingMod] = useState(false);
 
-  const pendingOrders = orders.filter((o) => o.status === 'funded');
-  const claimedOrders = orders.filter((o) => o.status === 'claimed');
+  const pendingOfferRequests = requests.filter((r) => r.status === 'requested');
+  const waitingBuyerPayRequests = requests.filter((r) => r.status === 'offered');
+  const pendingFundedRequests = requests.filter(
+    (r) => r.status === 'funded' || r.status === 'waiting_confirm',
+  );
+  const claimedRequests = requests.filter((r) => r.status === 'claimed');
+  const actionRequiredCount = pendingOfferRequests.length + pendingFundedRequests.length;
   const pendingApprovalCount = adminListings.filter((l) => l.approvalStatus === 'pending').length;
 
   const loadOperatorData = useCallback(async () => {
@@ -74,18 +85,56 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
     void loadOperatorData();
   }, [loadOperatorData]);
 
-  const handleFulfill = async (orderId: string) => {
-    setBusyOrderId(orderId);
+  const handleToggleOutboundDaemon = async () => {
+    if (!walletStatus) return;
+    setBusyDaemonToggle(true);
     setErrorMessage(null);
     setStatusMessage(null);
     try {
-      const res = await fulfillManualOrderLive(orderId);
+      const nextEnabled = !walletStatus.outboundDaemonRunning;
+      const res = await toggleOutboundDaemonLive(nextEnabled);
+      setStatusMessage(
+        res.outboundDaemonRunning
+          ? 'Lightweight outbound server ONLINE — listings switched to Instant (zero port forwarding).'
+          : 'Lightweight outbound server OFFLINE — listings automatically reverted to Manual approval.',
+      );
+      await onRefresh();
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyDaemonToggle(false);
+    }
+  };
+
+  const handleApproveOffer = async (requestId: string) => {
+    setBusyRequestId(requestId);
+    setErrorMessage(null);
+    setStatusMessage(null);
+    try {
+      await approveManualRequestLive(requestId);
+      setStatusMessage(
+        `Offer sealed to buyer's ML-KEM-768 key and sent to mailbox (request ${requestId.slice(0, 8)}…).`,
+      );
+      await onRefresh();
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyRequestId(null);
+    }
+  };
+
+  const handleClaimEscrow = async (requestId: string) => {
+    setBusyRequestId(requestId);
+    setErrorMessage(null);
+    setStatusMessage(null);
+    try {
+      const res = await claimManualRequestLive(requestId);
       setStatusMessage(`Claimed on BCH! txid: ${res.claimTxId}`);
       await onRefresh();
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err));
     } finally {
-      setBusyOrderId(null);
+      setBusyRequestId(null);
     }
   };
 
@@ -124,7 +173,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
               Seller Dashboard
             </h1>
             <p className="mt-1 text-sm sm:text-base text-[var(--hw-ink-muted)]">
-              Claim manual escrows, moderate listings, and review defect reports.
+              Toggle your outbound auto-server, seal manual offers, claim escrows, and moderate.
             </p>
           </div>
         </div>
@@ -140,6 +189,58 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
           Refresh
         </button>
       </div>
+
+      {/* Outbound Lightweight Auto-Server Control Card */}
+      {walletStatus && (
+        <div className="rounded-2xl border border-[var(--hw-border-strong)] bg-[var(--hw-surface)] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <span
+                className={`h-2.5 w-2.5 rounded-full shrink-0 ${
+                  walletStatus.outboundDaemonRunning
+                    ? 'bg-[var(--hw-verified)] animate-pulse'
+                    : 'bg-[var(--hw-ink-faint)]'
+                }`}
+              />
+              <span className="text-base font-bold text-[var(--hw-ink)]">
+                Lightweight Outbound Server
+              </span>
+              <span
+                className={`rounded-full px-2.5 py-0.5 font-mono-code text-xs font-semibold ${
+                  walletStatus.outboundDaemonRunning
+                    ? 'bg-[var(--hw-verified-soft)] text-[var(--hw-verified)]'
+                    : 'bg-[var(--hw-warning-soft)] text-[var(--hw-warning)]'
+                }`}
+              >
+                {walletStatus.outboundDaemonRunning ? 'Online · Instant' : 'Offline · Manual'}
+              </span>
+            </div>
+            <p className="text-sm text-[var(--hw-ink-muted)]">
+              Connects outbound-only to the indexer with zero port forwarding. Turn it off anytime
+              and your listings automatically fall back to manual approval.
+            </p>
+          </div>
+
+          <button
+            onClick={() => void handleToggleOutboundDaemon()}
+            disabled={busyDaemonToggle}
+            className={`inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold shrink-0 transition-colors cursor-pointer disabled:opacity-60 ${
+              walletStatus.outboundDaemonRunning
+                ? 'border border-[var(--hw-border-strong)] bg-[var(--hw-bg)] text-[var(--hw-ink)] hover:border-[var(--hw-warning)]'
+                : 'bg-[var(--hw-verified)] text-[#09090d] hover:opacity-90'
+            }`}
+          >
+            {busyDaemonToggle ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : walletStatus.outboundDaemonRunning ? (
+              <Power className="h-4 w-4" />
+            ) : (
+              <Zap className="h-4 w-4" />
+            )}
+            {walletStatus.outboundDaemonRunning ? 'Go Offline (Manual)' : 'Start Instant Server'}
+          </button>
+        </div>
+      )}
 
       {/* Wallet & Cold Storage Overview Cards (when connected) */}
       {walletStatus && (
@@ -189,8 +290,8 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
         {[
           {
             id: 'orders' as DashTab,
-            label: 'Manual Orders',
-            count: pendingOrders.length,
+            label: 'Orders & Requests',
+            count: actionRequiredCount,
           },
           {
             id: 'moderation' as DashTab,
@@ -242,16 +343,16 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
         </div>
       )}
 
-      {/* TAB 1: Manual Orders */}
+      {/* TAB 1: Blind PQ Mailbox Requests & Funded Escrows */}
       {activeTab === 'orders' &&
         (!walletStatus ? (
           <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-8 space-y-3 text-sm text-[var(--hw-ink-muted)]">
             <div className="font-semibold text-[var(--hw-ink)]">
               Local seller wallet bridge is not running
             </div>
-            <p className="text-xs sm:text-sm">
-              Start the local BCH stack in another terminal to publish real anchored listings and
-              claim manual escrows directly to cold storage:
+            <p className="text-sm">
+              Start the local BCH stack in another terminal to publish anchored listings, seal
+              manual PQ offers, and claim escrows directly to cold storage:
             </p>
             <pre className="rounded-xl bg-[var(--hw-bg)] border border-[var(--hw-border)] p-4 font-mono-code text-xs text-[var(--hw-ink)]">
               npm run dev:chipnet
@@ -259,44 +360,104 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
           </div>
         ) : (
           <div className="space-y-8">
+            {/* Step 1: Pending Offer Requests */}
             <section className="space-y-3">
               <h2 className="text-xs font-semibold uppercase tracking-[0.09em] text-[var(--hw-ink-faint)]">
-                Pending Manual Orders ({pendingOrders.length})
+                1. Pending Offer Requests ({pendingOfferRequests.length})
               </h2>
 
-              {pendingOrders.length === 0 ? (
-                <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-8 text-center text-xs sm:text-sm text-[var(--hw-ink-muted)]">
-                  No pending manual escrows right now. Buy a manual listing (like{' '}
+              {pendingOfferRequests.length === 0 ? (
+                <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-6 text-center text-sm text-[var(--hw-ink-muted)]">
+                  No unsealed purchase requests right now. Request a manual listing (like{' '}
                   <strong className="text-[var(--hw-ink)]">
                     Field Notes on Sovereign Protocols
                   </strong>
-                  ) to see it appear here.
+                  ) or turn off the Instant server above to test manual approval.
                 </div>
               ) : (
                 <div className="space-y-3">
-                  {pendingOrders.map((order) => (
+                  {pendingOfferRequests.map((req) => (
                     <div
-                      key={order.orderId}
+                      key={req.requestId}
                       className="rounded-2xl border border-[var(--hw-border-strong)] bg-[var(--hw-surface)] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
                     >
                       <div className="space-y-1.5 min-w-0">
                         <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-[var(--hw-ink)]">
                           <Hourglass className="h-4 w-4 text-[var(--hw-warning)] shrink-0" />
-                          <span className="truncate">{order.listingId}</span>
-                          <span className="rounded-full px-2.5 py-0.5 font-mono-code text-xs font-bold bg-[var(--hw-lime)] text-[var(--hw-lime-fg)] shrink-0">
-                            {(order.amountSats / 1e8).toFixed(6)} BCH
+                          <span className="truncate">{req.listingId}</span>
+                          <span className="rounded-full px-2.5 py-0.5 font-mono-code text-xs font-semibold bg-[var(--hw-warning-soft)] text-[var(--hw-warning)] shrink-0">
+                            Needs PQ Offer
                           </span>
                         </div>
-                        <CopyableHash label="Escrow tx:" value={order.escrowTxId} />
+                        <CopyableHash
+                          label="Buyer ML-KEM-768 key:"
+                          value={req.buyerKemPubkeyHex}
+                          head={14}
+                          tail={8}
+                        />
                       </div>
 
                       <button
-                        onClick={() => void handleFulfill(order.orderId)}
-                        disabled={busyOrderId === order.orderId}
+                        onClick={() => void handleApproveOffer(req.requestId)}
+                        disabled={busyRequestId === req.requestId}
+                        className="inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-60 shrink-0 cursor-pointer"
+                      >
+                        <Send className="h-4 w-4" />
+                        {busyRequestId === req.requestId
+                          ? 'Sealing ML-KEM-768…'
+                          : 'Approve & Seal Offer'}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            {/* Step 2: Funded Escrows Ready to Claim */}
+            <section className="space-y-3">
+              <h2 className="text-xs font-semibold uppercase tracking-[0.09em] text-[var(--hw-ink-faint)]">
+                2. Funded Escrows Ready to Claim ({pendingFundedRequests.length})
+              </h2>
+
+              {pendingFundedRequests.length === 0 ? (
+                <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-6 text-center text-sm text-[var(--hw-ink-muted)]">
+                  No funded escrows waiting for manual claim.
+                  {waitingBuyerPayRequests.length > 0 && (
+                    <span>
+                      {' '}
+                      ({waitingBuyerPayRequests.length} sealed offer
+                      {waitingBuyerPayRequests.length === 1 ? '' : 's'} waiting for buyer BCH
+                      payment.)
+                    </span>
+                  )}
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {pendingFundedRequests.map((req) => (
+                    <div
+                      key={req.requestId}
+                      className="rounded-2xl border border-[var(--hw-border-strong)] bg-[var(--hw-surface)] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                    >
+                      <div className="space-y-1.5 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-[var(--hw-ink)]">
+                          <KeyRound className="h-4 w-4 text-[var(--hw-verified)] shrink-0" />
+                          <span className="truncate">{req.listingId}</span>
+                          {req.amountSats != null && (
+                            <span className="rounded-full px-2.5 py-0.5 font-mono-code text-xs font-bold bg-[var(--hw-lime)] text-[var(--hw-lime-fg)] shrink-0">
+                              {(req.amountSats / 1e8).toFixed(6)} BCH
+                            </span>
+                          )}
+                        </div>
+                        {req.escrowTxId && <CopyableHash label="Escrow tx:" value={req.escrowTxId} />}
+                      </div>
+
+                      <button
+                        onClick={() => void handleClaimEscrow(req.requestId)}
+                        disabled={busyRequestId === req.requestId}
                         className="inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold bg-[var(--hw-verified)] text-[#09090d] hover:opacity-90 disabled:opacity-60 shrink-0 cursor-pointer"
                       >
                         <KeyRound className="h-4 w-4" />
-                        {busyOrderId === order.orderId
+                        {busyRequestId === req.requestId
                           ? 'Broadcasting claim()…'
                           : 'Claim BCH & Release Key'}
                       </button>
@@ -306,29 +467,30 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
               )}
             </section>
 
-            {claimedOrders.length > 0 && (
+            {/* Step 3: Fulfilled Orders */}
+            {claimedRequests.length > 0 && (
               <section className="space-y-3">
                 <h2 className="text-xs font-semibold uppercase tracking-[0.09em] text-[var(--hw-ink-faint)]">
-                  Fulfilled Manual Orders ({claimedOrders.length})
+                  Fulfilled Orders ({claimedRequests.length})
                 </h2>
                 <div className="space-y-2">
-                  {claimedOrders.map((order) => (
+                  {claimedRequests.map((req) => (
                     <div
-                      key={order.orderId}
+                      key={req.requestId}
                       className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] px-5 py-3.5 flex items-center justify-between gap-4 text-xs"
                     >
                       <div className="min-w-0 space-y-1">
                         <div className="flex items-center gap-2 font-semibold text-sm text-[var(--hw-ink)]">
                           <CheckCircle2 className="h-4 w-4 text-[var(--hw-verified)] shrink-0" />
-                          <span className="truncate">{order.listingId}</span>
+                          <span className="truncate">{req.listingId}</span>
                         </div>
-                        {order.claimTxId && (
-                          <CopyableHash label="Claim tx:" value={order.claimTxId} />
-                        )}
+                        {req.claimTxId && <CopyableHash label="Claim tx:" value={req.claimTxId} />}
                       </div>
-                      <span className="font-mono-code text-sm font-semibold text-[var(--hw-verified)] shrink-0">
-                        +{(order.amountSats / 1e8).toFixed(6)} BCH
-                      </span>
+                      {req.amountSats != null && (
+                        <span className="font-mono-code text-sm font-semibold text-[var(--hw-verified)] shrink-0">
+                          +{(req.amountSats / 1e8).toFixed(6)} BCH
+                        </span>
+                      )}
                     </div>
                   ))}
                 </div>

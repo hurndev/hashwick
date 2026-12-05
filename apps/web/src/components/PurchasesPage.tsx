@@ -104,7 +104,7 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
         refundTimeoutBlocks: swap.refundTimeoutBlocks,
         refundAddress: vault.defaultRefundAddress || undefined,
         fundTxId: swap.fundTxId,
-        orderId: swap.orderId,
+        requestId: swap.requestId ?? swap.orderId,
       });
       upsertBuyerSwap({
         ...swap,
@@ -159,6 +159,13 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
 
   const statusBadge = (status: StoredBuyerSwap['status']) => {
     switch (status) {
+      case 'requested':
+        return (
+          <span className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-mono-code font-semibold bg-[var(--hw-warning-soft)] text-[var(--hw-warning)]">
+            <Hourglass className="h-3 w-3" />
+            Awaiting Offer
+          </span>
+        );
       case 'unlocked':
         return (
           <span className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-mono-code font-semibold bg-[var(--hw-verified-soft)] text-[var(--hw-verified)]">
@@ -393,12 +400,18 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
                       </div>
                     </div>
 
-                    <CopyableHash
-                      variant="box"
-                      label="Escrow:"
-                      value={swap.escrowAddress}
-                      valueClassName="text-[var(--hw-ink)]"
-                    />
+                    {swap.escrowAddress ? (
+                      <CopyableHash
+                        variant="box"
+                        label="Escrow:"
+                        value={swap.escrowAddress}
+                        valueClassName="text-[var(--hw-ink)]"
+                      />
+                    ) : (
+                      <div className="rounded-xl bg-[var(--hw-bg)] border border-[var(--hw-border)] px-3.5 py-2.5 text-xs text-[var(--hw-ink-muted)]">
+                        Zero BCH locked yet — open this swap once the seller seals your offer.
+                      </div>
+                    )}
 
                     {st && (
                       <div className="flex flex-wrap items-center justify-between gap-2 font-mono-code text-xs text-[var(--hw-ink-muted)] px-1">

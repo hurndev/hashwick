@@ -1,3 +1,5 @@
+import type { SealedEnvelope } from './pq.js';
+
 /** Content-addressed off-chain blob (HTTPS mirrors, optional ipfs:// / ar:// later). */
 export interface ContentSource {
   sha256: string; // 64-char lowercase hex
@@ -115,6 +117,74 @@ export interface ProofOfPurchaseReport {
   reason: 'corrupted_archive' | 'wrong_content' | 'seller_unresponsive' | 'other';
   details: string;
   createdAt: string;
-  /** secp256k1 Schnorr signature by buyerBchPubkeyHex over canonical report payload. */
+  /** secp256k1 Schnorr/ECDSA signature by buyerBchPubkeyHex over canonical report payload. */
   buyerSignatureHex: string;
+}
+
+/** Lifecycle status of a blind post-quantum sealed mailbox purchase request. */
+export type PurchaseRequestStatus =
+  | 'requested'
+  | 'offered'
+  | 'funded'
+  | 'waiting_confirm'
+  | 'claimed'
+  | 'refunded';
+
+/**
+ * Blind PQ-sealed purchase request relayed through an untrusted storefront indexer.
+ * The indexer NEVER sees plaintext wrapped keys (`e`) or `k_master` — only opaque
+ * `ML-KEM-768` envelopes addressed to each buyer's ephemeral encapsulation key.
+ */
+export interface PurchaseRequestRecord {
+  requestId: string;
+  listingId: string;
+  creatorId: string;
+  buyerKemPubkeyHex: string;
+  status: PurchaseRequestStatus;
+  offerId: string | null;
+  sealedOfferEnvelope: SealedEnvelope | null;
+  escrowAddress: string | null;
+  escrowTxId: string | null;
+  escrowVout: number | null;
+  buyerPubkeyHex: string | null;
+  hashLockHex: string | null;
+  amountSats: number | null;
+  refundTimeoutBlocks: number | null;
+  claimTxId: string | null;
+  claimTxHex: string | null;
+  statusNote: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** Signed outbound seller heartbeat toggling listings between live Instant and Manual fallback. */
+export interface SellerHeartbeatBody {
+  version: 1;
+  creatorId: string;
+  listingIds: string[];
+  mode: 'instant' | 'next-block';
+  offline?: boolean;
+  timestampMs: number;
+}
+
+export interface SignedSellerHeartbeat {
+  body: SellerHeartbeatBody;
+  creatorPublicKeyHex: string;
+  signatureHex: string;
+}
+
+/** Signed creator attestation binding a blind ML-KEM-768 sealed envelope to a purchase request. */
+export interface MailboxOfferSubmissionBody {
+  version: 1;
+  requestId: string;
+  listingId: string;
+  offerId: string;
+  envelopeSha256: string;
+}
+
+export interface SignedMailboxOfferSubmission {
+  body: MailboxOfferSubmissionBody;
+  sealedOfferEnvelope: SealedEnvelope;
+  creatorPublicKeyHex: string;
+  signatureHex: string;
 }

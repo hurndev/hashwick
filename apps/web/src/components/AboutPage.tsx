@@ -5,6 +5,7 @@ import {
   GitBranch,
   KeyRound,
   Lock,
+  Radio,
   RotateCcw,
   ShieldCheck,
   Upload,
@@ -39,9 +40,9 @@ export const AboutPage: React.FC<AboutPageProps> = ({
             Direct digital commerce, without middlemen.
           </h1>
           <p className="text-base sm:text-lg leading-relaxed text-[var(--hw-ink-muted)]">
-            Creators shouldn&apos;t have to hand over 10–30% of every sale, freeze payouts, or ask
-            permission just to sell an album, book, dataset, or piece of software. Hashwick replaces
-            custodial marketplaces with an open cryptographic swap on Bitcoin Cash.
+            Creators shouldn&apos;t have to hand over 10–30% of every sale, port-forward a home
+            server, or trust a marketplace with their files. Hashwick replaces custodial platforms
+            with an open, post-quantum cryptographic swap on Bitcoin Cash.
           </p>
         </div>
       </div>
@@ -58,17 +59,19 @@ export const AboutPage: React.FC<AboutPageProps> = ({
 
         <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-5 space-y-2">
           <Lock className="h-5 w-5 text-[var(--hw-verified)]" />
-          <h2 className="text-base font-bold text-[var(--hw-ink)]">Zero Custody</h2>
+          <h2 className="text-base font-bold text-[var(--hw-ink)]">Blind Storefront</h2>
           <p className="text-sm leading-relaxed text-[var(--hw-ink-muted)]">
-            No platform holds funds or decryption keys. Smart contracts enforce delivery or refund.
+            The site only relays encrypted files and sealed envelopes—it can never read your
+            content or hold your funds.
           </p>
         </div>
 
         <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-5 space-y-2">
-          <ShieldCheck className="h-5 w-5 text-[var(--hw-accent)]" />
-          <h2 className="text-base font-bold text-[var(--hw-ink)]">Post-Quantum</h2>
+          <Radio className="h-5 w-5 text-[var(--hw-accent)]" />
+          <h2 className="text-base font-bold text-[var(--hw-ink)]">No Port Forwarding</h2>
           <p className="text-sm leading-relaxed text-[var(--hw-ink-muted)]">
-            Creator identities, encrypted offers, and zero-knowledge proofs are quantum-resistant.
+            Confirm orders manually in the app, or run a lightweight outbound server for automatic
+            instant delivery while online.
           </p>
         </div>
       </section>
@@ -85,25 +88,25 @@ export const AboutPage: React.FC<AboutPageProps> = ({
               icon: Upload,
               step: '1',
               title: 'Creator encrypts & publishes',
-              body: 'The file is encrypted locally on the creator’s device, signed with their post-quantum identity, and anchored on Bitcoin Cash.',
+              body: 'The file is encrypted locally on the creator’s device, signed with their post-quantum identity, and anchored on Bitcoin Cash. The decryption key never leaves the creator’s device.',
             },
             {
               icon: ShieldCheck,
               step: '2',
-              title: 'Buyer verifies proof before paying',
-              body: 'Before sending any BCH, your browser verifies a zero-knowledge proof guaranteeing the seller’s locked key unlocks that exact file.',
+              title: 'Buyer requests a sealed proof (0 BCH locked)',
+              body: 'Your browser sends a one-time post-quantum key (ML-KEM-768). If the seller’s lightweight outbound server is online, it seals a zero-knowledge proof to your key in under a second; if offline, the seller approves next time they open the app.',
             },
             {
               icon: KeyRound,
               step: '3',
               title: 'Atomic swap on Bitcoin Cash',
-              body: 'You lock BCH into a temporary escrow contract. To collect payment, the seller must reveal the secret key on-chain—immediately decrypting your file.',
+              body: 'After verifying the proof and downloading the encrypted file, you lock BCH into a temporary escrow contract. To collect payment, the seller reveals the secret preimage on-chain—immediately decrypting your file locally.',
             },
             {
               icon: RotateCcw,
               step: '4',
               title: 'Automatic refund if unclaimed',
-              body: 'If a manual seller goes offline and never claims the order, the escrow timelock expires and your browser key reclaims 100% of your BCH.',
+              body: 'If an escrow goes unclaimed, the Bitcoin Cash timelock expires and your browser key reclaims 100% of your BCH without needing seller cooperation.',
             },
           ].map((item) => {
             const Icon = item.icon;
@@ -138,8 +141,8 @@ export const AboutPage: React.FC<AboutPageProps> = ({
             Explore the Protocol Flowchart
           </h2>
           <p className="text-sm text-[var(--hw-ink-muted)]">
-            See an intuitive visual diagram of the keys, zero-knowledge proof, DSProof check, and
-            on-chain escrow branches.
+            See how the blind post-quantum mailbox, outbound seller server, zero-knowledge proof,
+            and Bitcoin Cash escrow work together.
           </p>
         </div>
 

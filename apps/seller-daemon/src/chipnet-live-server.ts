@@ -5,17 +5,13 @@ import { ElectrumNetworkProvider } from 'cashscript';
 import {
   canonicalJson,
   canonicalListingBytes,
-  canonicalOfferBytes,
   pqCrypto,
   sha256Hex,
   type ListingBody,
   type SignedListing,
-  type SignedWrappedOffer,
-  type WrappedOfferBody,
 } from '@hashwick/protocol';
 import {
   buildAnchorTx,
-  buildClaimEscrowTx,
   buildFundEscrowTx,
   buildRefundEscrowTx,
   createHashLockEscrow,
@@ -26,7 +22,8 @@ import {
   type ZeroConfElectrumClient,
 } from '@hashwick/contracts';
 import { startIndexerServer } from '@hashwick/indexer';
-import { startSellerDaemon } from './server.js';
+import { DaemonStore } from './store.js';
+import { OutboundSellerWorker } from './outbound-worker.js';
 
 interface SavedChipnetWallet {
   createdAt: string;
@@ -46,10 +43,12 @@ interface SavedChipnetWallet {
 const ROOT_DIR = resolve(process.cwd());
 const NETWORK: BchNetwork = process.env.HASHWICK_NETWORK === 'mainnet' ? 'mainnet' : 'chipnet';
 const BIND_HOST = process.env.HASHWICK_HOST ?? '127.0.0.1';
-const WALLET_PATH = resolve(ROOT_DIR, NETWORK === 'mainnet' ? '.mainnet-wallet.json' : '.chipnet-wallet.json');
+const WALLET_PATH = resolve(
+  ROOT_DIR,
+  NETWORK === 'mainnet' ? '.mainnet-wallet.json' : '.chipnet-wallet.json',
+);
 const DATA_DIR = resolve(ROOT_DIR, `data/${NETWORK}-live`);
 const INDEXER_PORT = Number(process.env.HASHWICK_INDEXER_PORT ?? 4787);
-const DAEMON_PORT = Number(process.env.HASHWICK_DAEMON_PORT ?? 4788);
 const WALLET_BRIDGE_PORT = Number(process.env.HASHWICK_WALLET_PORT ?? 4789);
 const ADMIN_TOKEN = process.env.HASHWICK_ADMIN_TOKEN ?? 'chipnet-dev-admin';
 const APPROVAL_REQUIRED = process.env.HASHWICK_APPROVAL_REQUIRED === 'true';
@@ -103,25 +102,6 @@ async function readJson<T>(req: IncomingMessage, maxBytes = 32 * 1024 * 1024): P
   return JSON.parse(Buffer.concat(chunks).toString('utf8')) as T;
 }
 
-// Persist manual preimages locally in data/chipnet-live/manual-preimages.json so restarts keep all manual claims working
-const MANUAL_PREIMAGES_PATH = resolve(DATA_DIR, 'manual-preimages.json');
-const manualOfferPreimages = new Map<string, string>(
-  existsSync(MANUAL_PREIMAGES_PATH)
-    ? (Object.entries(JSON.parse(readFileSync(MANUAL_PREIMAGES_PATH, 'utf8'))) as Array<
-        [string, string]
-      >)
-    : [],
-);
-function saveManualPreimage(offerId: string, preimageTHex: string) {
-  manualOfferPreimages.set(offerId, preimageTHex);
-  writeFileSync(
-    MANUAL_PREIMAGES_PATH,
-    JSON.stringify(Object.fromEntries(manualOfferPreimages.entries()), null, 2),
-    { mode: 0o600 },
-  );
-}
-const manualSeedHex = '42'.repeat(32);
-
 async function main() {
   const wallet = await loadOrCreateWallet();
   const provider = new ElectrumNetworkProvider(NETWORK);
@@ -151,36 +131,28 @@ async function main() {
     INDEXER_PORT,
   );
 
-  const daemon = await startSellerDaemon(
-    {
-      dbPath: resolve(DATA_DIR, 'daemon.sqlite'),
-      blobDir: resolve(DATA_DIR, 'daemon-blobs'),
-      provider,
-      electrumClient,
-      dsProofWaitMs: 3500,
-      sellerBchPrivateKeyHex: sellerHot.privateKeyHex,
-      sellerBchPublicKeyHex: sellerHot.publicKeyHex,
-      payoutAddress: wallet.sellerColdAddress,
-      creatorPublicKeyHex: wallet.creatorIdentity.public_key_hex,
-      creatorSecretKeyHex: wallet.creatorIdentity.secret_key_hex,
-      host: BIND_HOST,
-    },
-    DAEMON_PORT,
-  );
+  // Seller's private local key vault (k_master + preimages NEVER leave this local SQLite DB!)
+  const sellerStore = new DaemonStore(resolve(DATA_DIR, 'daemon.sqlite'));
 
-  // Seed two real PQ-signed listings on first boot (1 Automated Instant + 1 Manual No-Server)
+  // Seed two unified PQ-signed listings on first boot:
+  //   1) Amber Telemetry (served by outbound auto-worker -> Instant while online, Manual if toggled off)
+  //   2) Field Notes on Sovereign Protocols (kept manual by default to demo offline PQ-sealed approval)
+  const manualDemoIds = new Set<string>(['sovereign-protocols']);
+
   if (indexer.store.listListings({ includePending: true }).length === 0) {
-    console.log('Seeding initial live Chipnet catalog (1 automated instant + 1 manual no-server)...');
+    console.log(
+      'Seeding initial live Chipnet catalog (unified PQ-sealed mailbox · zero port forwarding)...',
+    );
 
-    // A. Automated Instant listing ("Amber Telemetry")
+    // A. Amber Telemetry
     const autoPayload = new TextEncoder().encode(
       'HASHWICK — Amber Telemetry (Kestrel Tape Lab)\n' +
-        '24-bit / 48kHz Master Archive — Decrypted via live BCH Chipnet OP_SHA256 atomic swap!\n',
+        '24-bit / 48kHz Master Archive — Decrypted via blind PQ-sealed mailbox + BCH OP_SHA256 swap!\n',
     );
     const autoEnc = await pqCrypto.encryptArchive(autoPayload);
     const autoCt = Buffer.from(autoEnc.ciphertext_hex, 'hex');
-    daemon.blobs.put(autoCt);
-    daemon.store.upsertCatalogItem({
+    indexer.blobs.put(autoCt);
+    sellerStore.upsertCatalogItem({
       listingId: 'amber-telemetry',
       revision: 1,
       priceSats: 5_000,
@@ -203,14 +175,14 @@ async function main() {
       title: 'Amber Telemetry',
       subtitle: 'Nine analog synth & tape-loop studies recorded straight to 1/4-inch reel.',
       description:
-        'Live BCH Chipnet automated release served by apps/seller-daemon. Pays straight to cold storage via 0-conf DSProof atomic claim.',
+        'Live BCH release using Hashwick’s outbound PQ-sealed mailbox (zero port forwarding). Instant while seller’s lightweight server is online; reverts to manual approval when offline.',
       category: 'Music',
       formatSummary: '24-bit FLAC + Manifest',
       contents: ['01. Cold Filament (FLAC)', '02. Relay Switching (FLAC)', 'Liner Notes PDF'],
       priceSats: 5_000,
       fulfillment: {
         mode: 'instant',
-        daemonEndpoint: daemon.baseUrl,
+        daemonEndpoint: null,
         typicalWaitLabel: '~5 seconds',
         refundTimeoutBlocks: 144,
       },
@@ -219,7 +191,7 @@ async function main() {
         sha256: autoEnc.ciphertext_sha256,
         sizeBytes: autoCt.length,
         mimeType: 'application/octet-stream',
-        mirrors: [`${daemon.baseUrl}/blobs/${autoEnc.ciphertext_sha256}`],
+        mirrors: [`${indexer.baseUrl}/blobs/${autoEnc.ciphertext_sha256}`],
       },
       cover: null,
       previews: [],
@@ -247,14 +219,24 @@ async function main() {
       signedListing: signedAuto,
     });
 
-    // B. Manual (No-Server) listing ("Field Notes on Sovereign Protocols") with 3 real PQ offers
+    // B. Field Notes on Sovereign Protocols (manual approval demo — NO plaintext offers on indexer!)
     const manPayload = new TextEncoder().encode(
       'HASHWICK — Field Notes on Sovereign Protocols (Linnea Lindholm)\n' +
-        'DRM-Free Edition — Fulfilled manually via Seller Dashboard on live BCH Chipnet!\n',
+        'DRM-Free Edition — Approved & sealed end-to-end with ML-KEM-768 via Seller Dashboard!\n',
     );
     const manEnc = await pqCrypto.encryptArchive(manPayload);
     const manCt = Buffer.from(manEnc.ciphertext_hex, 'hex');
     indexer.blobs.put(manCt);
+    sellerStore.upsertCatalogItem({
+      listingId: 'sovereign-protocols',
+      revision: 1,
+      priceSats: 6_000,
+      fulfillmentMode: 'instant',
+      refundTimeoutBlocks: 288,
+      kMasterHex: manEnc.k_master_hex,
+      hMasterHex: manEnc.h_master_hex,
+      ciphertextSha256: manEnc.ciphertext_sha256,
+    });
     const manBody: ListingBody = {
       version: 1,
       listingId: 'sovereign-protocols',
@@ -268,7 +250,7 @@ async function main() {
       title: 'Field Notes on Sovereign Protocols',
       subtitle: 'A practical handbook on peer-to-peer cryptography and post-quantum design.',
       description:
-        'Live BCH Chipnet manual-fulfillment release (no 24/7 server needed). Buy it here, then open the Seller Dashboard to claim the real Chipnet escrow and release the decryption key!',
+        'Manual-approval demo listing (seller server offline). Request purchase with zero BCH locked, approve & seal in Seller Dashboard, pay escrow, then claim to unlock.',
       category: 'Books & Zines',
       formatSummary: 'EPUB + PDF',
       contents: ['Typeset PDF (264 pages)', 'DRM-free EPUB 3', 'Protocol test vectors'],
@@ -311,50 +293,67 @@ async function main() {
       listingSha256: sha256Hex(canonicalJson(signedMan)),
       signedListing: signedMan,
     });
-
-    const manualOffers: SignedWrappedOffer[] = [];
-    for (let i = 0; i < 3; i++) {
-      const pr = await pqCrypto.proveWrap({
-        kMasterHex: manEnc.k_master_hex,
-        manualSeedHex,
-        listingId: manBody.listingId,
-        offerIndex: i,
-      });
-      const ob: WrappedOfferBody = {
-        version: 1,
-        offerId: `${manBody.listingId}:${i}`,
-        listingId: manBody.listingId,
-        revision: 1,
-        hashLockHex: pr.h_t_hex,
-        wrappedKeyHex: pr.e_hex,
-        piWrapHex: pr.pi_wrap_hex,
-        sellerBchPubkeyHex: sellerHot.publicKeyHex,
-        priceSats: 6_000,
-        refundTimeoutBlocks: 288,
-        expiresAt: new Date(Date.now() + 30 * 86400 * 1000).toISOString(),
-      };
-      const { signature_hex: oSig } = await pqCrypto.sign(
-        wallet.creatorIdentity.public_key_hex,
-        wallet.creatorIdentity.secret_key_hex,
-        canonicalOfferBytes(ob),
-      );
-      saveManualPreimage(ob.offerId, pr.preimage_t_hex);
-      manualOffers.push({
-        body: ob,
-        creatorPublicKeyHex: wallet.creatorIdentity.public_key_hex,
-        signatureHex: oSig,
-      });
-    }
-    indexer.store.addManualOffers(manBody.listingId, manualOffers);
-    console.log('Seeded live Chipnet listings and pre-signed manual PQ offers.');
-  } else {
-    // Re-derive manual preimages on restart for the seeded manual listing
-    for (let i = 0; i < 10; i++) {
-      // Deterministic derivation via proveWrap isn't needed if we re-hydrate on demand
-    }
+    console.log('Seeded unified live Chipnet listings (zero plaintext offers on indexer).');
   }
 
-  // Local-only Chipnet Wallet & Escrow Bridge (127.0.0.1:8789) for the browser UI
+  // Migrate any legacy seeded amber-telemetry blob mirror that pointed at old :4788 port
+  const existingAmber = indexer.store.getListing('amber-telemetry');
+  if (
+    existingAmber &&
+    existingAmber.signedListing.body.archive.mirrors[0]?.includes(':4788/')
+  ) {
+    const sha = existingAmber.signedListing.body.archive.sha256;
+    const legacyBlobPath = resolve(DATA_DIR, 'daemon-blobs', sha);
+    if (!indexer.blobs.get(sha) && existsSync(legacyBlobPath)) {
+      indexer.blobs.put(readFileSync(legacyBlobPath));
+    }
+    const updatedBody: ListingBody = {
+      ...existingAmber.signedListing.body,
+      fulfillment: {
+        ...existingAmber.signedListing.body.fulfillment,
+        daemonEndpoint: null,
+      },
+      archive: {
+        ...existingAmber.signedListing.body.archive,
+        mirrors: [`${indexer.baseUrl}/blobs/${sha}`],
+      },
+    };
+    const { signature_hex } = await pqCrypto.sign(
+      wallet.creatorIdentity.public_key_hex,
+      wallet.creatorIdentity.secret_key_hex,
+      canonicalListingBytes(updatedBody),
+    );
+    const resigned: SignedListing = {
+      body: updatedBody,
+      creatorPublicKeyHex: wallet.creatorIdentity.public_key_hex,
+      signatureHex: signature_hex,
+    };
+    indexer.store.upsertListing({
+      ...existingAmber,
+      listingSha256: sha256Hex(canonicalJson(resigned)),
+      signedListing: resigned,
+    });
+  }
+
+  // Lightweight Outbound-Only Seller Worker (ZERO inbound listening port!)
+  const worker = new OutboundSellerWorker({
+    indexerUrl: indexer.baseUrl,
+    store: sellerStore,
+    provider,
+    electrumClient,
+    dsProofWaitMs: 3500,
+    creatorId: wallet.creatorIdentity.creator_id,
+    creatorPublicKeyHex: wallet.creatorIdentity.public_key_hex,
+    creatorSecretKeyHex: wallet.creatorIdentity.secret_key_hex,
+    sellerBchPrivateKeyHex: sellerHot.privateKeyHex,
+    sellerBchPublicKeyHex: sellerHot.publicKeyHex,
+    payoutAddress: wallet.sellerColdAddress,
+    defaultMode: 'instant',
+    autoListingFilter: (listingId) => !manualDemoIds.has(listingId),
+  });
+  await worker.start();
+
+  // Local-only Chipnet Wallet & Seller Dashboard Bridge (127.0.0.1:4789)
   const walletServer = createServer(async (req, res) => {
     try {
       if (req.method === 'OPTIONS') {
@@ -391,12 +390,58 @@ async function main() {
           storefrontFeeAddress: wallet.storefrontFeeAddress,
           creatorId: wallet.creatorIdentity.creator_id,
           indexerUrl: indexer.baseUrl,
-          daemonUrl: daemon.baseUrl,
+          outboundDaemonRunning: worker.isRunning(),
         });
         return;
       }
 
-      // Compute deterministic P2SH32 HashLockEscrow address for any offer (uses browser buyer pubkey when supplied!)
+      // Toggle lightweight outbound auto-server ON / OFF (flips listings live between Instant & Manual!)
+      if (req.method === 'POST' && path === '/api/seller/daemon-toggle') {
+        const { enabled } = await readJson<{ enabled: boolean }>(req);
+        if (enabled) {
+          await worker.start();
+        } else {
+          await worker.stop();
+        }
+        sendJson(res, 200, { outboundDaemonRunning: worker.isRunning() });
+        return;
+      }
+
+      // Manual Seller Action #1: Approve a pending purchase request & seal (h_t, e, pi_wrap) to buyer's ML-KEM-768 key
+      if (req.method === 'POST' && path === '/api/seller/approve-request') {
+        const { requestId } = await readJson<{ requestId: string }>(req);
+        const existing = indexer.store.getPurchaseRequest(requestId);
+        if (!existing) {
+          sendJson(res, 404, { error: 'Purchase request not found' });
+          return;
+        }
+        const updated = await worker.sealOfferForRequest(existing);
+        sendJson(res, 200, { request: updated });
+        return;
+      }
+
+      // Manual Seller Action #2: Claim a funded BCH escrow directly to cold storage & release preimage t
+      if (req.method === 'POST' && path === '/api/seller/claim-request') {
+        const { requestId } = await readJson<{ requestId: string }>(req);
+        const existing = indexer.store.getPurchaseRequest(requestId);
+        if (!existing) {
+          sendJson(res, 404, { error: 'Purchase request not found' });
+          return;
+        }
+        const result = await worker.claimFundedRequest(existing, { manualBypassZeroConf: true });
+        if (result.status !== 'claimed') {
+          sendJson(res, 202, result);
+          return;
+        }
+        sendJson(res, 200, {
+          request: result.request,
+          claimTxId: result.claimTxId,
+          claimTxHex: result.claimTxHex,
+        });
+        return;
+      }
+
+      // Compute deterministic P2SH32 HashLockEscrow address
       if (req.method === 'POST' && path === '/api/wallet/escrow-address') {
         const { buyerPubkeyHex, sellerPubkeyHex, hashLockHex, refundTimeoutBlocks } =
           await readJson<{
@@ -419,7 +464,7 @@ async function main() {
         return;
       }
 
-      // Check confirmation depth & CSV refund eligibility for an escrow
+      // Check confirmation depth & CSV refund eligibility
       if (req.method === 'POST' && path === '/api/wallet/escrow-status') {
         const { escrowAddress, fundTxId, refundTimeoutBlocks } = await readJson<{
           escrowAddress: string;
@@ -470,7 +515,7 @@ async function main() {
           refundTimeoutBlocks,
           refundAddress,
           fundTxId,
-          orderId,
+          requestId,
         } = await readJson<{
           buyerPrivateKeyHex?: string;
           sellerPubkeyHex: string;
@@ -478,7 +523,7 @@ async function main() {
           refundTimeoutBlocks: number;
           refundAddress?: string;
           fundTxId?: string;
-          orderId?: string;
+          requestId?: string;
         }>(req);
 
         const buyerKey = buyerPrivateKeyHex
@@ -523,8 +568,12 @@ async function main() {
           refundTimeoutBlocks,
         }).send();
 
-        if (orderId) {
-          indexer.store.markOrderRefunded(orderId, refundTx.txid);
+        if (requestId) {
+          await fetch(`${indexer.baseUrl}/api/requests/${requestId}/refund`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ refundTxId: refundTx.txid }),
+          }).catch(() => {});
         }
 
         sendJson(res, 200, {
@@ -535,19 +584,14 @@ async function main() {
         return;
       }
 
-      // Local operator moderation & PoP defect report endpoints (proxied with local admin token)
+      // Local operator moderation & PoP defect report endpoints
       if (req.method === 'GET' && path === '/api/admin/listings') {
-        const rows = indexer.store.listListings({
-          includePending: true,
-          includeDelisted: true,
-        });
-        sendJson(res, 200, {
-          listings: rows.map((r) => ({
-            ...r,
-            availableManualOffers: indexer.store.countAvailableManualOffers(r.listingId),
-            defectReportCount: indexer.store.countDefectReports(r.listingId),
-          })),
-        });
+        const resIdx = await fetch(
+          `${indexer.baseUrl}/api/listings?includePending=true&includeDelisted=true`,
+          { headers: { 'x-admin-token': ADMIN_TOKEN } },
+        );
+        const data = await resIdx.json();
+        sendJson(res, 200, data);
         return;
       }
 
@@ -574,7 +618,6 @@ async function main() {
         return;
       }
 
-      // Check whether a buyer has funded an escrow address (from external wallet OR local wallet)
       if (req.method === 'GET' && path === '/api/wallet/escrow-utxos') {
         const address = url.searchParams.get('address');
         if (!address) {
@@ -619,14 +662,14 @@ async function main() {
         return;
       }
 
-      // Extract revealed preimage from a real on-chain BCH Chipnet claim tx
       if (req.method === 'POST' && path === '/api/wallet/extract-preimage') {
         const { claimTxId, claimTxHex, hashLockHex } = await readJson<{
           claimTxId?: string;
           claimTxHex?: string;
           hashLockHex: string;
         }>(req);
-        const rawHex = claimTxHex ?? (claimTxId ? await provider.getRawTransaction(claimTxId) : null);
+        const rawHex =
+          claimTxHex ?? (claimTxId ? await provider.getRawTransaction(claimTxId) : null);
         if (!rawHex) {
           sendJson(res, 400, { error: 'claimTxHex or claimTxId required' });
           return;
@@ -640,52 +683,7 @@ async function main() {
         return;
       }
 
-      // Seller Dashboard: 1-click manual fulfillment of a funded Chipnet escrow!
-      if (req.method === 'POST' && path === '/api/seller/fulfill-manual') {
-        const { orderId } = await readJson<{ orderId: string }>(req);
-        const order = indexer.store.getOrder(orderId);
-        if (!order) {
-          sendJson(res, 404, { error: 'Order not found' });
-          return;
-        }
-        const preimageTHex = manualOfferPreimages.get(order.offerId);
-        if (!preimageTHex) {
-          sendJson(res, 400, {
-            error: `Preimage for ${order.offerId} not in current session memory (create a fresh listing or restart with clean DB)`,
-          });
-          return;
-        }
-        const escrow = createHashLockEscrow(provider, {
-          buyerPubkey: order.buyerPubkeyHex,
-          sellerPubkey: sellerHot.publicKeyHex,
-          hashLock: order.hashLockHex,
-          refundTimeoutBlocks: order.refundTimeoutBlocks,
-        });
-        const utxos = await escrow.getUtxos();
-        const utxo = utxos.find((u) => u.satoshis >= BigInt(order.amountSats));
-        if (!utxo) {
-          sendJson(res, 409, { error: `Escrow UTXO not found on Chipnet at ${escrow.address}` });
-          return;
-        }
-        const claimTx = await buildClaimEscrowTx({
-          provider,
-          escrow,
-          escrowUtxo: utxo,
-          sellerPrivateKey: sellerHot.privateKey,
-          preimage: preimageTHex,
-          payoutAddress: wallet.sellerColdAddress,
-        }).send();
-
-        const updated = indexer.store.markOrderClaimed(orderId, claimTx.txid, claimTx.hex);
-        sendJson(res, 200, {
-          order: updated,
-          claimTxId: claimTx.txid,
-          claimTxHex: claimTx.hex,
-        });
-        return;
-      }
-
-      // Seller Publish: encrypts file, broadcasts REAL Chipnet OP_RETURN HWK1 + storefront fee, indexes & seeds offers!
+      // Unified Seller Publish: encrypts locally, uploads opaque C, keeps k_master private on seller device!
       if (req.method === 'POST' && path === '/api/seller/publish') {
         const body = await readJson<{
           title: string;
@@ -693,7 +691,7 @@ async function main() {
           description: string;
           category: ListingBody['category'];
           priceSats: number;
-          fulfillmentMode: 'instant' | 'next-block' | 'manual';
+          autoSpeed?: 'instant' | 'next-block';
           typicalWaitLabel: string;
           refundTimeoutBlocks: number;
           fileName: string;
@@ -710,24 +708,20 @@ async function main() {
           .replace(/^-|-$/g, '')
           .slice(0, 32)}-${Date.now().toString(36)}`;
 
-        let mirrorUrl: string;
-        if (body.fulfillmentMode === 'manual') {
-          indexer.blobs.put(ctBytes);
-          mirrorUrl = `${indexer.baseUrl}/blobs/${enc.ciphertext_sha256}`;
-        } else {
-          daemon.blobs.put(ctBytes);
-          daemon.store.upsertCatalogItem({
-            listingId,
-            revision: 1,
-            priceSats: body.priceSats,
-            fulfillmentMode: body.fulfillmentMode,
-            refundTimeoutBlocks: body.refundTimeoutBlocks,
-            kMasterHex: enc.k_master_hex,
-            hMasterHex: enc.h_master_hex,
-            ciphertextSha256: enc.ciphertext_sha256,
-          });
-          mirrorUrl = `${daemon.baseUrl}/blobs/${enc.ciphertext_sha256}`;
-        }
+        // Upload opaque encrypted ciphertext C to indexer blob store (k_master stays strictly local!)
+        indexer.blobs.put(ctBytes);
+        const mirrorUrl = `${indexer.baseUrl}/blobs/${enc.ciphertext_sha256}`;
+
+        sellerStore.upsertCatalogItem({
+          listingId,
+          revision: 1,
+          priceSats: body.priceSats,
+          fulfillmentMode: body.autoSpeed === 'next-block' ? 'next-block' : 'instant',
+          refundTimeoutBlocks: body.refundTimeoutBlocks,
+          kMasterHex: enc.k_master_hex,
+          hMasterHex: enc.h_master_hex,
+          ciphertextSha256: enc.ciphertext_sha256,
+        });
 
         const listingBody: ListingBody = {
           version: 1,
@@ -747,9 +741,9 @@ async function main() {
           contents: [body.fileName],
           priceSats: body.priceSats,
           fulfillment: {
-            mode: body.fulfillmentMode,
-            daemonEndpoint: body.fulfillmentMode === 'manual' ? null : daemon.baseUrl,
-            typicalWaitLabel: body.typicalWaitLabel,
+            mode: body.autoSpeed === 'next-block' ? 'next-block' : 'instant',
+            daemonEndpoint: null,
+            typicalWaitLabel: body.typicalWaitLabel || '~6 hours',
             refundTimeoutBlocks: body.refundTimeoutBlocks,
           },
           masterKeyCommitment: enc.h_master_hex,
@@ -790,7 +784,6 @@ async function main() {
           feeRateSatsPerByte: 1.5,
         }).send();
 
-        // Submit to indexer
         const idxResp = await fetch(`${indexer.baseUrl}/api/listings`, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
@@ -805,42 +798,9 @@ async function main() {
           return;
         }
 
-        // If manual mode, pre-generate 3 real PQ offers & upload to indexer pool
-        if (body.fulfillmentMode === 'manual') {
-          const offers: SignedWrappedOffer[] = [];
-          for (let i = 0; i < 3; i++) {
-            const pr = await pqCrypto.proveWrap({
-              kMasterHex: enc.k_master_hex,
-              manualSeedHex,
-              listingId,
-              offerIndex: i,
-            });
-            const ob: WrappedOfferBody = {
-              version: 1,
-              offerId: `${listingId}:${i}`,
-              listingId,
-              revision: 1,
-              hashLockHex: pr.h_t_hex,
-              wrappedKeyHex: pr.e_hex,
-              piWrapHex: pr.pi_wrap_hex,
-              sellerBchPubkeyHex: sellerHot.publicKeyHex,
-              priceSats: body.priceSats,
-              refundTimeoutBlocks: body.refundTimeoutBlocks,
-              expiresAt: new Date(Date.now() + 30 * 86400 * 1000).toISOString(),
-            };
-            const { signature_hex: oSig } = await pqCrypto.sign(
-              wallet.creatorIdentity.public_key_hex,
-              wallet.creatorIdentity.secret_key_hex,
-              canonicalOfferBytes(ob),
-            );
-            saveManualPreimage(ob.offerId, pr.preimage_t_hex);
-            offers.push({
-              body: ob,
-              creatorPublicKeyHex: wallet.creatorIdentity.public_key_hex,
-              signatureHex: oSig,
-            });
-          }
-          indexer.store.addManualOffers(listingId, offers);
+        // If the seller's lightweight outbound server is online, advertise the new listing as Instant immediately!
+        if (worker.isRunning()) {
+          await worker.sendHeartbeat(false);
         }
 
         sendJson(res, 201, {
@@ -849,6 +809,7 @@ async function main() {
           ciphertextSha256: enc.ciphertext_sha256,
           hMasterHex: enc.h_master_hex,
           creatorId: wallet.creatorIdentity.creator_id,
+          sellerOnline: worker.isRunning(),
         });
         return;
       }
@@ -868,8 +829,8 @@ async function main() {
   const balance = utxos.reduce((s, u) => s + u.satoshis, 0n);
 
   console.log(`\nHashwick Live BCH ${NETWORK.toUpperCase()} Stack Ready (block ${height})`);
-  console.log(`  Indexer API:      ${indexer.baseUrl}`);
-  console.log(`  Seller Daemon:    ${daemon.baseUrl}`);
+  console.log(`  Indexer Mailbox:  ${indexer.baseUrl} (blind PQ-sealed relay · zero plaintext offers)`);
+  console.log(`  Outbound Worker:  ONLINE (outbound-only · zero port forwarding)`);
   console.log(`  Chipnet Bridge:   http://127.0.0.1:${WALLET_BRIDGE_PORT}`);
   console.log(`  Local Wallet:     ${funder.p2pkhAddress} (${balance} sats)`);
   console.log(`  Cold Payout Addr: ${wallet.sellerColdAddress}`);

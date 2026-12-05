@@ -8,7 +8,8 @@ import {
   type BchNetwork,
   type ZeroConfElectrumClient,
 } from '@hashwick/contracts';
-import { startSellerDaemon } from './server.js';
+import { DaemonStore } from './store.js';
+import { OutboundSellerWorker } from './outbound-worker.js';
 
 interface SavedDaemonConfig {
   createdAt: string;
@@ -23,9 +24,9 @@ interface SavedDaemonConfig {
   };
 }
 
-const port = Number(process.env.HASHWICK_DAEMON_PORT ?? 4788);
-const host = process.env.HASHWICK_HOST ?? '127.0.0.1';
+const indexerUrl = process.env.HASHWICK_INDEXER_URL ?? 'http://127.0.0.1:4787';
 const network: BchNetwork = process.env.HASHWICK_NETWORK === 'mainnet' ? 'mainnet' : 'chipnet';
+const defaultMode = process.env.HASHWICK_DELIVERY_MODE === 'next-block' ? 'next-block' : 'instant';
 const dataDir = resolve(process.env.HASHWICK_DATA_DIR ?? `./data/daemon-${network}`);
 const configPath = resolve(dataDir, 'seller-keys.json');
 
@@ -63,29 +64,38 @@ async function main() {
     },
   };
 
-  const running = await startSellerDaemon(
-    {
-      dbPath: resolve(dataDir, 'daemon.sqlite'),
-      blobDir: resolve(dataDir, 'blobs'),
-      provider,
-      electrumClient,
-      dsProofWaitMs: Number(process.env.HASHWICK_DSPROOF_WAIT_MS ?? 3500),
-      sellerBchPrivateKeyHex: sellerHot.privateKeyHex,
-      sellerBchPublicKeyHex: sellerHot.publicKeyHex,
-      payoutAddress: process.env.HASHWICK_PAYOUT_ADDRESS ?? cfg.payoutAddress,
-      creatorPublicKeyHex: cfg.creatorIdentity.public_key_hex,
-      creatorSecretKeyHex: cfg.creatorIdentity.secret_key_hex,
-      host,
-      publicBaseUrl: process.env.HASHWICK_DAEMON_PUBLIC_URL,
-    },
-    port,
-  );
+  const store = new DaemonStore(resolve(dataDir, 'daemon.sqlite'));
+  const worker = new OutboundSellerWorker({
+    indexerUrl,
+    store,
+    provider,
+    electrumClient,
+    dsProofWaitMs: Number(process.env.HASHWICK_DSPROOF_WAIT_MS ?? 3500),
+    creatorId: cfg.creatorIdentity.creator_id,
+    creatorPublicKeyHex: cfg.creatorIdentity.public_key_hex,
+    creatorSecretKeyHex: cfg.creatorIdentity.secret_key_hex,
+    sellerBchPrivateKeyHex: sellerHot.privateKeyHex,
+    sellerBchPublicKeyHex: sellerHot.publicKeyHex,
+    payoutAddress: process.env.HASHWICK_PAYOUT_ADDRESS ?? cfg.payoutAddress,
+    defaultMode,
+  });
 
-  console.log(
-    `Hashwick Seller Daemon (${network}) running at ${running.baseUrl} (bound ${host}:${running.port})`,
-  );
-  console.log(`  PQ Creator ID:  ${cfg.creatorIdentity.creator_id}`);
-  console.log(`  Cold Payout:    ${process.env.HASHWICK_PAYOUT_ADDRESS ?? cfg.payoutAddress}`);
+  await worker.start();
+
+  console.log(`Hashwick Lightweight Outbound Seller Server (${network}) connected`);
+  console.log(`  Indexer Mailbox: ${indexerUrl} (outbound-only · zero port forwarding)`);
+  console.log(`  Delivery Mode:   ${defaultMode} (reverts to Manual automatically on stop)`);
+  console.log(`  PQ Creator ID:   ${cfg.creatorIdentity.creator_id}`);
+  console.log(`  Cold Payout:     ${process.env.HASHWICK_PAYOUT_ADDRESS ?? cfg.payoutAddress}`);
+
+  const shutdown = async () => {
+    console.log('\nStopping outbound seller server (reverting listings to Manual)…');
+    await worker.stop();
+    store.close();
+    process.exit(0);
+  };
+  process.on('SIGINT', () => void shutdown());
+  process.on('SIGTERM', () => void shutdown());
 }
 
 main().catch((err) => {

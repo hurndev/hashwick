@@ -141,7 +141,13 @@ export async function deriveBuyerSwapKeypair(
   return { privateKeyHex, publicKeyHex };
 }
 
-export type BuyerSwapStatus = 'funding' | 'waiting_confirm' | 'settling' | 'unlocked' | 'refunded';
+export type BuyerSwapStatus =
+  | 'requested'
+  | 'funding'
+  | 'waiting_confirm'
+  | 'settling'
+  | 'unlocked'
+  | 'refunded';
 
 export interface StoredBuyerSwap {
   id: string;
@@ -152,6 +158,9 @@ export interface StoredBuyerSwap {
   priceSats: number;
   priceBch: number;
   fulfillmentKind: 'instant' | 'next-block' | 'manual';
+  requestId?: string;
+  buyerKemEncapsKeyHex?: string;
+  buyerKemDecapsKeyHex?: string;
   offerId: string;
   orderId?: string;
   daemonEndpoint: string | null;

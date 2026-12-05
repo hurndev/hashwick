@@ -101,6 +101,17 @@ export class DaemonStore {
       .prepare(`SELECT * FROM catalog WHERE listing_id = ?`)
       .get(listingId) as Record<string, unknown> | undefined;
     if (!row) return null;
+    return this.mapCatalog(row);
+  }
+
+  listCatalogItems(): DaemonCatalogItem[] {
+    const rows = this.db
+      .prepare(`SELECT * FROM catalog ORDER BY listing_id ASC`)
+      .all() as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapCatalog(r));
+  }
+
+  private mapCatalog(row: Record<string, unknown>): DaemonCatalogItem {
     return {
       listingId: String(row.listing_id),
       revision: Number(row.revision),
@@ -138,7 +149,17 @@ export class DaemonStore {
     const row = this.db
       .prepare(`SELECT * FROM sessions WHERE offer_id = ?`)
       .get(offerId) as Record<string, unknown> | undefined;
-    if (!row) return null;
+    return row ? this.mapSession(row) : null;
+  }
+
+  getSessionByHashLock(hashLockHex: string): SwapSessionRow | null {
+    const row = this.db
+      .prepare(`SELECT * FROM sessions WHERE hash_lock_hex = ?`)
+      .get(hashLockHex) as Record<string, unknown> | undefined;
+    return row ? this.mapSession(row) : null;
+  }
+
+  private mapSession(row: Record<string, unknown>): SwapSessionRow {
     return {
       offerId: String(row.offer_id),
       listingId: String(row.listing_id),

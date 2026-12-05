@@ -1,15 +1,19 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import {
+  canonicalHeartbeatBytes,
   canonicalJson,
   canonicalListingBytes,
-  canonicalOfferBytes,
+  canonicalMailboxOfferSubmissionBytes,
   pqCrypto,
   sha256Hex,
   type IndexerInfo,
   type ProofOfPurchaseReport,
+  type PurchaseRequestRecord,
+  type PurchaseRequestStatus,
   type SignedListing,
-  type SignedWrappedOffer,
+  type SignedMailboxOfferSubmission,
+  type SignedSellerHeartbeat,
 } from '@hashwick/protocol';
 import {
   createHashLockEscrow,
@@ -19,7 +23,7 @@ import {
 } from '@hashwick/contracts';
 import type { ElectrumNetworkProvider, NetworkProvider } from 'cashscript';
 import { BlobStore } from './blobs.js';
-import { IndexerStore, type ApprovalStatus } from './store.js';
+import { IndexerStore, type ApprovalStatus, type StoredListingRow } from './store.js';
 
 export interface IndexerServerOptions {
   dbPath: string;
@@ -36,6 +40,8 @@ export interface IndexerServerOptions {
   provider?: NetworkProvider;
   /** Bind address (default '127.0.0.1'; set '0.0.0.0' for Docker/public deployment). */
   host?: string;
+  /** Heartbeat freshness TTL in ms before a seller automatically falls back to Manual (default 45000). */
+  presenceTtlMs?: number;
 }
 
 export interface RunningIndexer {
@@ -72,13 +78,106 @@ async function readBody(req: IncomingMessage, maxBytes: number): Promise<Buffer>
   return Buffer.concat(chunks);
 }
 
+function writeSseEvent(res: ServerResponse, event: string, data: unknown): void {
+  if (res.writableEnded || res.destroyed) return;
+  try {
+    res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  } catch {
+    // ignore broken pipe on closing stream
+  }
+}
+
 export async function startIndexerServer(
   opts: IndexerServerOptions,
   port = 0,
 ): Promise<RunningIndexer> {
   const maxUploadBytes = opts.maxUploadBytes ?? 64 * 1024 * 1024;
+  const presenceTtlMs = opts.presenceTtlMs ?? 45_000;
   const store = new IndexerStore(opts.dbPath);
   const blobs = new BlobStore(opts.blobDir, maxUploadBytes);
+
+  // Live SSE subscriber registries (outbound-only seller servers + waiting buyers)
+  const sellerStreams = new Map<string, Set<ServerResponse>>();
+  const requestStreams = new Map<string, Set<ServerResponse>>();
+
+  const addStream = (map: Map<string, Set<ServerResponse>>, key: string, res: ServerResponse) => {
+    let set = map.get(key);
+    if (!set) {
+      set = new Set();
+      map.set(key, set);
+    }
+    set.add(res);
+  };
+
+  const removeStream = (
+    map: Map<string, Set<ServerResponse>>,
+    key: string,
+    res: ServerResponse,
+  ) => {
+    const set = map.get(key);
+    if (!set) return;
+    set.delete(res);
+    if (set.size === 0) map.delete(key);
+  };
+
+  const emitToSeller = (creatorId: string, event: string, payload: unknown) => {
+    const set = sellerStreams.get(creatorId);
+    if (!set) return;
+    for (const res of set) {
+      writeSseEvent(res, event, payload);
+    }
+  };
+
+  const emitToRequest = (request: PurchaseRequestRecord) => {
+    const set = requestStreams.get(request.requestId);
+    if (!set) return;
+    for (const res of set) {
+      writeSseEvent(res, 'request_updated', { request });
+    }
+  };
+
+  const sseKeepAlive = setInterval(() => {
+    for (const set of sellerStreams.values()) {
+      for (const res of set) {
+        if (!res.writableEnded && !res.destroyed) {
+          try {
+            res.write(': keepalive\n\n');
+          } catch {
+            // ignore
+          }
+        }
+      }
+    }
+    for (const set of requestStreams.values()) {
+      for (const res of set) {
+        if (!res.writableEnded && !res.destroyed) {
+          try {
+            res.write(': keepalive\n\n');
+          } catch {
+            // ignore
+          }
+        }
+      }
+    }
+  }, 20_000);
+  sseKeepAlive.unref();
+
+  const enrichListing = (row: StoredListingRow) => {
+    const presence = store.getPresence(row.listingId);
+    const now = Date.now();
+    const sellerOnline = Boolean(presence && now - presence.lastSeenMs <= presenceTtlMs);
+    const liveFulfillmentMode: 'instant' | 'next-block' | 'manual' = sellerOnline
+      ? presence!.mode
+      : 'manual';
+    return {
+      ...row,
+      sellerOnline,
+      liveFulfillmentMode,
+      lastHeartbeatAt: presence ? new Date(presence.lastSeenMs).toISOString() : null,
+      pendingRequestsCount: store.countPendingRequests(row.listingId),
+      defectReportCount: store.countDefectReports(row.listingId),
+    };
+  };
 
   const info: IndexerInfo = {
     name: opts.name,
@@ -256,7 +355,7 @@ export async function startIndexerServer(
         return;
       }
 
-      // 2. Content-addressed blob upload & download
+      // 2. Content-addressed encrypted blob upload & download (opaque AES-256-GCM ciphertext only)
       if (req.method === 'POST' && path === '/api/blobs') {
         const raw = await readBody(req, maxUploadBytes);
         const stored = blobs.put(raw);
@@ -281,21 +380,20 @@ export async function startIndexerServer(
         return;
       }
 
-      // 3. Browse listings
+      // 3. Browse listings (dynamically enriched with live Instant <-> Manual seller presence)
       if (req.method === 'GET' && path === '/api/listings') {
         const isAdmin = req.headers['x-admin-token'] === opts.adminToken;
+        const modeFilter = url.searchParams.get('mode') ?? undefined;
         const rows = store.listListings({
           includePending: isAdmin && url.searchParams.get('includePending') === 'true',
           includeDelisted: isAdmin && url.searchParams.get('includeDelisted') === 'true',
           category: url.searchParams.get('category') ?? undefined,
-          mode: url.searchParams.get('mode') ?? undefined,
           query: url.searchParams.get('q') ?? undefined,
         });
-        const items = rows.map((r) => ({
-          ...r,
-          availableManualOffers: store.countAvailableManualOffers(r.listingId),
-          defectReportCount: store.countDefectReports(r.listingId),
-        }));
+        let items = rows.map(enrichListing);
+        if (modeFilter) {
+          items = items.filter((item) => item.liveFulfillmentMode === modeFilter);
+        }
         sendJson(res, 200, { listings: items });
         return;
       }
@@ -310,7 +408,11 @@ export async function startIndexerServer(
         };
 
         const { signedListing, anchorTxHex } = body;
-        if (!signedListing?.body || !signedListing.creatorPublicKeyHex || !signedListing.signatureHex) {
+        if (
+          !signedListing?.body ||
+          !signedListing.creatorPublicKeyHex ||
+          !signedListing.signatureHex
+        ) {
           sendJson(res, 400, { error: 'Missing signedListing fields' });
           return;
         }
@@ -330,44 +432,41 @@ export async function startIndexerServer(
           return;
         }
 
-        // Verify BCH OP_RETURN HWK1 anchor commits to exact listing hash & creator prefix
+        const existing = store.getListing(signedListing.body.listingId);
+        if (existing) {
+          if (existing.creatorId !== sigCheck.creator_id) {
+            sendJson(res, 403, { error: 'Only original PQ creator may update this listing' });
+            return;
+          }
+          if (signedListing.body.revision <= existing.revision) {
+            sendJson(res, 409, { error: `Revision must be > ${existing.revision}` });
+            return;
+          }
+        }
+
+        // Verify BCH OP_RETURN HWK1 anchor & storefront fee output
         const listingSha256 = sha256Hex(canonicalJson(signedListing));
+        if (!anchorTxHex) {
+          sendJson(res, 400, { error: 'anchorTxHex is required' });
+          return;
+        }
         const parsedAnchor = parseAnchorTxHex(anchorTxHex, opts.network);
-        const matchedAnchor = parsedAnchor.anchors.find(
-          (a) =>
-            a.creatorIdPrefixHex === sigCheck.creator_id_prefix_hex &&
-            a.listingSha256Hex === listingSha256,
+        const matchingAnchor = parsedAnchor.anchors.find(
+          (a) => a.listingSha256Hex === listingSha256,
         );
-        if (!matchedAnchor) {
+        if (!matchingAnchor) {
           sendJson(res, 400, {
-            error: 'Anchor transaction missing matching HWK1 OP_RETURN commitment for this listing',
+            error: 'Transaction does not contain a matching HWK1 OP_RETURN anchor for this listing',
           });
           return;
         }
 
-        // Revision & storefront fee policy check
-        const existing = store.getListing(signedListing.body.listingId);
-        if (existing) {
-          if (existing.creatorId !== sigCheck.creator_id) {
-            sendJson(res, 403, { error: 'Only original PQ creator identity can update this listing' });
-            return;
-          }
-          if (signedListing.body.revision <= existing.revision) {
-            sendJson(res, 409, {
-              error: `Revision must be greater than current revision (${existing.revision})`,
-            });
-            return;
-          }
-        }
-
         let feePaidSats = 0;
-        if (opts.policy === 'fee' && opts.feeAddress) {
-          for (const p of parsedAnchor.payments) {
-            if (p.address === opts.feeAddress) {
-              feePaidSats += Number(p.amountSats);
-            }
-          }
-          // Initial listing submission requires the storefront fee; updates by same PQ creator are free
+        if (opts.policy === 'fee' && opts.feeAddress && opts.minFeeSats > 0) {
+          feePaidSats = parsedAnchor.payments
+            .filter((o) => o.address === opts.feeAddress)
+            .reduce((sum, o) => sum + Number(o.amountSats), 0);
+
           if (!existing && feePaidSats < opts.minFeeSats) {
             sendJson(res, 402, {
               error: `Storefront submission fee required: pay >= ${opts.minFeeSats} sats to ${opts.feeAddress} (got ${feePaidSats})`,
@@ -402,7 +501,7 @@ export async function startIndexerServer(
           signedListing,
         });
 
-        sendJson(res, 201, { listing: saved });
+        sendJson(res, 201, { listing: enrichListing(saved) });
         return;
       }
 
@@ -426,77 +525,215 @@ export async function startIndexerServer(
           sendJson(res, 404, { error: 'Listing not found' });
           return;
         }
-        sendJson(res, 200, { listing: updated });
+        sendJson(res, 200, { listing: enrichListing(updated) });
         return;
       }
 
-      // 6. Manual seller pre-signed offer pool upload (verifies ML-DSA-65 + PQ pi_wrap!)
-      const offersMatch = path.match(/^\/api\/listings\/([^/]+)\/offers$/);
-      if (req.method === 'POST' && offersMatch) {
-        const listingId = decodeURIComponent(offersMatch[1]);
+      // 6. Outbound Seller Presence Heartbeat (ML-DSA-65 signed; zero port forwarding!)
+      if (req.method === 'POST' && path === '/api/seller/heartbeat') {
+        const raw = await readBody(req, 256 * 1024);
+        const hb = JSON.parse(raw.toString('utf8')) as SignedSellerHeartbeat;
+        if (!hb?.body || !hb.creatorPublicKeyHex || !hb.signatureHex) {
+          sendJson(res, 400, { error: 'Missing signed heartbeat fields' });
+          return;
+        }
+        if (Math.abs(Date.now() - Number(hb.body.timestampMs)) > 120_000) {
+          sendJson(res, 400, { error: 'Stale heartbeat timestamp' });
+          return;
+        }
+        const sigCheck = await pqCrypto.verifySignature(
+          hb.creatorPublicKeyHex,
+          canonicalHeartbeatBytes(hb.body),
+          hb.signatureHex,
+        );
+        if (!sigCheck.valid || sigCheck.creator_id !== hb.body.creatorId) {
+          sendJson(res, 403, { error: 'Invalid ML-DSA-65 heartbeat signature' });
+          return;
+        }
+
+        if (hb.body.offline) {
+          store.clearPresence(
+            sigCheck.creator_id,
+            hb.body.listingIds.length > 0 ? hb.body.listingIds : undefined,
+          );
+          sendJson(res, 200, { ok: true, online: false, listingsUpdated: hb.body.listingIds.length });
+          return;
+        }
+
+        // Only update presence for listings actually owned by this creatorId
+        const ownedIds = hb.body.listingIds.filter((id) => {
+          const listing = store.getListing(id);
+          return listing && listing.creatorId === sigCheck.creator_id;
+        });
+        const seenMs = Date.now();
+        store.recordPresence(
+          sigCheck.creator_id,
+          ownedIds,
+          hb.body.mode === 'next-block' ? 'next-block' : 'instant',
+          seenMs,
+        );
+        sendJson(res, 200, {
+          ok: true,
+          online: true,
+          listingsUpdated: ownedIds.length,
+          ttlMs: presenceTtlMs,
+        });
+        return;
+      }
+
+      // 7. Outbound Seller Event Stream (SSE — zero inbound ports needed on seller machine!)
+      if (req.method === 'GET' && path === '/api/seller/events') {
+        const creatorId = url.searchParams.get('creatorId');
+        if (!creatorId) {
+          sendJson(res, 400, { error: 'creatorId query param required' });
+          return;
+        }
+        res.writeHead(200, {
+          'content-type': 'text/event-stream; charset=utf-8',
+          'cache-control': 'no-cache, no-transform',
+          connection: 'keep-alive',
+          'access-control-allow-origin': '*',
+        });
+        addStream(sellerStreams, creatorId, res);
+        writeSseEvent(res, 'connected', { creatorId, ts: Date.now() });
+        req.on('close', () => {
+          removeStream(sellerStreams, creatorId, res);
+        });
+        return;
+      }
+
+      // 8. Blind PQ-Sealed Mailbox: Buyer creates purchase request (ML-KEM-768 pubkey only)
+      if (req.method === 'POST' && path === '/api/requests') {
+        const raw = await readBody(req, 64 * 1024);
+        const { listingId, buyerKemPubkeyHex } = JSON.parse(raw.toString('utf8')) as {
+          listingId: string;
+          buyerKemPubkeyHex: string;
+        };
+        if (!listingId || !buyerKemPubkeyHex || !/^[0-9a-f]+$/i.test(buyerKemPubkeyHex)) {
+          sendJson(res, 400, { error: 'listingId and valid hex buyerKemPubkeyHex required' });
+          return;
+        }
         const listing = store.getListing(listingId);
         if (!listing) {
           sendJson(res, 404, { error: 'Listing not found' });
           return;
         }
-        const raw = await readBody(req, 32 * 1024 * 1024);
-        const { offers } = JSON.parse(raw.toString('utf8')) as { offers: SignedWrappedOffer[] };
-        if (!Array.isArray(offers) || offers.length === 0) {
-          sendJson(res, 400, { error: 'offers array required' });
-          return;
-        }
-        for (const offer of offers) {
-          if (offer.body.listingId !== listingId) {
-            sendJson(res, 400, { error: 'Offer listingId mismatch' });
-            return;
-          }
-          const sigOk = await pqCrypto.verifySignature(
-            offer.creatorPublicKeyHex,
-            canonicalOfferBytes(offer.body),
-            offer.signatureHex,
-          );
-          if (!sigOk.valid || sigOk.creator_id !== listing.creatorId) {
-            sendJson(res, 400, { error: `Invalid ML-DSA-65 signature on offer ${offer.body.offerId}` });
-            return;
-          }
-          const zkOk = await pqCrypto.verifyWrap({
-            hTHex: offer.body.hashLockHex,
-            hMasterHex: listing.signedListing.body.masterKeyCommitment,
-            eHex: offer.body.wrappedKeyHex,
-            piWrapHex: offer.body.piWrapHex,
-          });
-          if (!zkOk) {
-            sendJson(res, 400, { error: `Invalid PQ pi_wrap proof on offer ${offer.body.offerId}` });
-            return;
-          }
-        }
-        const added = store.addManualOffers(listingId, offers);
-        sendJson(res, 201, {
-          added,
-          available: store.countAvailableManualOffers(listingId),
+        const request = store.createPurchaseRequest({
+          requestId: randomUUID(),
+          listingId: listing.listingId,
+          creatorId: listing.creatorId,
+          buyerKemPubkeyHex: buyerKemPubkeyHex.toLowerCase(),
+        });
+        const presence = store.getPresence(listing.listingId);
+        const sellerOnline = Boolean(presence && Date.now() - presence.lastSeenMs <= presenceTtlMs);
+        emitToSeller(listing.creatorId, 'request_created', { request });
+        sendJson(res, 201, { request, sellerOnline });
+        return;
+      }
+
+      if (req.method === 'GET' && path === '/api/requests') {
+        const listingId = url.searchParams.get('listingId') ?? undefined;
+        const creatorId = url.searchParams.get('creatorId') ?? undefined;
+        const status = (url.searchParams.get('status') ?? undefined) as
+          | PurchaseRequestStatus
+          | undefined;
+        sendJson(res, 200, {
+          requests: store.listPurchaseRequests({ listingId, creatorId, status }),
         });
         return;
       }
 
-      // 7. Reserve a single-use manual offer for a buyer
-      const reserveMatch = path.match(/^\/api\/listings\/([^/]+)\/offers\/reserve$/);
-      if (req.method === 'POST' && reserveMatch) {
-        const listingId = decodeURIComponent(reserveMatch[1]);
-        const offer = store.reserveManualOffer(listingId);
-        if (!offer) {
-          sendJson(res, 409, { error: 'No manual offers currently available for this listing' });
+      const reqEventsMatch = path.match(/^\/api\/requests\/([^/]+)\/events$/);
+      if (req.method === 'GET' && reqEventsMatch) {
+        const requestId = decodeURIComponent(reqEventsMatch[1]);
+        const current = store.getPurchaseRequest(requestId);
+        if (!current) {
+          sendJson(res, 404, { error: 'Purchase request not found' });
           return;
         }
-        sendJson(res, 200, { offer });
+        res.writeHead(200, {
+          'content-type': 'text/event-stream; charset=utf-8',
+          'cache-control': 'no-cache, no-transform',
+          connection: 'keep-alive',
+          'access-control-allow-origin': '*',
+        });
+        addStream(requestStreams, requestId, res);
+        writeSseEvent(res, 'request_updated', { request: current });
+        req.on('close', () => {
+          removeStream(requestStreams, requestId, res);
+        });
         return;
       }
 
-      // 8. Register & query manual/tracked orders
-      if (req.method === 'POST' && path === '/api/orders') {
+      const reqOfferMatch = path.match(/^\/api\/requests\/([^/]+)\/offer$/);
+      if (req.method === 'POST' && reqOfferMatch) {
+        const requestId = decodeURIComponent(reqOfferMatch[1]);
+        const existing = store.getPurchaseRequest(requestId);
+        if (!existing) {
+          sendJson(res, 404, { error: 'Purchase request not found' });
+          return;
+        }
+        if (existing.status !== 'requested') {
+          sendJson(res, 409, { error: `Request is already in status '${existing.status}'` });
+          return;
+        }
+        const raw = await readBody(req, 16 * 1024 * 1024);
+        const submission = JSON.parse(raw.toString('utf8')) as SignedMailboxOfferSubmission;
+        if (
+          !submission?.body ||
+          !submission.sealedOfferEnvelope ||
+          !submission.creatorPublicKeyHex ||
+          !submission.signatureHex
+        ) {
+          sendJson(res, 400, { error: 'Missing signed sealed offer submission fields' });
+          return;
+        }
+        if (
+          submission.body.requestId !== requestId ||
+          submission.body.listingId !== existing.listingId
+        ) {
+          sendJson(res, 400, { error: 'Offer submission requestId/listingId mismatch' });
+          return;
+        }
+        const expectedEnvHash = sha256Hex(canonicalJson(submission.sealedOfferEnvelope));
+        if (submission.body.envelopeSha256 !== expectedEnvHash) {
+          sendJson(res, 400, { error: 'envelopeSha256 does not match sealedOfferEnvelope' });
+          return;
+        }
+        const sigCheck = await pqCrypto.verifySignature(
+          submission.creatorPublicKeyHex,
+          canonicalMailboxOfferSubmissionBytes(submission.body),
+          submission.signatureHex,
+        );
+        if (!sigCheck.valid || sigCheck.creator_id !== existing.creatorId) {
+          sendJson(res, 403, { error: 'Invalid ML-DSA-65 creator signature on sealed offer' });
+          return;
+        }
+        // Indexer stores ONLY the opaque ML-KEM-768 envelope — it NEVER sees e, h_t, or k_master!
+        const updated = store.attachSealedOffer(
+          requestId,
+          submission.body.offerId,
+          submission.sealedOfferEnvelope,
+        );
+        if (!updated) {
+          sendJson(res, 409, { error: 'Failed to attach sealed offer' });
+          return;
+        }
+        emitToRequest(updated);
+        sendJson(res, 200, { request: updated });
+        return;
+      }
+
+      const reqFundMatch = path.match(/^\/api\/requests\/([^/]+)\/fund$/);
+      if (req.method === 'POST' && reqFundMatch) {
+        const requestId = decodeURIComponent(reqFundMatch[1]);
+        const existing = store.getPurchaseRequest(requestId);
+        if (!existing) {
+          sendJson(res, 404, { error: 'Purchase request not found' });
+          return;
+        }
         const raw = await readBody(req, 256 * 1024);
         const body = JSON.parse(raw.toString('utf8')) as {
-          listingId: string;
-          offerId: string;
           escrowAddress: string;
           escrowTxId: string;
           escrowVout: number;
@@ -505,26 +742,45 @@ export async function startIndexerServer(
           amountSats: number;
           refundTimeoutBlocks: number;
         };
-        const order = store.createOrder({
-          orderId: randomUUID(),
-          ...body,
-        });
-        sendJson(res, 201, { order });
+        const updated = store.markRequestFunded(requestId, body);
+        if (!updated) {
+          sendJson(res, 409, { error: 'Request cannot be marked funded in current state' });
+          return;
+        }
+        emitToSeller(updated.creatorId, 'request_funded', { request: updated });
+        emitToRequest(updated);
+        sendJson(res, 200, { request: updated });
         return;
       }
 
-      if (req.method === 'GET' && path === '/api/orders') {
-        const listingId = url.searchParams.get('listingId') ?? undefined;
-        sendJson(res, 200, { orders: store.listOrders(listingId) });
+      const reqWaitMatch = path.match(/^\/api\/requests\/([^/]+)\/waiting-confirm$/);
+      if (req.method === 'POST' && reqWaitMatch) {
+        const requestId = decodeURIComponent(reqWaitMatch[1]);
+        const raw = await readBody(req, 64 * 1024);
+        const { statusNote } = JSON.parse(raw.toString('utf8')) as { statusNote?: string };
+        const updated = store.markRequestWaitingConfirm(
+          requestId,
+          statusNote ?? 'Waiting for 1 BCH block confirmation before seller claims escrow…',
+        );
+        if (!updated) {
+          sendJson(res, 404, { error: 'Purchase request not found' });
+          return;
+        }
+        emitToRequest(updated);
+        sendJson(res, 200, { request: updated });
         return;
       }
 
-      const orderClaimMatch = path.match(/^\/api\/orders\/([^/]+)\/claim$/);
-      if (req.method === 'POST' && orderClaimMatch) {
-        const orderId = decodeURIComponent(orderClaimMatch[1]);
-        const order = store.getOrder(orderId);
-        if (!order) {
-          sendJson(res, 404, { error: 'Order not found' });
+      const reqClaimMatch = path.match(/^\/api\/requests\/([^/]+)\/claim$/);
+      if (req.method === 'POST' && reqClaimMatch) {
+        const requestId = decodeURIComponent(reqClaimMatch[1]);
+        const existing = store.getPurchaseRequest(requestId);
+        if (!existing) {
+          sendJson(res, 404, { error: 'Purchase request not found' });
+          return;
+        }
+        if (!existing.hashLockHex) {
+          sendJson(res, 400, { error: 'Request has not been funded with a hashLock yet' });
           return;
         }
         const raw = await readBody(req, 512 * 1024);
@@ -532,29 +788,49 @@ export async function startIndexerServer(
           claimTxId: string;
           claimTxHex: string;
         };
-        const preimage = extractPreimageFromClaimTx(claimTxHex, order.hashLockHex);
+        const preimage = extractPreimageFromClaimTx(claimTxHex, existing.hashLockHex);
         if (!preimage) {
-          sendJson(res, 400, { error: 'claimTxHex does not reveal preimage matching order hashLock' });
+          sendJson(res, 400, {
+            error: 'claimTxHex does not reveal preimage matching request hashLock',
+          });
           return;
         }
-        const updated = store.markOrderClaimed(orderId, claimTxId, claimTxHex);
-        sendJson(res, 200, { order: updated });
+        const updated = store.markRequestClaimed(requestId, claimTxId, claimTxHex);
+        if (!updated) {
+          sendJson(res, 404, { error: 'Purchase request not found' });
+          return;
+        }
+        emitToRequest(updated);
+        sendJson(res, 200, { request: updated });
         return;
       }
 
-      const orderRefundMatch = path.match(/^\/api\/orders\/([^/]+)\/refund$/);
-      if (req.method === 'POST' && orderRefundMatch) {
-        const orderId = decodeURIComponent(orderRefundMatch[1]);
+      const reqRefundMatch = path.match(/^\/api\/requests\/([^/]+)\/refund$/);
+      if (req.method === 'POST' && reqRefundMatch) {
+        const requestId = decodeURIComponent(reqRefundMatch[1]);
         const raw = await readBody(req, 64 * 1024);
         const { refundTxId } = raw.length
           ? (JSON.parse(raw.toString('utf8')) as { refundTxId?: string })
           : { refundTxId: undefined };
-        const updated = store.markOrderRefunded(orderId, refundTxId);
+        const updated = store.markRequestRefunded(requestId, refundTxId);
         if (!updated) {
-          sendJson(res, 404, { error: 'Order not found' });
+          sendJson(res, 404, { error: 'Purchase request not found' });
           return;
         }
-        sendJson(res, 200, { order: updated });
+        emitToRequest(updated);
+        sendJson(res, 200, { request: updated });
+        return;
+      }
+
+      const reqSingleMatch = path.match(/^\/api\/requests\/([^/]+)$/);
+      if (req.method === 'GET' && reqSingleMatch) {
+        const requestId = decodeURIComponent(reqSingleMatch[1]);
+        const found = store.getPurchaseRequest(requestId);
+        if (!found) {
+          sendJson(res, 404, { error: 'Purchase request not found' });
+          return;
+        }
+        sendJson(res, 200, { request: found });
         return;
       }
 
@@ -562,7 +838,12 @@ export async function startIndexerServer(
       if (req.method === 'POST' && path === '/api/reports') {
         const raw = await readBody(req, 128 * 1024);
         const report = JSON.parse(raw.toString('utf8')) as ProofOfPurchaseReport;
-        if (!report.listingId || !report.escrowTxId || !report.buyerBchPubkeyHex || !report.buyerSignatureHex) {
+        if (
+          !report.listingId ||
+          !report.escrowTxId ||
+          !report.buyerBchPubkeyHex ||
+          !report.buyerSignatureHex
+        ) {
           sendJson(res, 400, { error: 'Incomplete Proof-of-Purchase defect report' });
           return;
         }
@@ -571,7 +852,9 @@ export async function startIndexerServer(
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           if (msg.includes('UNIQUE')) {
-            sendJson(res, 409, { error: 'A Proof-of-Purchase defect report already exists for this escrow.' });
+            sendJson(res, 409, {
+              error: 'A Proof-of-Purchase defect report already exists for this escrow.',
+            });
             return;
           }
           throw err;
@@ -611,6 +894,27 @@ export async function startIndexerServer(
     store,
     blobs,
     close: async () => {
+      clearInterval(sseKeepAlive);
+      for (const set of sellerStreams.values()) {
+        for (const r of set) {
+          try {
+            r.end();
+          } catch {
+            // ignore
+          }
+        }
+      }
+      for (const set of requestStreams.values()) {
+        for (const r of set) {
+          try {
+            r.end();
+          } catch {
+            // ignore
+          }
+        }
+      }
+      sellerStreams.clear();
+      requestStreams.clear();
       await new Promise<void>((resolve) => server.close(() => resolve()));
       store.close();
     },

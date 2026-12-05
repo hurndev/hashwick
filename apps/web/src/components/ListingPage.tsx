@@ -16,7 +16,6 @@ import {
   Lock,
   Pause,
   Play,
-  RefreshCw,
   RotateCcw,
   ShieldCheck,
   X,
@@ -36,13 +35,17 @@ import {
   WALLET_BRIDGE_URL,
   claimRefundLive,
   computeEscrowAddressLive,
+  createPurchaseRequestLive,
   extractPreimageLive,
   fetchEscrowStatusLive,
   fetchEscrowUtxosLive,
+  fetchPurchaseRequestLive,
+  markRequestFundedLive,
   submitDefectReportLive,
   type LiveEscrowStatus,
+  type LivePurchaseRequest,
 } from '../lib/liveApi';
-import { bytesToHex, wasmCrypto, type WasmSealedEnvelope } from '../lib/wasmCrypto';
+import { bytesToHex, wasmCrypto } from '../lib/wasmCrypto';
 import { CoverArt } from './CoverArt';
 import { CopyableHash } from './CopyableHash';
 import { QrCodeSvg } from './QrCodeSvg';
@@ -62,6 +65,7 @@ interface ListingPageProps {
 type CheckoutStage =
   | 'browse'
   | 'negotiating'
+  | 'requested'
   | 'funding'
   | 'waiting_confirm'
   | 'settling'
@@ -70,8 +74,10 @@ type CheckoutStage =
 
 interface LiveSwapArtifacts {
   isOnChainChipnet: boolean;
+  requestId?: string;
+  buyerKemEncapsKeyHex?: string;
+  buyerKemDecapsKeyHex?: string;
   offerId?: string;
-  orderId?: string;
   escrowAddress: string;
   buyerPrivkeyHex?: string;
   buyerPubkeyHex?: string;
@@ -113,7 +119,6 @@ export const ListingPage: React.FC<ListingPageProps> = ({
   const [waitingConfirmReason, setWaitingConfirmReason] = useState<string | null>(
     resumeSwap?.lastNote ?? null,
   );
-  const [retryingClaim, setRetryingClaim] = useState(false);
   const [escrowStatus, setEscrowStatus] = useState<LiveEscrowStatus | null>(null);
   const [refundBusy, setRefundBusy] = useState(false);
   const [refundAddressInput, setRefundAddressInput] = useState(defaultRefundAddress);
@@ -127,7 +132,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
   const [reportBusy, setReportBusy] = useState(false);
   const [reportNote, setReportNote] = useState<string | null>(null);
 
-  const claimInFlightRef = useRef(false);
+  const unsealInFlightRef = useRef(false);
 
   const { fulfillment } = listing;
   const escrowAddressDisplay = liveSwap?.escrowAddress ?? resumeSwap?.escrowAddress ?? '';
@@ -137,12 +142,13 @@ export const ListingPage: React.FC<ListingPageProps> = ({
 
   const persistSwap = useCallback(
     (swap: LiveSwapArtifacts, nextStatus: StoredBuyerSwap['status'], lastNote?: string) => {
-      if (!swap.isOnChainChipnet || !swap.offerId || !swap.buyerPrivkeyHex || !swap.buyerPubkeyHex) {
+      const swapKey = swap.requestId ?? swap.offerId;
+      if (!swap.isOnChainChipnet || !swapKey) {
         return;
       }
-      const existing = loadBuyerVault().swaps.find((s) => s.id === swap.offerId);
+      const existing = loadBuyerVault().swaps.find((s) => s.id === swapKey);
       upsertBuyerSwap({
-        id: swap.offerId,
+        id: swapKey,
         listingId: listing.id,
         listingTitle: listing.title,
         creatorName: listing.creatorName,
@@ -150,12 +156,14 @@ export const ListingPage: React.FC<ListingPageProps> = ({
         priceSats: Math.round(listing.priceBch * 1e8),
         priceBch: listing.priceBch,
         fulfillmentKind: fulfillment.kind,
-        offerId: swap.offerId,
-        orderId: swap.orderId,
-        daemonEndpoint: listing.protocol.daemonEndpoint,
+        requestId: swap.requestId,
+        buyerKemEncapsKeyHex: swap.buyerKemEncapsKeyHex,
+        buyerKemDecapsKeyHex: swap.buyerKemDecapsKeyHex,
+        offerId: swap.offerId ?? '',
+        daemonEndpoint: null,
         escrowAddress: swap.escrowAddress,
-        buyerPrivKeyHex: swap.buyerPrivkeyHex,
-        buyerPubKeyHex: swap.buyerPubkeyHex,
+        buyerPrivKeyHex: swap.buyerPrivkeyHex ?? '',
+        buyerPubKeyHex: swap.buyerPubkeyHex ?? '',
         sellerPubKeyHex: swap.sellerPubkeyHex ?? '',
         hashLockHex: swap.hTHex,
         wrappedKeyHex: swap.eHex,
@@ -180,6 +188,83 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     [fulfillment.kind, fulfillment.refundTimeoutBlocks, listing, onVaultChange],
   );
 
+  // Unseal a blind ML-KEM-768 offer envelope from the indexer mailbox, verify PQ pi_wrap in WASM,
+  // download encrypted C before paying, and compute deterministic P2SH32 escrow address.
+  const unsealAndVerifyOffer = useCallback(
+    async (
+      req: LivePurchaseRequest,
+      buyerKemDecapsKeyHex: string,
+      buyerKemEncapsKeyHex?: string,
+    ): Promise<LiveSwapArtifacts> => {
+      if (!req.sealedOfferEnvelope) {
+        throw new Error('Sealed offer envelope not attached yet');
+      }
+      const openedBytes = await wasmCrypto.openEnvelope(
+        buyerKemDecapsKeyHex,
+        req.sealedOfferEnvelope,
+      );
+      const signedOffer = JSON.parse(new TextDecoder().decode(openedBytes)) as {
+        body: {
+          offerId: string;
+          hashLockHex: string;
+          wrappedKeyHex: string;
+          piWrapHex: string;
+          sellerBchPubkeyHex: string;
+          priceSats: number;
+          refundTimeoutBlocks: number;
+        };
+      };
+
+      const t0 = performance.now();
+      const verified = await wasmCrypto.verifyWrap({
+        hTHex: signedOffer.body.hashLockHex,
+        hMasterHex: listing.protocol.masterKeyCommitment,
+        eHex: signedOffer.body.wrappedKeyHex,
+        piWrapHex: signedOffer.body.piWrapHex,
+      });
+      const verifyMs = Math.round(performance.now() - t0);
+      if (!verified) {
+        throw new Error('Seller PQ pi_wrap proof failed verification!');
+      }
+
+      const vault = loadBuyerVault();
+      const buyerKp = await deriveBuyerSwapKeypair(vault.seedHex, signedOffer.body.offerId);
+
+      const addrJson = await computeEscrowAddressLive({
+        buyerPubkeyHex: buyerKp.publicKeyHex,
+        sellerPubkeyHex: signedOffer.body.sellerBchPubkeyHex,
+        hashLockHex: signedOffer.body.hashLockHex,
+        refundTimeoutBlocks: signedOffer.body.refundTimeoutBlocks,
+      });
+
+      const ctResp = await fetch(listing.protocol.ipfsCid);
+      if (!ctResp.ok) {
+        throw new Error(`Could not download encrypted archive from mirror (${ctResp.status})`);
+      }
+      const ctBytes = new Uint8Array(await ctResp.arrayBuffer());
+
+      return {
+        isOnChainChipnet: true,
+        requestId: req.requestId,
+        buyerKemEncapsKeyHex,
+        buyerKemDecapsKeyHex,
+        offerId: signedOffer.body.offerId,
+        escrowAddress: addrJson.escrowAddress,
+        buyerPrivkeyHex: buyerKp.privateKeyHex,
+        buyerPubkeyHex: buyerKp.publicKeyHex,
+        sellerPubkeyHex: signedOffer.body.sellerBchPubkeyHex,
+        ciphertextHex: bytesToHex(ctBytes),
+        hMasterHex: listing.protocol.masterKeyCommitment,
+        hTHex: signedOffer.body.hashLockHex,
+        eHex: signedOffer.body.wrappedKeyHex,
+        proofBytesKb: Math.round(signedOffer.body.piWrapHex.length / 2048),
+        verifyMs,
+        verified,
+      };
+    },
+    [listing.protocol.ipfsCid, listing.protocol.masterKeyCommitment],
+  );
+
   // Hydrate resumed swap from browser vault
   useEffect(() => {
     if (!resumeSwap) return;
@@ -187,7 +272,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     (async () => {
       try {
         let ctHex = '';
-        if (resumeSwap.ciphertextUrl) {
+        if (resumeSwap.status !== 'requested' && resumeSwap.ciphertextUrl) {
           const ctResp = await fetch(resumeSwap.ciphertextUrl);
           if (ctResp.ok) {
             ctHex = bytesToHex(new Uint8Array(await ctResp.arrayBuffer()));
@@ -196,12 +281,14 @@ export const ListingPage: React.FC<ListingPageProps> = ({
         if (cancelled) return;
         setLiveSwap({
           isOnChainChipnet: true,
-          offerId: resumeSwap.offerId,
-          orderId: resumeSwap.orderId,
+          requestId: resumeSwap.requestId ?? resumeSwap.id,
+          buyerKemEncapsKeyHex: resumeSwap.buyerKemEncapsKeyHex,
+          buyerKemDecapsKeyHex: resumeSwap.buyerKemDecapsKeyHex,
+          offerId: resumeSwap.offerId || undefined,
           escrowAddress: resumeSwap.escrowAddress,
-          buyerPrivkeyHex: resumeSwap.buyerPrivKeyHex,
-          buyerPubkeyHex: resumeSwap.buyerPubKeyHex,
-          sellerPubkeyHex: resumeSwap.sellerPubKeyHex,
+          buyerPrivkeyHex: resumeSwap.buyerPrivKeyHex || undefined,
+          buyerPubkeyHex: resumeSwap.buyerPubKeyHex || undefined,
+          sellerPubkeyHex: resumeSwap.sellerPubKeyHex || undefined,
           fundTxId: resumeSwap.fundTxId,
           fundVout: resumeSwap.fundVout,
           claimTxId: resumeSwap.claimTxId,
@@ -213,7 +300,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
           preimageTHex: resumeSwap.preimageTHex,
           proofBytesKb: 82,
           verifyMs: 0,
-          verified: true,
+          verified: resumeSwap.status !== 'requested',
         });
         setStage(resumeSwap.status);
       } catch (err) {
@@ -235,7 +322,11 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     return () => window.clearInterval(timer);
   }, [playingTrack]);
 
-  // Run REAL in-browser WebAssembly PQ crypto (ML-KEM-768 + AES-256-GCM + 128-bit KKW pi_wrap)!
+  // Unified Blind PQ-Sealed Mailbox negotiation:
+  //   1) Generate ephemeral ML-KEM-768 keypair in WASM
+  //   2) Post public key to blind indexer mailbox (0 BCH locked)
+  //   3) If seller's lightweight outbound server is online -> receives sealed offer in <1s -> funding
+  //   4) If seller is offline -> gracefully enters 'requested' stage and unlocks automatically when approved
   useEffect(() => {
     if (stage !== 'negotiating') return;
     let cancelled = false;
@@ -244,96 +335,59 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     (async () => {
       try {
         if (liveMode) {
-          let signedOffer: {
-            body: {
-              offerId: string;
-              hashLockHex: string;
-              wrappedKeyHex: string;
-              piWrapHex: string;
-              sellerBchPubkeyHex: string;
-              priceSats: number;
-              refundTimeoutBlocks: number;
-            };
-          };
+          const kem = await wasmCrypto.generateKem();
+          const { request, sellerOnline } = await createPurchaseRequestLive(
+            listing.id,
+            kem.encaps_key_hex,
+          );
+          if (cancelled) return;
 
-          if (fulfillment.usesServer && listing.protocol.daemonEndpoint) {
-            const kem = await wasmCrypto.generateKem();
-            const res = await fetch(`${listing.protocol.daemonEndpoint}/purchase`, {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({
-                listingId: listing.id,
-                buyerKemEncapsKeyHex: kem.encaps_key_hex,
-              }),
-            });
-            const data = (await res.json()) as {
-              sealed?: boolean;
-              envelope?: WasmSealedEnvelope;
-              error?: string;
-            };
-            if (!res.ok || !data.envelope) {
-              throw new Error(data.error ?? `Daemon /purchase failed (${res.status})`);
-            }
-            const openedBytes = await wasmCrypto.openEnvelope(kem.decaps_key_hex, data.envelope);
-            signedOffer = JSON.parse(new TextDecoder().decode(openedBytes));
-          } else {
-            const res = await fetch(`${INDEXER_URL}/api/listings/${listing.id}/offers/reserve`, {
-              method: 'POST',
-            });
-            const data = (await res.json()) as { offer?: typeof signedOffer; error?: string };
-            if (!res.ok || !data.offer) {
-              throw new Error(data.error ?? `No manual offers left (${res.status})`);
-            }
-            signedOffer = data.offer;
-          }
-
-          const t0 = performance.now();
-          const verified = await wasmCrypto.verifyWrap({
-            hTHex: signedOffer.body.hashLockHex,
+          const pendingSwap: LiveSwapArtifacts = {
+            isOnChainChipnet: true,
+            requestId: request.requestId,
+            buyerKemEncapsKeyHex: kem.encaps_key_hex,
+            buyerKemDecapsKeyHex: kem.decaps_key_hex,
+            escrowAddress: '',
+            ciphertextHex: '',
             hMasterHex: listing.protocol.masterKeyCommitment,
-            eHex: signedOffer.body.wrappedKeyHex,
-            piWrapHex: signedOffer.body.piWrapHex,
-          });
-          const verifyMs = Math.round(performance.now() - t0);
-          if (!verified) {
-            throw new Error('Seller PQ pi_wrap proof failed verification!');
+            hTHex: '',
+            eHex: '',
+            proofBytesKb: 0,
+            verifyMs: 0,
+            verified: false,
+          };
+          setLiveSwap(pendingSwap);
+          persistSwap(pendingSwap, 'requested', 'Waiting for seller to seal PQ offer');
+          if (onRefreshLive) void onRefreshLive();
+
+          if (!sellerOnline) {
+            setStage('requested');
+            return;
           }
 
-          const vault = loadBuyerVault();
-          const buyerKp = await deriveBuyerSwapKeypair(vault.seedHex, signedOffer.body.offerId);
-
-          const addrJson = await computeEscrowAddressLive({
-            buyerPubkeyHex: buyerKp.publicKeyHex,
-            sellerPubkeyHex: signedOffer.body.sellerBchPubkeyHex,
-            hashLockHex: signedOffer.body.hashLockHex,
-            refundTimeoutBlocks: signedOffer.body.refundTimeoutBlocks,
-          });
-
-          const ctResp = await fetch(listing.protocol.ipfsCid);
-          if (!ctResp.ok) {
-            throw new Error(`Could not download encrypted archive from mirror (${ctResp.status})`);
+          // Seller's outbound server is online: wait briefly for instant sealed offer (~200-800ms)
+          const deadline = Date.now() + 8_000;
+          while (!cancelled && Date.now() < deadline) {
+            const latest = await fetchPurchaseRequestLive(request.requestId);
+            if (latest?.status === 'offered' && latest.sealedOfferEnvelope) {
+              const verifiedSwap = await unsealAndVerifyOffer(
+                latest,
+                kem.decaps_key_hex,
+                kem.encaps_key_hex,
+              );
+              if (!cancelled) {
+                setLiveSwap(verifiedSwap);
+                persistSwap(verifiedSwap, 'funding');
+                setStage('funding');
+              }
+              return;
+            }
+            await new Promise((r) => setTimeout(r, 250));
           }
-          const ctBytes = new Uint8Array(await ctResp.arrayBuffer());
 
+          // Seller server went offline mid-request -> seamlessly fall back to manual approval wait
           if (!cancelled) {
-            const swapObj: LiveSwapArtifacts = {
-              isOnChainChipnet: true,
-              offerId: signedOffer.body.offerId,
-              escrowAddress: addrJson.escrowAddress,
-              buyerPrivkeyHex: buyerKp.privateKeyHex,
-              buyerPubkeyHex: buyerKp.publicKeyHex,
-              sellerPubkeyHex: signedOffer.body.sellerBchPubkeyHex,
-              ciphertextHex: bytesToHex(ctBytes),
-              hMasterHex: listing.protocol.masterKeyCommitment,
-              hTHex: signedOffer.body.hashLockHex,
-              eHex: signedOffer.body.wrappedKeyHex,
-              proofBytesKb: Math.round(signedOffer.body.piWrapHex.length / 2048),
-              verifyMs,
-              verified,
-            };
-            setLiveSwap(swapObj);
-            persistSwap(swapObj, 'funding');
-            setStage('funding');
+            setStage('requested');
           }
           return;
         }
@@ -405,145 +459,116 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [stage, listing, liveMode, fulfillment.usesServer, persistSwap]);
+  }, [stage, listing, liveMode, onRefreshLive, persistSwap, unsealAndVerifyOffer]);
 
-  const requestAutomatedClaim = useCallback(
-    async (swap: LiveSwapArtifacts, fundTxId: string, fundVout = 0, manual = false) => {
-      if (!swap.isOnChainChipnet || !listing.protocol.daemonEndpoint) return;
-      if (claimInFlightRef.current) return;
-      claimInFlightRef.current = true;
-      if (manual) setRetryingClaim(true);
+  // While waiting in 'requested' (seller offline), listen via SSE + polling for sealed offer arrival!
+  useEffect(() => {
+    if (
+      stage !== 'requested' ||
+      !liveSwap?.isOnChainChipnet ||
+      !liveSwap.requestId ||
+      !liveSwap.buyerKemDecapsKeyHex
+    ) {
+      return;
+    }
+    let cancelled = false;
+    const reqId = liveSwap.requestId;
+    const decapsHex = liveSwap.buyerKemDecapsKeyHex;
+    const encapsHex = liveSwap.buyerKemEncapsKeyHex;
+
+    const handleOffered = async (req: LivePurchaseRequest) => {
+      if (cancelled || unsealInFlightRef.current) return;
+      if (req.status !== 'offered' || !req.sealedOfferEnvelope) return;
+      unsealInFlightRef.current = true;
       try {
-        const claimRes = await fetch(`${listing.protocol.daemonEndpoint}/escrow`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            offerId: swap.offerId,
-            buyerPubkeyHex: swap.buyerPubkeyHex,
-            escrowTxId: fundTxId,
-          }),
-        });
-        const claimJson = (await claimRes.json()) as {
-          status?: string;
-          claimTxId?: string;
-          claimTxHex?: string;
-          message?: string;
-          reason?: string;
-          retryable?: boolean;
-          error?: string;
-        };
-
-        if (claimRes.status === 202 || claimJson.status === 'waiting_confirmation') {
-          const note =
-            claimJson.message ??
-            claimJson.reason ??
-            'Waiting for 1 BCH block confirmation before seller claims escrow…';
-          const updatedSwap: LiveSwapArtifacts = { ...swap, fundTxId, fundVout };
-          setLiveSwap(updatedSwap);
-          setWaitingConfirmReason(note);
-          setWasmError(null);
-          setStage('waiting_confirm');
-          persistSwap(updatedSwap, 'waiting_confirm', note);
-          return;
+        const verifiedSwap = await unsealAndVerifyOffer(req, decapsHex, encapsHex);
+        if (!cancelled) {
+          setLiveSwap(verifiedSwap);
+          persistSwap(verifiedSwap, 'funding');
+          setStage('funding');
         }
-
-        if (!claimRes.ok || claimJson.status !== 'claimed' || !claimJson.claimTxHex) {
-          throw new Error(claimJson.error ?? `Daemon claim returned ${claimRes.status}`);
-        }
-
-        const preimageTHex = await extractPreimageLive({
-          claimTxHex: claimJson.claimTxHex,
-          hashLockHex: swap.hTHex,
-        });
-        const unlockedSwap: LiveSwapArtifacts = {
-          ...swap,
-          fundTxId,
-          fundVout,
-          claimTxId: claimJson.claimTxId,
-          preimageTHex,
-        };
-        setLiveSwap(unlockedSwap);
-        setWaitingConfirmReason(null);
-        setWasmError(null);
-        setStage('unlocked');
-        persistSwap(unlockedSwap, 'unlocked');
-        if (onRefreshLive) void onRefreshLive();
       } catch (err) {
-        setWasmError(err instanceof Error ? err.message : String(err));
+        if (!cancelled) {
+          setWasmError(err instanceof Error ? err.message : String(err));
+        }
       } finally {
-        claimInFlightRef.current = false;
-        if (manual) setRetryingClaim(false);
+        unsealInFlightRef.current = false;
       }
-    },
-    [listing.protocol.daemonEndpoint, onRefreshLive, persistSwap],
-  );
+    };
+
+    const pollOnce = async () => {
+      const latest = await fetchPurchaseRequestLive(reqId);
+      if (latest) void handleOffered(latest);
+    };
+    void pollOnce();
+    const timer = window.setInterval(() => void pollOnce(), 2500);
+
+    let es: EventSource | null = null;
+    try {
+      es = new EventSource(`${INDEXER_URL}/api/requests/${encodeURIComponent(reqId)}/events`);
+      es.addEventListener('request_updated', (ev) => {
+        try {
+          const parsed = JSON.parse((ev as MessageEvent).data) as {
+            request?: LivePurchaseRequest;
+          };
+          if (parsed.request) void handleOffered(parsed.request);
+        } catch {
+          // ignore malformed SSE payload
+        }
+      });
+    } catch {
+      // fallback to polling
+    }
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      es?.close();
+    };
+  }, [
+    stage,
+    liveSwap?.isOnChainChipnet,
+    liveSwap?.requestId,
+    liveSwap?.buyerKemDecapsKeyHex,
+    liveSwap?.buyerKemEncapsKeyHex,
+    persistSwap,
+    unsealAndVerifyOffer,
+  ]);
 
   const completeAfterFunding = useCallback(
     async (fundTxId: string, fundVout = 0) => {
-      if (!liveSwap?.isOnChainChipnet) return;
+      if (!liveSwap?.isOnChainChipnet || !liveSwap.requestId || !liveSwap.buyerPubkeyHex) return;
       const amountSats = Math.round(listing.priceBch * 1e8);
       const fundedSwap: LiveSwapArtifacts = { ...liveSwap, fundTxId, fundVout };
       setLiveSwap(fundedSwap);
       setStage('settling');
       persistSwap(fundedSwap, 'settling');
 
-      if (fulfillment.usesServer && listing.protocol.daemonEndpoint) {
-        await new Promise((r) => setTimeout(r, 900));
-        await requestAutomatedClaim(fundedSwap, fundTxId, fundVout);
-      } else {
-        const orderRes = await fetch(`${INDEXER_URL}/api/orders`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            listingId: listing.id,
-            offerId: liveSwap.offerId,
-            escrowAddress: liveSwap.escrowAddress,
-            escrowTxId: fundTxId,
-            escrowVout: fundVout,
-            buyerPubkeyHex: liveSwap.buyerPubkeyHex,
-            hashLockHex: liveSwap.hTHex,
-            amountSats,
-            refundTimeoutBlocks: fulfillment.refundTimeoutBlocks,
-          }),
+      try {
+        await markRequestFundedLive(liveSwap.requestId, {
+          escrowAddress: liveSwap.escrowAddress,
+          escrowTxId: fundTxId,
+          escrowVout: fundVout,
+          buyerPubkeyHex: liveSwap.buyerPubkeyHex,
+          hashLockHex: liveSwap.hTHex,
+          amountSats,
+          refundTimeoutBlocks: fulfillment.refundTimeoutBlocks,
         });
-        const orderJson = (await orderRes.json()) as { order: { orderId: string } };
-        const manualSwap: LiveSwapArtifacts = {
-          ...fundedSwap,
-          orderId: orderJson.order.orderId,
-        };
-        setLiveSwap(manualSwap);
-        persistSwap(manualSwap, 'settling');
         if (onRefreshLive) void onRefreshLive();
+      } catch (err) {
+        setWasmError(err instanceof Error ? err.message : String(err));
       }
     },
     [
       fulfillment.refundTimeoutBlocks,
-      fulfillment.usesServer,
-      listing.id,
       listing.priceBch,
-      listing.protocol.daemonEndpoint,
       liveSwap,
       onRefreshLive,
       persistSwap,
-      requestAutomatedClaim,
     ],
   );
 
-  useEffect(() => {
-    if (
-      stage !== 'waiting_confirm' ||
-      !liveSwap?.isOnChainChipnet ||
-      !liveSwap.fundTxId ||
-      !fulfillment.usesServer
-    ) {
-      return;
-    }
-    const timer = window.setInterval(() => {
-      void requestAutomatedClaim(liveSwap, liveSwap.fundTxId!, liveSwap.fundVout ?? 0);
-    }, 10_000);
-    return () => window.clearInterval(timer);
-  }, [stage, liveSwap, fulfillment.usesServer, requestAutomatedClaim]);
-
+  // Poll on-chain escrow confirmation depth for CSV refund timer
   useEffect(() => {
     if (
       (stage !== 'settling' && stage !== 'waiting_confirm') ||
@@ -575,41 +600,86 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     fulfillment.refundTimeoutBlocks,
   ]);
 
+  // Unified settlement watcher (SSE + polling): works identically whether the seller's outbound
+  // server claims automatically in ~4s OR the seller claims manually in Seller Dashboard!
   useEffect(() => {
-    if (stage !== 'settling' || !liveSwap?.isOnChainChipnet || !liveSwap.orderId) return;
+    if (
+      (stage !== 'settling' && stage !== 'waiting_confirm') ||
+      !liveSwap?.isOnChainChipnet ||
+      !liveSwap.requestId
+    ) {
+      return;
+    }
     let cancelled = false;
-    const interval = window.setInterval(async () => {
-      try {
-        const res = await fetch(`${INDEXER_URL}/api/orders?listingId=${listing.id}`);
-        if (!res.ok) return;
-        const json = (await res.json()) as {
-          orders: Array<{ orderId: string; status: string; claimTxId?: string; claimTxHex?: string }>;
-        };
-        const found = json.orders.find((o) => o.orderId === liveSwap.orderId);
-        if (found?.status === 'claimed' && found.claimTxHex && !cancelled) {
+    const reqId = liveSwap.requestId;
+
+    const applyUpdate = async (found: LivePurchaseRequest) => {
+      if (cancelled) return;
+      if (found.status === 'waiting_confirm') {
+        const note =
+          found.statusNote ??
+          'Waiting for 1 BCH block confirmation (~10 min) before seller claims escrow…';
+        setWaitingConfirmReason(note);
+        setStage('waiting_confirm');
+        persistSwap(liveSwap, 'waiting_confirm', note);
+        return;
+      }
+      if (found.status === 'claimed' && found.claimTxHex) {
+        try {
           const preimageTHex = await extractPreimageLive({
             claimTxHex: found.claimTxHex,
             hashLockHex: liveSwap.hTHex,
           });
+          if (cancelled) return;
           const nextSwap: LiveSwapArtifacts = {
             ...liveSwap,
-            claimTxId: found.claimTxId,
+            claimTxId: found.claimTxId ?? undefined,
             preimageTHex,
           };
           setLiveSwap(nextSwap);
+          setWaitingConfirmReason(null);
+          setWasmError(null);
           setStage('unlocked');
           persistSwap(nextSwap, 'unlocked');
           if (onRefreshLive) void onRefreshLive();
+        } catch (err) {
+          if (!cancelled) {
+            setWasmError(err instanceof Error ? err.message : String(err));
+          }
         }
-      } catch {
-        // ignore transient poll errors
       }
-    }, 2500);
+    };
+
+    const pollOnce = async () => {
+      const latest = await fetchPurchaseRequestLive(reqId);
+      if (latest) void applyUpdate(latest);
+    };
+    void pollOnce();
+    const interval = window.setInterval(() => void pollOnce(), 2500);
+
+    let es: EventSource | null = null;
+    try {
+      es = new EventSource(`${INDEXER_URL}/api/requests/${encodeURIComponent(reqId)}/events`);
+      es.addEventListener('request_updated', (ev) => {
+        try {
+          const parsed = JSON.parse((ev as MessageEvent).data) as {
+            request?: LivePurchaseRequest;
+          };
+          if (parsed.request) void applyUpdate(parsed.request);
+        } catch {
+          // ignore
+        }
+      });
+    } catch {
+      // fallback to polling
+    }
+
     return () => {
       cancelled = true;
       window.clearInterval(interval);
+      es?.close();
     };
-  }, [stage, liveSwap, listing.id, onRefreshLive, persistSwap]);
+  }, [stage, liveSwap, onRefreshLive, persistSwap]);
 
   useEffect(() => {
     if (
@@ -748,7 +818,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
         refundTimeoutBlocks: fulfillment.refundTimeoutBlocks,
         refundAddress: refundAddressInput.trim() || undefined,
         fundTxId: liveSwap.fundTxId,
-        orderId: liveSwap.orderId,
+        requestId: liveSwap.requestId,
       });
       const refundedSwap: LiveSwapArtifacts = {
         ...liveSwap,
@@ -766,8 +836,9 @@ export const ListingPage: React.FC<ListingPageProps> = ({
   };
 
   const handleDownloadRecoveryReceipt = () => {
-    if (!liveSwap?.isOnChainChipnet || !liveSwap.offerId || !liveSwap.buyerPrivkeyHex) return;
-    const saved = loadBuyerVault().swaps.find((s) => s.id === liveSwap.offerId);
+    const key = liveSwap?.requestId ?? liveSwap?.offerId;
+    if (!liveSwap?.isOnChainChipnet || !key) return;
+    const saved = loadBuyerVault().swaps.find((s) => s.id === key);
     if (!saved) return;
     const json = exportRecoveryReceiptJson(saved);
     const blob = new Blob([json], { type: 'application/json' });
@@ -984,7 +1055,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                   className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-xl px-6 py-3 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] transition-colors cursor-pointer"
                 >
                   <Lock className="h-4 w-4" />
-                  Buy with BCH
+                  {fulfillment.usesServer ? 'Buy with BCH' : 'Request Purchase'}
                 </button>
               )}
             </div>
@@ -1040,6 +1111,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                 ].map((step, idx) => {
                   const order: CheckoutStage[] = [
                     'negotiating',
+                    'requested',
                     'funding',
                     'waiting_confirm',
                     'settling',
@@ -1048,12 +1120,12 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                   ];
                   const currentIdx = order.indexOf(stage);
                   const isDone =
-                    (idx === 0 && currentIdx > 0) ||
-                    (idx === 1 && currentIdx > 3) ||
+                    (idx === 0 && currentIdx > 1) ||
+                    (idx === 1 && currentIdx > 4) ||
                     (idx === 2 && stage === 'unlocked');
                   const isRefund = idx === 2 && stage === 'refunded';
                   const isActive =
-                    (idx === 0 && stage === 'negotiating') ||
+                    (idx === 0 && (stage === 'negotiating' || stage === 'requested')) ||
                     (idx === 1 &&
                       (stage === 'funding' ||
                         stage === 'waiting_confirm' ||
@@ -1094,9 +1166,46 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                   ) : (
                     <p className="font-medium text-[var(--hw-ink)] flex items-center gap-2">
                       <Loader2 className="h-4 w-4 animate-spin text-[var(--hw-accent)] shrink-0" />
-                      Preparing escrow &amp; verifying proof…
+                      Requesting sealed post-quantum offer &amp; verifying proof…
                     </p>
                   )}
+                </div>
+              )}
+
+              {stage === 'requested' && (
+                <div className="py-2 space-y-3.5">
+                  <div className="flex items-center gap-2 text-sm font-semibold text-[var(--hw-warning)]">
+                    <Hourglass className="h-4 w-4 shrink-0" />
+                    Waiting for seller to approve &amp; seal offer
+                  </div>
+                  <p className="text-sm text-[var(--hw-ink-muted)] leading-relaxed">
+                    <strong className="text-[var(--hw-ink)]">Zero BCH is locked yet.</strong> Your
+                    browser sent a one-time post-quantum public key (ML-KEM-768) so the storefront
+                    can never read your decryption key. Once the seller approves (usually{' '}
+                    <strong className="text-[var(--hw-ink)]">{fulfillment.typicalWait}</strong>),
+                    your payment QR will appear automatically here and in{' '}
+                    <strong className="text-[var(--hw-ink)]">Purchases</strong>.
+                  </p>
+                  {wasmError && (
+                    <div className="rounded-xl bg-[var(--hw-warning-soft)] border border-[var(--hw-warning)]/30 px-3.5 py-2.5 text-xs text-[var(--hw-warning)]">
+                      {wasmError}
+                    </div>
+                  )}
+                  <div className="flex flex-wrap items-center gap-3 pt-0.5">
+                    <div className="inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-semibold bg-[var(--hw-warning-soft)] border border-[var(--hw-warning)]/30 text-[var(--hw-warning)]">
+                      <span className="h-2 w-2 rounded-full bg-[var(--hw-warning)] animate-pulse shrink-0" />
+                      Listening for sealed offer…
+                    </div>
+                    {hasDevWallet && (
+                      <button
+                        onClick={() => onOpenSellerDash?.()}
+                        className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-bold bg-[var(--hw-verified)] text-[#09090d] hover:opacity-90 cursor-pointer"
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        Approve in Seller Dashboard
+                      </button>
+                    )}
+                  </div>
                 </div>
               )}
 
@@ -1197,27 +1306,9 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                       </div>
                     </div>
                   )}
-                  <div className="flex flex-wrap items-center gap-2.5">
-                    <button
-                      onClick={() =>
-                        liveSwap?.fundTxId &&
-                        void requestAutomatedClaim(
-                          liveSwap,
-                          liveSwap.fundTxId,
-                          liveSwap.fundVout ?? 0,
-                          true,
-                        )
-                      }
-                      disabled={retryingClaim}
-                      className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-60 cursor-pointer"
-                    >
-                      {retryingClaim ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <RefreshCw className="h-3.5 w-3.5" />
-                      )}
-                      {retryingClaim ? 'Checking…' : 'Check Now'}
-                    </button>
+                  <div className="inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold bg-[var(--hw-accent-soft)] border border-[var(--hw-accent)]/30 text-[var(--hw-accent)]">
+                    <span className="h-2 w-2 rounded-full bg-[var(--hw-accent)] animate-pulse shrink-0" />
+                    Watching for 1 confirmation…
                   </div>
                 </div>
               )}
@@ -1233,23 +1324,8 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                           : 'Payment received — waiting for 1 block confirmation…'}
                       </p>
                       {wasmError && (
-                        <div className="rounded-xl bg-[var(--hw-warning-soft)] border border-[var(--hw-warning)]/30 p-3.5 text-xs text-[var(--hw-warning)] space-y-2">
-                          <div>{wasmError}</div>
-                          {liveSwap?.fundTxId && (
-                            <button
-                              onClick={() =>
-                                void requestAutomatedClaim(
-                                  liveSwap,
-                                  liveSwap.fundTxId!,
-                                  liveSwap.fundVout ?? 0,
-                                  true,
-                                )
-                              }
-                              className="rounded-lg px-3 py-1.5 bg-[var(--hw-surface)] border border-[var(--hw-border)] text-[var(--hw-ink)] font-semibold cursor-pointer"
-                            >
-                              Retry
-                            </button>
-                          )}
+                        <div className="rounded-xl bg-[var(--hw-warning-soft)] border border-[var(--hw-warning)]/30 p-3.5 text-xs text-[var(--hw-warning)]">
+                          {wasmError}
                         </div>
                       )}
                     </>

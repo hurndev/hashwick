@@ -29,15 +29,14 @@ services:
       context: .
     command: ["node", "apps/seller-daemon/dist/cli.js"]
     environment:
-      HASHWICK_HOST: 0.0.0.0
       HASHWICK_NETWORK: ${HASHWICK_NETWORK:-chipnet}
-      HASHWICK_DAEMON_PORT: 4788
-      HASHWICK_DAEMON_PUBLIC_URL: ${HASHWICK_DAEMON_PUBLIC_URL:-http://localhost:4788}
+      HASHWICK_INDEXER_URL: ${HASHWICK_INDEXER_URL:-http://indexer:4787}
+      HASHWICK_DELIVERY_MODE: ${HASHWICK_DELIVERY_MODE:-instant}
       HASHWICK_DSPROOF_WAIT_MS: ${HASHWICK_DSPROOF_WAIT_MS:-3500}
       HASHWICK_PAYOUT_ADDRESS: ${HASHWICK_PAYOUT_ADDRESS:-}
       HASHWICK_DATA_DIR: /data/daemon
-    ports:
-      - "4788:4788"
+    depends_on:
+      - indexer
     volumes:
       - hashwick_data:/data
     restart: unless-stopped

@@ -1,4 +1,5 @@
 import type { CoverVariant, Listing } from '../data/listings';
+import type { WasmSealedEnvelope } from './wasmCrypto';
 
 export const INDEXER_URL =
   (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_HASHWICK_INDEXER_URL ??
@@ -21,24 +22,37 @@ export interface LiveWalletStatus {
   storefrontFeeAddress: string;
   creatorId: string;
   indexerUrl: string;
-  daemonUrl: string;
+  outboundDaemonRunning: boolean;
 }
 
-export interface LiveManualOrder {
-  orderId: string;
+export type LivePurchaseRequestStatus =
+  | 'requested'
+  | 'offered'
+  | 'funded'
+  | 'waiting_confirm'
+  | 'claimed'
+  | 'refunded';
+
+export interface LivePurchaseRequest {
+  requestId: string;
   listingId: string;
-  offerId: string;
-  escrowAddress: string;
-  escrowTxId: string;
-  escrowVout: number;
-  buyerPubkeyHex: string;
-  hashLockHex: string;
-  amountSats: number;
-  refundTimeoutBlocks: number;
-  status: 'funded' | 'claimed' | 'refunded';
+  creatorId: string;
+  buyerKemPubkeyHex: string;
+  status: LivePurchaseRequestStatus;
+  offerId: string | null;
+  sealedOfferEnvelope: WasmSealedEnvelope | null;
+  escrowAddress: string | null;
+  escrowTxId: string | null;
+  escrowVout: number | null;
+  buyerPubkeyHex: string | null;
+  hashLockHex: string | null;
+  amountSats: number | null;
+  refundTimeoutBlocks: number | null;
   claimTxId: string | null;
   claimTxHex: string | null;
+  statusNote: string | null;
   createdAt: string;
+  updatedAt: string;
 }
 
 export interface LiveChainStatus {
@@ -76,7 +90,10 @@ export interface RemoteSignedListingRow {
   anchorTxId: string;
   feePaidSats: number;
   listingSha256: string;
-  availableManualOffers: number;
+  sellerOnline?: boolean;
+  liveFulfillmentMode?: 'instant' | 'next-block' | 'manual';
+  lastHeartbeatAt?: string | null;
+  pendingRequestsCount?: number;
   defectReportCount?: number;
   signedListing: {
     body: {
@@ -139,28 +156,28 @@ export function mapRemoteRowToListing(row: RemoteSignedListingRow, index: number
   const refundAfterLabel = blocksToHoursLabel(b.fulfillment.refundTimeoutBlocks);
   const priceBch = Number((b.priceSats / 1e8).toFixed(6));
   const priceUsd = Number((priceBch * 400).toFixed(2));
-  const mode = b.fulfillment.mode;
+  const mode = row.liveFulfillmentMode ?? (row.sellerOnline ? b.fulfillment.mode : 'manual');
 
   const badgeLabel =
     mode === 'instant'
       ? 'Instant'
       : mode === 'next-block'
         ? '~10 min'
-        : `Usually ${b.fulfillment.typicalWaitLabel.replace(' hours', 'h').replace(' hour', 'h')}`;
+        : `Manual · ${b.fulfillment.typicalWaitLabel.replace(' hours', 'h').replace(' hour', 'h')}`;
 
   const headline =
     mode === 'instant'
       ? 'Instant delivery (~5 seconds)'
       : mode === 'next-block'
         ? 'Automated delivery (~10 min · next block)'
-        : `Manual delivery · usually within ${b.fulfillment.typicalWaitLabel}`;
+        : `Manual approval · usually within ${b.fulfillment.typicalWaitLabel}`;
 
   const explanation =
     mode === 'instant'
-      ? `Live automated Hashwick server (0-conf + DSProof check). Unlocks seconds after Chipnet funding. Auto-refund after ${refundAfterLabel}.`
+      ? `Seller's lightweight outbound server is online (0-conf + DSProof check). Zero port forwarding; storefront never sees your decryption key. Auto-refund after ${refundAfterLabel}.`
       : mode === 'next-block'
-        ? `Live automated Hashwick server (waits 1 BCH Chipnet block). Auto-refund after ${refundAfterLabel}.`
-        : `Manual seller fulfillment (no 24/7 server). ${row.availableManualOffers} pre-signed PQ offer(s) ready. Claim via Seller Dashboard or auto-refund after ${refundAfterLabel}.`;
+        ? `Seller's lightweight outbound server is online (waits 1 BCH block). Storefront never sees your decryption key. Auto-refund after ${refundAfterLabel}.`
+        : `Seller is currently offline. Request purchase with zero BCH locked—once the seller approves & seals your post-quantum offer, pay and unlock. Auto-refund after ${refundAfterLabel}.`;
 
   const knownCover: Record<string, CoverVariant> = {
     'amber-telemetry': 'amber-telemetry',
@@ -347,7 +364,7 @@ export async function claimRefundLive(params: {
   refundTimeoutBlocks: number;
   refundAddress?: string;
   fundTxId?: string;
-  orderId?: string;
+  requestId?: string;
 }): Promise<{ refundTxId: string; refundTxHex: string; refundAddress: string }> {
   const res = await fetch(`${WALLET_BRIDGE_URL}/api/wallet/refund-escrow`, {
     method: 'POST',
@@ -470,39 +487,131 @@ export async function fetchLiveListings(): Promise<RemoteSignedListingRow[] | nu
   }
 }
 
-export async function fetchLiveOrders(): Promise<LiveManualOrder[]> {
+export async function createPurchaseRequestLive(
+  listingId: string,
+  buyerKemPubkeyHex: string,
+): Promise<{ request: LivePurchaseRequest; sellerOnline: boolean }> {
+  const res = await fetch(`${INDEXER_URL}/api/requests`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ listingId, buyerKemPubkeyHex }),
+    signal: AbortSignal.timeout(10_000),
+  });
+  const json = (await res.json()) as {
+    request?: LivePurchaseRequest;
+    sellerOnline?: boolean;
+    error?: string;
+  };
+  if (!res.ok || !json.request) {
+    throw new Error(json.error ?? `Failed to create purchase request (${res.status})`);
+  }
+  return { request: json.request, sellerOnline: Boolean(json.sellerOnline) };
+}
+
+export async function fetchPurchaseRequestLive(
+  requestId: string,
+): Promise<LivePurchaseRequest | null> {
   try {
-    const res = await fetch(`${INDEXER_URL}/api/orders`, {
+    const res = await fetch(`${INDEXER_URL}/api/requests/${encodeURIComponent(requestId)}`, {
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (!res.ok) return null;
+    const json = (await res.json()) as { request: LivePurchaseRequest };
+    return json.request;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchLiveRequests(): Promise<LivePurchaseRequest[]> {
+  try {
+    const res = await fetch(`${INDEXER_URL}/api/requests`, {
       signal: AbortSignal.timeout(8_000),
     });
     if (!res.ok) return [];
-    const json = (await res.json()) as { orders: LiveManualOrder[] };
-    return json.orders;
+    const json = (await res.json()) as { requests: LivePurchaseRequest[] };
+    return json.requests ?? [];
   } catch {
     return [];
   }
 }
 
-export async function fulfillManualOrderLive(orderId: string): Promise<{
-  order: LiveManualOrder;
+export async function markRequestFundedLive(
+  requestId: string,
+  payload: {
+    escrowAddress: string;
+    escrowTxId: string;
+    escrowVout: number;
+    buyerPubkeyHex: string;
+    hashLockHex: string;
+    amountSats: number;
+    refundTimeoutBlocks: number;
+  },
+): Promise<LivePurchaseRequest> {
+  const res = await fetch(`${INDEXER_URL}/api/requests/${encodeURIComponent(requestId)}/fund`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(10_000),
+  });
+  const json = (await res.json()) as { request?: LivePurchaseRequest; error?: string };
+  if (!res.ok || !json.request) {
+    throw new Error(json.error ?? `Failed to record funded escrow (${res.status})`);
+  }
+  return json.request;
+}
+
+export async function toggleOutboundDaemonLive(
+  enabled: boolean,
+): Promise<{ outboundDaemonRunning: boolean }> {
+  const res = await fetch(`${WALLET_BRIDGE_URL}/api/seller/daemon-toggle`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ enabled }),
+    signal: AbortSignal.timeout(10_000),
+  });
+  const json = (await res.json()) as { outboundDaemonRunning?: boolean; error?: string };
+  if (!res.ok || typeof json.outboundDaemonRunning !== 'boolean') {
+    throw new Error(json.error ?? `Failed to toggle seller server (${res.status})`);
+  }
+  return { outboundDaemonRunning: json.outboundDaemonRunning };
+}
+
+export async function approveManualRequestLive(requestId: string): Promise<LivePurchaseRequest> {
+  const res = await fetch(`${WALLET_BRIDGE_URL}/api/seller/approve-request`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ requestId }),
+    signal: AbortSignal.timeout(20_000),
+  });
+  const json = (await res.json()) as { request?: LivePurchaseRequest; error?: string };
+  if (!res.ok || !json.request) {
+    throw new Error(json.error ?? `Approve & seal offer failed (${res.status})`);
+  }
+  return json.request;
+}
+
+export async function claimManualRequestLive(requestId: string): Promise<{
+  request: LivePurchaseRequest;
   claimTxId: string;
   claimTxHex: string;
 }> {
-  const res = await fetch(`${WALLET_BRIDGE_URL}/api/seller/fulfill-manual`, {
+  const res = await fetch(`${WALLET_BRIDGE_URL}/api/seller/claim-request`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ orderId }),
+    body: JSON.stringify({ requestId }),
+    signal: AbortSignal.timeout(25_000),
   });
   const json = (await res.json()) as {
-    order?: LiveManualOrder;
+    request?: LivePurchaseRequest;
     claimTxId?: string;
     claimTxHex?: string;
     error?: string;
   };
-  if (!res.ok || !json.order || !json.claimTxId || !json.claimTxHex) {
-    throw new Error(json.error ?? `Fulfill failed (${res.status})`);
+  if (!res.ok || !json.request || !json.claimTxId || !json.claimTxHex) {
+    throw new Error(json.error ?? `Claim failed (${res.status})`);
   }
-  return { order: json.order, claimTxId: json.claimTxId, claimTxHex: json.claimTxHex };
+  return { request: json.request, claimTxId: json.claimTxId, claimTxHex: json.claimTxHex };
 }
 
 export async function publishListingLive(payload: {
@@ -511,7 +620,7 @@ export async function publishListingLive(payload: {
   description: string;
   category: string;
   priceSats: number;
-  fulfillmentMode: 'instant' | 'next-block' | 'manual';
+  autoSpeed?: 'instant' | 'next-block';
   typicalWaitLabel: string;
   refundTimeoutBlocks: number;
   fileName: string;
@@ -522,6 +631,7 @@ export async function publishListingLive(payload: {
   ciphertextSha256: string;
   hMasterHex: string;
   creatorId: string;
+  sellerOnline?: boolean;
 }> {
   const res = await fetch(`${WALLET_BRIDGE_URL}/api/seller/publish`, {
     method: 'POST',
@@ -534,6 +644,7 @@ export async function publishListingLive(payload: {
     ciphertextSha256?: string;
     hMasterHex?: string;
     creatorId?: string;
+    sellerOnline?: boolean;
     error?: string;
   };
   if (!res.ok || !json.anchorTxId) {
@@ -545,5 +656,6 @@ export async function publishListingLive(payload: {
     ciphertextSha256: string;
     hMasterHex: string;
     creatorId: string;
+    sellerOnline?: boolean;
   };
 }

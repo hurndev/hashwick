@@ -4,13 +4,12 @@ import {
   CheckCircle2,
   Clock,
   FileArchive,
-  Hourglass,
   Loader2,
   Shield,
   Upload,
   Zap,
 } from 'lucide-react';
-import { Category, FulfillmentKind, STOREFRONT_INFO } from '../data/listings';
+import { Category, STOREFRONT_INFO } from '../data/listings';
 import { publishListingLive } from '../lib/liveApi';
 import { wasmCrypto } from '../lib/wasmCrypto';
 import { CopyableHash } from './CopyableHash';
@@ -41,9 +40,9 @@ export const PublishPage: React.FC<PublishPageProps> = ({
   const [subtitle, setSubtitle] = useState('Direct DRM-free master release.');
   const [description, setDescription] = useState('');
   const [priceBch, setPriceBch] = useState('0.00005');
-  const [fulfillmentKind, setFulfillmentKind] = useState<FulfillmentKind>('manual');
+  const [autoSpeed, setAutoSpeed] = useState<'instant' | 'next-block'>('instant');
   const [manualTypicalWait, setManualTypicalWait] = useState('~6 hours');
-  const [maxRefundHours, setMaxRefundHours] = useState('72');
+  const [maxRefundHours, setMaxRefundHours] = useState('48');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [submitted, setSubmitted] = useState(false);
   const [working, setWorking] = useState(false);
@@ -81,15 +80,9 @@ export const PublishPage: React.FC<PublishPageProps> = ({
             `Direct DRM-free digital release anchored on Bitcoin Cash.`,
           category,
           priceSats,
-          fulfillmentMode: fulfillmentKind,
-          typicalWaitLabel:
-            fulfillmentKind === 'instant'
-              ? '~5 seconds'
-              : fulfillmentKind === 'next-block'
-                ? '~10 minutes'
-                : manualTypicalWait,
-          refundTimeoutBlocks:
-            fulfillmentKind === 'manual' ? Number(maxRefundHours) * 6 : 144,
+          autoSpeed,
+          typicalWaitLabel: manualTypicalWait,
+          refundTimeoutBlocks: Number(maxRefundHours) * 6,
           fileName,
           fileContentBase64: btoa(bin),
         });
@@ -192,11 +185,8 @@ export const PublishPage: React.FC<PublishPageProps> = ({
             <div className="font-mono-code">
               <span className="text-[var(--hw-ink-faint)]">Delivery: </span>
               <span className="text-[var(--hw-ink)]">
-                {fulfillmentKind === 'manual'
-                  ? `Manual (${manualTypicalWait}, refund ${maxRefundHours}h)`
-                  : fulfillmentKind === 'instant'
-                    ? 'Instant 0-conf'
-                    : 'Next block (1-conf)'}
+                {autoSpeed === 'instant' ? 'Instant 0-conf' : 'Next block (1-conf)'} when server is
+                online · Manual ({manualTypicalWait}) when offline · Refund {maxRefundHours}h
               </span>
             </div>
           </div>
@@ -323,37 +313,40 @@ export const PublishPage: React.FC<PublishPageProps> = ({
               </div>
             </div>
 
-            {/* 3-Way Fulfillment Mode Picker */}
+            {/* Unified Outbound Fulfillment Settings */}
             <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-6 space-y-4">
-              <h2 className="text-sm font-semibold text-[var(--hw-ink)]">Order Fulfillment</h2>
-              <div className="grid grid-cols-1 gap-3">
+              <div className="space-y-1">
+                <h2 className="text-sm font-semibold text-[var(--hw-ink)]">Order Fulfillment</h2>
+                <p className="text-sm text-[var(--hw-ink-muted)] leading-relaxed">
+                  No port forwarding needed. Buyers can request orders anytime for manual approval,
+                  and your listing automatically switches to{' '}
+                  <strong className="text-[var(--hw-ink)]">Instant</strong> whenever your
+                  lightweight outbound server is running.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {[
                   {
-                    id: 'manual' as FulfillmentKind,
-                    icon: Hourglass,
-                    title: 'Manual (No server)',
-                    desc: 'Claim orders when you open Hashwick. Unfilled orders auto-refund buyers after the timeout.',
-                  },
-                  {
-                    id: 'instant' as FulfillmentKind,
+                    id: 'instant' as const,
                     icon: Zap,
-                    title: 'Automated · Instant (~5s)',
-                    desc: 'Seller daemon delivers immediately after a 3.5s 0-conf DSProof check.',
+                    title: 'Instant · 0-conf (~5s)',
+                    desc: 'When your server is online, auto-claims after a 3.5s BCH DSProof check.',
                   },
                   {
-                    id: 'next-block' as FulfillmentKind,
+                    id: 'next-block' as const,
                     icon: Clock,
-                    title: 'Automated · Next Block (~10m)',
-                    desc: 'Seller daemon waits for 1 BCH confirmation before releasing the decryption key.',
+                    title: 'Next Block · 1-conf (~10m)',
+                    desc: 'When your server is online, waits for 1 BCH confirmation before claiming.',
                   },
                 ].map((opt) => {
                   const Icon = opt.icon;
-                  const active = fulfillmentKind === opt.id;
+                  const active = autoSpeed === opt.id;
                   return (
                     <button
                       key={opt.id}
                       type="button"
-                      onClick={() => setFulfillmentKind(opt.id)}
+                      onClick={() => setAutoSpeed(opt.id)}
                       className={`text-left rounded-xl border p-4 transition-colors cursor-pointer ${
                         active
                           ? 'border-[var(--hw-accent)] bg-[var(--hw-accent-soft)]'
@@ -372,39 +365,37 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                 })}
               </div>
 
-              {fulfillmentKind === 'manual' && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
-                  <div>
-                    <label className="block text-sm font-medium text-[var(--hw-ink-muted)] mb-1.5">
-                      Typical response
-                    </label>
-                    <select
-                      value={manualTypicalWait}
-                      onChange={(e) => setManualTypicalWait(e.target.value)}
-                      className="w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-3.5 py-2.5 text-sm text-[var(--hw-ink)] focus:outline-none focus:border-[var(--hw-accent)]"
-                    >
-                      <option value="~2 hours">Usually ~2 hours</option>
-                      <option value="~6 hours">Usually ~6 hours</option>
-                      <option value="~12 hours">Usually ~12 hours</option>
-                      <option value="~24 hours">Usually ~24 hours</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-sm font-medium text-[var(--hw-ink-muted)] mb-1.5">
-                      Auto-refund after
-                    </label>
-                    <select
-                      value={maxRefundHours}
-                      onChange={(e) => setMaxRefundHours(e.target.value)}
-                      className="w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-3.5 py-2.5 text-sm text-[var(--hw-ink)] focus:outline-none focus:border-[var(--hw-accent)]"
-                    >
-                      <option value="24">24 hours (144 blocks)</option>
-                      <option value="48">48 hours (288 blocks)</option>
-                      <option value="72">72 hours (432 blocks)</option>
-                    </select>
-                  </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
+                <div>
+                  <label className="block text-sm font-medium text-[var(--hw-ink-muted)] mb-1.5">
+                    Offline manual reply time
+                  </label>
+                  <select
+                    value={manualTypicalWait}
+                    onChange={(e) => setManualTypicalWait(e.target.value)}
+                    className="w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-3.5 py-2.5 text-sm text-[var(--hw-ink)] focus:outline-none focus:border-[var(--hw-accent)]"
+                  >
+                    <option value="~2 hours">Usually ~2 hours</option>
+                    <option value="~6 hours">Usually ~6 hours</option>
+                    <option value="~12 hours">Usually ~12 hours</option>
+                    <option value="~24 hours">Usually ~24 hours</option>
+                  </select>
                 </div>
-              )}
+                <div>
+                  <label className="block text-sm font-medium text-[var(--hw-ink-muted)] mb-1.5">
+                    Auto-refund after
+                  </label>
+                  <select
+                    value={maxRefundHours}
+                    onChange={(e) => setMaxRefundHours(e.target.value)}
+                    className="w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-3.5 py-2.5 text-sm text-[var(--hw-ink)] focus:outline-none focus:border-[var(--hw-accent)]"
+                  >
+                    <option value="24">24 hours (144 blocks)</option>
+                    <option value="48">48 hours (288 blocks)</option>
+                    <option value="72">72 hours (432 blocks)</option>
+                  </select>
+                </div>
+              </div>
             </div>
           </div>
 

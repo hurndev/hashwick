@@ -1,5 +1,10 @@
 import { createHash } from 'node:crypto';
-import type { ListingBody, WrappedOfferBody } from './types.js';
+import type {
+  ListingBody,
+  MailboxOfferSubmissionBody,
+  SellerHeartbeatBody,
+  WrappedOfferBody,
+} from './types.js';
 
 /** Stable deterministic JSON serialization (recursively sorted object keys). */
 export function canonicalJson(value: unknown): string {
@@ -10,7 +15,9 @@ export function canonicalJson(value: unknown): string {
     return `[${value.map((v) => canonicalJson(v)).join(',')}]`;
   }
   const obj = value as Record<string, unknown>;
-  const keys = Object.keys(obj).sort();
+  const keys = Object.keys(obj)
+    .filter((k) => obj[k] !== undefined)
+    .sort();
   return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(obj[k])}`).join(',')}}`;
 }
 
@@ -20,6 +27,16 @@ export function canonicalListingBytes(body: ListingBody): Uint8Array {
 
 export function canonicalOfferBytes(body: WrappedOfferBody): Uint8Array {
   return new TextEncoder().encode(`hashwick:offer:v1\n${canonicalJson(body)}`);
+}
+
+export function canonicalHeartbeatBytes(body: SellerHeartbeatBody): Uint8Array {
+  return new TextEncoder().encode(`hashwick:heartbeat:v1\n${canonicalJson(body)}`);
+}
+
+export function canonicalMailboxOfferSubmissionBytes(
+  body: MailboxOfferSubmissionBody,
+): Uint8Array {
+  return new TextEncoder().encode(`hashwick:mailbox-offer:v1\n${canonicalJson(body)}`);
 }
 
 export function sha256Hex(data: Uint8Array | string): string {
