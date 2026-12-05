@@ -426,10 +426,6 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                     0% forever
                   </span>
                 </div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[var(--hw-ink-muted)]">Encryption</span>
-                  <span className="font-mono-code text-[var(--hw-ink)]">AES-256-GCM + ML-DSA</span>
-                </div>
               </div>
 
               <p className="pt-3 border-t border-[var(--hw-border)] text-xs text-[var(--hw-ink-muted)] leading-relaxed flex items-start gap-2">

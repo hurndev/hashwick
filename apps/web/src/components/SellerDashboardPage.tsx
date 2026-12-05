@@ -147,7 +147,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
           <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-5 space-y-2.5">
             <div className="flex items-center gap-1.5 text-xs font-mono-code text-[var(--hw-ink-faint)] uppercase">
               <Wallet className="h-3.5 w-3.5 text-[var(--hw-accent)]" />
-              Dev Wallet · Block {walletStatus.blockHeight}
+              Dev Wallet
             </div>
             <div className="font-mono-code text-2xl font-bold text-[var(--hw-ink)]">
               {(walletStatus.balanceSats / 1e8).toFixed(6)}{' '}
@@ -170,7 +170,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
 
           <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-5 space-y-2.5">
             <div className="text-xs font-mono-code text-[var(--hw-ink-faint)] uppercase">
-              Creator ID (ML-DSA-65)
+              Creator ID
             </div>
             <div className="pt-1">
               <CopyableHash
@@ -180,7 +180,6 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                 valueClassName="text-[var(--hw-ink)] font-semibold"
               />
             </div>
-            <div className="text-xs text-[var(--hw-ink-muted)]">Post-quantum signing key</div>
           </div>
         </div>
       )}
@@ -261,14 +260,9 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
         ) : (
           <div className="space-y-8">
             <section className="space-y-3">
-              <div className="flex items-center justify-between">
-                <h2 className="text-xs font-semibold uppercase tracking-[0.09em] text-[var(--hw-ink-faint)]">
-                  Pending Manual Orders ({pendingOrders.length})
-                </h2>
-                <span className="text-xs text-[var(--hw-ink-faint)]">
-                  Claiming reveals preimage t on-chain
-                </span>
-              </div>
+              <h2 className="text-xs font-semibold uppercase tracking-[0.09em] text-[var(--hw-ink-faint)]">
+                Pending Manual Orders ({pendingOrders.length})
+              </h2>
 
               {pendingOrders.length === 0 ? (
                 <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-8 text-center text-xs sm:text-sm text-[var(--hw-ink-muted)]">
@@ -453,14 +447,9 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
       {/* TAB 3: PoP Defect Reports */}
       {activeTab === 'reports' && (
         <div className="space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="text-xs font-semibold uppercase tracking-[0.09em] text-[var(--hw-ink-faint)]">
-              Verified Proof-of-Purchase Defect Reports ({reports.length})
-            </h2>
-            <span className="text-xs text-[var(--hw-ink-faint)]">
-              1 report max per funded escrow tx
-            </span>
-          </div>
+          <h2 className="text-xs font-semibold uppercase tracking-[0.09em] text-[var(--hw-ink-faint)]">
+            Defect Reports ({reports.length})
+          </h2>
 
           {reports.length === 0 ? (
             <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-10 text-center space-y-2">

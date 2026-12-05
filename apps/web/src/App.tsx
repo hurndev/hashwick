@@ -12,7 +12,6 @@ import {
   Plus,
   RefreshCw,
   Search,
-  ShieldCheck,
   ShoppingBag,
   Sun,
   Zap,
@@ -525,27 +524,14 @@ export const App: React.FC = () => {
         {route.page === 'catalog' && (
           <div className="space-y-8 sm:space-y-10">
             {/* Clean Geometric Intro Strip */}
-            <section className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-6 border-b border-[var(--hw-border)]">
-              <div className="max-w-2xl space-y-2">
-                <h1 className="font-wordmark text-2xl sm:text-[2.15rem] font-bold leading-[1.15] tracking-[-0.03em] text-[var(--hw-ink)]">
-                  The digital goods marketplace.
-                </h1>
-                <p className="text-sm sm:text-base leading-relaxed text-[var(--hw-ink-muted)]">
-                  DRM-free music, books, software, and datasets settled atomically on Bitcoin Cash
-                  with 0% sales cut.
-                </p>
-              </div>
-
-              <div className="flex flex-wrap gap-2 text-xs font-mono-code text-[var(--hw-ink-muted)]">
-                <span className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--hw-border)] bg-[var(--hw-surface)] px-3 py-1.5">
-                  <ShieldCheck className="h-3.5 w-3.5 text-[var(--hw-verified)]" />
-                  Post-Quantum
-                </span>
-                <span className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold bg-[var(--hw-lime)] text-[var(--hw-lime-fg)]">
-                  <Zap className="h-3.5 w-3.5" />
-                  0% Cut
-                </span>
-              </div>
+            <section className="pb-6 border-b border-[var(--hw-border)] space-y-2 max-w-2xl">
+              <h1 className="font-wordmark text-2xl sm:text-[2.15rem] font-bold leading-[1.15] tracking-[-0.03em] text-[var(--hw-ink)]">
+                The digital goods marketplace.
+              </h1>
+              <p className="text-sm sm:text-base leading-relaxed text-[var(--hw-ink-muted)]">
+                DRM-free music, books, software, and datasets settled atomically on Bitcoin Cash
+                with 0% sales cut.
+              </p>
             </section>
 
             {/* Mobile Search */}
@@ -628,13 +614,9 @@ export const App: React.FC = () => {
                         <span className="font-mono-code uppercase tracking-[0.09em] text-[var(--hw-accent)] font-medium">
                           Featured · {featuredListing.category}
                         </span>
-                        <span
-                          className="inline-flex items-center gap-1 text-[var(--hw-verified)] font-medium"
-                          title={featuredListing.fulfillment.explanation}
-                        >
+                        <span className="inline-flex items-center gap-1 text-[var(--hw-verified)] font-medium">
                           <Zap className="h-3.5 w-3.5" />
-                          {featuredListing.fulfillment.badgeLabel} · auto-refund{' '}
-                          {featuredListing.fulfillment.refundAfterLabel}
+                          {featuredListing.fulfillment.badgeLabel}
                         </span>
                       </div>
 
@@ -680,7 +662,7 @@ export const App: React.FC = () => {
                         </div>
 
                         <span className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] group-hover:bg-[var(--hw-accent-hover)] transition-colors">
-                          Inspect &amp; Preview
+                          View
                           <ArrowUpRight className="h-3.5 w-3.5" />
                         </span>
                       </div>
@@ -818,27 +800,16 @@ export const App: React.FC = () => {
         )}
       </main>
 
-      {/* Understated Storefront Indexer Footer */}
+      {/* Minimal Footer */}
       <footer className="mt-12 sm:mt-16 border-t border-[var(--hw-border)] bg-[var(--hw-surface)]/50">
-        <div className="mx-auto max-w-6xl px-4 sm:px-6 py-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-xs text-[var(--hw-ink-muted)]">
-          <div className="flex items-center gap-3">
-            <HashwickMark className="h-6 w-6" small />
-            <div>
-              <div className="font-medium text-[var(--hw-ink)]">
-                {STOREFRONT_INFO.name} · Open Settlement Protocol
-              </div>
-              <div className="text-[11px] text-[var(--hw-ink-faint)]">
-                {STOREFRONT_INFO.indexerPolicy} ({STOREFRONT_INFO.listingFeeBch} BCH submission fee,
-                0% sales cut)
-              </div>
-            </div>
+        <div className="mx-auto max-w-6xl px-4 sm:px-6 py-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs text-[var(--hw-ink-muted)]">
+          <div className="flex items-center gap-2.5">
+            <HashwickMark className="h-5 w-5" small />
+            <span className="font-medium text-[var(--hw-ink)]">{STOREFRONT_INFO.name}</span>
           </div>
-
-          <div className="font-mono-code text-[11px] text-[var(--hw-ink-faint)] flex flex-wrap gap-x-4 gap-y-1">
-            <span>OP_SHA256 Escrow</span>
-            <span>ML-DSA-65 Identity</span>
-            <span>KKW PQ-ZK Proofs</span>
-          </div>
+          <span className="text-xs text-[var(--hw-ink-faint)]">
+            {STOREFRONT_INFO.listingFeeBch} BCH listing fee · 0% sales cut
+          </span>
         </div>
       </footer>
     </div>

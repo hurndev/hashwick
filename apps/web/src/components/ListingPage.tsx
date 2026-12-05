@@ -911,22 +911,6 @@ export const ListingPage: React.FC<ListingPageProps> = ({
               <span className="font-mono-code text-[var(--hw-ink)]">{listing.fileSize}</span>
             </div>
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[var(--hw-ink-muted)]">Delivery</span>
-              <span className="font-medium text-[var(--hw-ink)] text-right">
-                {fulfillment.kind === 'instant'
-                  ? 'Instant (~5s)'
-                  : fulfillment.kind === 'next-block'
-                    ? 'Next block (~10m)'
-                    : `Manual (${fulfillment.typicalWait})`}
-              </span>
-            </div>
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[var(--hw-ink-muted)]">Auto-refund</span>
-              <span className="font-mono-code text-[var(--hw-verified)]">
-                {fulfillment.refundAfterLabel}
-              </span>
-            </div>
-            <div className="flex items-center justify-between gap-2">
               <span className="text-[var(--hw-ink-muted)]">Published</span>
               <span className="font-mono-code text-[var(--hw-ink)]">{listing.publishedAt}</span>
             </div>
@@ -985,18 +969,13 @@ export const ListingPage: React.FC<ListingPageProps> = ({
             </div>
 
             <div className="pt-5 border-t border-[var(--hw-border)] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div>
-                <div className="flex items-center gap-2.5">
-                  <span className="inline-flex items-center rounded-full px-3.5 py-1.5 font-mono-code text-base font-bold leading-none bg-[var(--hw-lime)] text-[var(--hw-lime-fg)]">
-                    {listing.priceBch} BCH
-                  </span>
-                  <span className="text-sm text-[var(--hw-ink-muted)]">
-                    ≈ ${listing.priceUsd.toFixed(2)}
-                  </span>
-                </div>
-                <p className="text-xs text-[var(--hw-ink-faint)] mt-2">
-                  0% platform cut · {listing.formatSummary}
-                </p>
+              <div className="flex items-center gap-2.5">
+                <span className="inline-flex items-center rounded-full px-3.5 py-1.5 font-mono-code text-base font-bold leading-none bg-[var(--hw-lime)] text-[var(--hw-lime-fg)]">
+                  {listing.priceBch} BCH
+                </span>
+                <span className="text-sm text-[var(--hw-ink-muted)]">
+                  ≈ ${listing.priceUsd.toFixed(2)}
+                </span>
               </div>
 
               {stage === 'browse' && (
@@ -1107,19 +1086,10 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                       </button>
                     </div>
                   ) : (
-                    <>
-                      <p className="font-medium text-[var(--hw-ink)] flex items-center gap-2">
-                        <Loader2 className="h-4 w-4 animate-spin text-[var(--hw-accent)] shrink-0" />
-                        {fulfillment.usesServer
-                          ? 'Connecting to seller server & verifying post-quantum proof…'
-                          : 'Loading seller’s pre-signed key offer & verifying post-quantum proof…'}
-                      </p>
-                      <ul className="font-mono-code text-xs space-y-1.5 text-[var(--hw-ink-muted)] pl-6">
-                        <li>• Deriving browser-only ephemeral buyer refund key</li>
-                        <li>• Verifying 128-bit PQ KKW proof (pi_wrap) locally in WASM…</li>
-                        <li>• Downloading encrypted archive H(C) ({listing.fileSize})</li>
-                      </ul>
-                    </>
+                    <p className="font-medium text-[var(--hw-ink)] flex items-center gap-2">
+                      <Loader2 className="h-4 w-4 animate-spin text-[var(--hw-accent)] shrink-0" />
+                      Preparing escrow &amp; verifying proof…
+                    </p>
                   )}
                 </div>
               )}
@@ -1140,9 +1110,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                     <div className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--hw-verified)]">
                       <CheckCircle2 className="h-4 w-4 shrink-0" />
                       <span>
-                        {liveSwap
-                          ? `PQ proof verified in browser WASM (${liveSwap.verifyMs} ms)`
-                          : 'PQ proof verified — claiming releases your decryption key'}
+                        {liveSwap ? `Proof verified (${liveSwap.verifyMs} ms)` : 'Proof verified'}
                       </span>
                     </div>
                     {wasmError && (
