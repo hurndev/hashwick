@@ -1202,11 +1202,10 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                     Waiting for seller to approve &amp; seal offer
                   </div>
                   <p className="text-sm text-[var(--hw-ink-muted)] leading-relaxed">
-                    <strong className="text-[var(--hw-ink)]">Zero BCH is locked yet.</strong> Your
-                    browser sent a one-time post-quantum public key (ML-KEM-768) so the storefront
-                    can never read your decryption key. Once the seller approves (usually{' '}
+                    <strong className="text-[var(--hw-ink)]">No BCH is locked yet.</strong> Once the
+                    seller approves (usually{' '}
                     <strong className="text-[var(--hw-ink)]">{fulfillment.typicalWait}</strong>),
-                    your payment QR will appear automatically here and in{' '}
+                    your payment QR will appear here and in{' '}
                     <strong className="text-[var(--hw-ink)]">Purchases</strong>.
                   </p>
                   {wasmError && (
