@@ -1176,11 +1176,11 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                 <div className="py-2 space-y-3.5">
                   <div className="flex items-center gap-2 text-sm font-semibold text-[var(--hw-accent)]">
                     <Clock className="h-4 w-4 shrink-0" />
-                    Escrow funded — waiting for 1 BCH confirmation (auto-retrying every 10s)
+                    Waiting for 1 confirmation
                   </div>
-                  <p className="text-xs sm:text-sm text-[var(--hw-ink-muted)] leading-relaxed">
+                  <p className="text-sm text-[var(--hw-ink-muted)] leading-relaxed">
                     {waitingConfirmReason ??
-                      'Your wallet spent an unconfirmed input or this listing requires 1 confirmation. Your funds are safely locked in the P2SH32 escrow—as soon as the next block mines (~10 min), Hashwick will automatically claim the key and unlock your download.'}
+                      'Payment received. Your file will unlock automatically after the next block (~10 min). Track it anytime in Purchases.'}
                   </p>
                   {liveSwap?.fundTxId && (
                     <div className="rounded-xl bg-[var(--hw-bg)] border border-[var(--hw-border)] px-3.5 py-2.5 space-y-2">
@@ -1190,9 +1190,9 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                         valueClassName="text-[var(--hw-ink)]"
                       />
                       <div className="flex items-center justify-between gap-2 font-mono-code text-xs">
-                        <span className="text-[var(--hw-ink-faint)]">Confirmations:</span>
+                        <span className="text-[var(--hw-ink-faint)]">Confirmations</span>
                         <span className="text-[var(--hw-verified)]">
-                          {escrowStatus?.confirmations ?? 0} / 1 needed
+                          {escrowStatus?.confirmations ?? 0} / 1
                         </span>
                       </div>
                     </div>
@@ -1216,21 +1216,9 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                       ) : (
                         <RefreshCw className="h-3.5 w-3.5" />
                       )}
-                      {retryingClaim ? 'Checking Seller…' : 'Retry Claim Now'}
-                    </button>
-                    <button
-                      onClick={handleDownloadRecoveryReceipt}
-                      className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold border border-[var(--hw-border-strong)] bg-[var(--hw-surface-subtle)] text-[var(--hw-ink)] hover:border-[var(--hw-accent)] cursor-pointer"
-                    >
-                      <FileKey2 className="h-3.5 w-3.5 text-[var(--hw-accent)]" />
-                      Save Recovery Receipt
+                      {retryingClaim ? 'Checking…' : 'Check Now'}
                     </button>
                   </div>
-                  <p className="text-xs text-[var(--hw-ink-faint)]">
-                    You can safely leave this page—this swap is saved under{' '}
-                    <strong className="text-[var(--hw-ink-muted)]">Purchases</strong> in the top
-                    navigation bar.
-                  </p>
                 </div>
               )}
 
@@ -1241,11 +1229,8 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                       <p className="text-sm font-medium text-[var(--hw-ink)] flex items-center gap-2">
                         <Loader2 className="h-4 w-4 animate-spin text-[var(--hw-verified)] shrink-0" />
                         {fulfillment.kind === 'instant'
-                          ? 'Escrow funded — seller server running 3.5s DSProof check & releasing key…'
-                          : 'Escrow funded — waiting for 1 Bitcoin Cash block (~10 min) before seller server claims…'}
-                      </p>
-                      <p className="font-mono-code text-xs text-[var(--hw-ink-muted)] pl-6">
-                        Watching BCH network for claim transaction revealing preimage t…
+                          ? 'Payment received — verifying & unlocking…'
+                          : 'Payment received — waiting for 1 block confirmation…'}
                       </p>
                       {wasmError && (
                         <div className="rounded-xl bg-[var(--hw-warning-soft)] border border-[var(--hw-warning)]/30 p-3.5 text-xs text-[var(--hw-warning)] space-y-2">
@@ -1257,11 +1242,12 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                                   liveSwap,
                                   liveSwap.fundTxId!,
                                   liveSwap.fundVout ?? 0,
+                                  true,
                                 )
                               }
                               className="rounded-lg px-3 py-1.5 bg-[var(--hw-surface)] border border-[var(--hw-border)] text-[var(--hw-ink)] font-semibold cursor-pointer"
                             >
-                              Retry Seller Claim
+                              Retry
                             </button>
                           )}
                         </div>
@@ -1271,25 +1257,22 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                     <>
                       <div className="flex items-center gap-2 text-sm font-semibold text-[var(--hw-warning)]">
                         <Hourglass className="h-4 w-4 shrink-0" />
-                        Payment safely locked in escrow — waiting for {listing.creatorName}
+                        Waiting for seller
                       </div>
-                      <p className="text-xs sm:text-sm text-[var(--hw-ink-muted)] leading-relaxed">
-                        {listing.creatorName} fills orders manually when they open Hashwick (usually{' '}
+                      <p className="text-sm text-[var(--hw-ink-muted)] leading-relaxed">
+                        Payment received. Your file unlocks as soon as the seller claims it (usually{' '}
                         <strong className="text-[var(--hw-ink)]">{fulfillment.typicalWait}</strong>
-                        ). This swap is saved in{' '}
-                        <strong className="text-[var(--hw-ink)]">Purchases</strong>—your file
-                        unlocks automatically the moment they claim, or you can claim a unilateral
-                        refund after{' '}
+                        ), or you can refund after{' '}
                         <strong className="text-[var(--hw-ink)]">
                           {fulfillment.refundAfterLabel}
                         </strong>
-                        .
+                        . Saved in <strong className="text-[var(--hw-ink)]">Purchases</strong>.
                       </p>
 
                       {liveSwap?.isOnChainChipnet && escrowStatus && (
                         <div className="rounded-xl bg-[var(--hw-bg)] border border-[var(--hw-border)] px-3.5 py-2.5 font-mono-code text-xs flex flex-wrap items-center justify-between gap-2 text-[var(--hw-ink-muted)]">
                           <span>
-                            CSV Refund Timelock: {escrowStatus.confirmations} /{' '}
+                            Refund timer: {escrowStatus.confirmations} /{' '}
                             {fulfillment.refundTimeoutBlocks} blocks
                           </span>
                           <span
@@ -1300,8 +1283,8 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                             }
                           >
                             {escrowStatus.canRefund
-                              ? 'Refund Unlocked'
-                              : `${escrowStatus.blocksRemaining} blocks left`}
+                              ? 'Refund ready'
+                              : `${escrowStatus.blocksRemaining} left`}
                           </span>
                         </div>
                       )}
@@ -1321,7 +1304,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                                 className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold bg-[var(--hw-verified)] text-[#09090d] hover:opacity-90 cursor-pointer"
                               >
                                 <CheckCircle2 className="h-3.5 w-3.5" />
-                                Open Seller Dashboard to Claim
+                                Claim in Seller Dashboard
                               </button>
                             )}
                             {hasDevWallet && (
@@ -1334,10 +1317,10 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                               >
                                 <RotateCcw className="h-3.5 w-3.5 text-[var(--hw-warning)]" />
                                 {refundBusy
-                                  ? 'Broadcasting Refund…'
+                                  ? 'Refunding…'
                                   : escrowStatus?.canRefund
-                                    ? 'Claim Unilateral Refund'
-                                    : `Refund (${escrowStatus?.blocksRemaining ?? fulfillment.refundTimeoutBlocks} blks left)`}
+                                    ? 'Claim Refund'
+                                    : `Refund (${escrowStatus?.blocksRemaining ?? fulfillment.refundTimeoutBlocks} blocks)`}
                               </button>
                             )}
                           </>
