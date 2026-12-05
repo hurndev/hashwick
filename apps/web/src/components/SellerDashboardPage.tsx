@@ -217,7 +217,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
               {tab.label}
               {tab.count > 0 && (
                 <span
-                  className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold leading-none ${
+                  className={`rounded-full px-1.5 py-0.5 text-xs font-bold leading-none ${
                     active
                       ? 'bg-[var(--hw-lime)] text-[var(--hw-lime-fg)]'
                       : 'bg-[var(--hw-surface-subtle)] text-[var(--hw-ink)]'
@@ -385,7 +385,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                         {row.signedListing.body.title}
                       </span>
                       <span
-                        className={`rounded-full px-2.5 py-0.5 font-mono-code text-[11px] font-semibold ${
+                        className={`rounded-full px-2.5 py-0.5 font-mono-code text-xs font-semibold ${
                           row.approvalStatus === 'approved'
                             ? 'bg-[var(--hw-verified-soft)] text-[var(--hw-verified)]'
                             : row.approvalStatus === 'pending'
@@ -396,7 +396,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                         {row.approvalStatus}
                       </span>
                       {(row.defectReportCount ?? 0) > 0 && (
-                        <span className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono-code text-[11px] bg-[var(--hw-warning-soft)] text-[var(--hw-warning)]">
+                        <span className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono-code text-xs bg-[var(--hw-warning-soft)] text-[var(--hw-warning)]">
                           <AlertTriangle className="h-3 w-3" />
                           {row.defectReportCount} report{row.defectReportCount === 1 ? '' : 's'}
                         </span>
@@ -473,7 +473,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                       <span className="text-sm font-bold text-[var(--hw-ink)]">
                         {rep.listingId}
                       </span>
-                      <span className="rounded-full px-2.5 py-0.5 font-mono-code text-[11px] font-semibold bg-[var(--hw-warning-soft)] text-[var(--hw-warning)]">
+                      <span className="rounded-full px-2.5 py-0.5 font-mono-code text-xs font-semibold bg-[var(--hw-warning-soft)] text-[var(--hw-warning)]">
                         {rep.reason}
                       </span>
                     </div>

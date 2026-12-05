@@ -1029,7 +1029,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
               </div>
 
               {/* Step progress bar */}
-              <div className="grid grid-cols-3 gap-2 text-[11px] font-mono-code">
+              <div className="grid grid-cols-3 gap-2 text-xs font-mono-code">
                 {[
                   { id: 'negotiating', label: '1. Verify Proof' },
                   { id: 'funding', label: '2. Lock Escrow' },
@@ -1448,13 +1448,13 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                         <span className="text-xs font-semibold text-[var(--hw-ink)]">
                           Submit Proof-of-Purchase Defect Report
                         </span>
-                        <span className="font-mono-code text-[10px] text-[var(--hw-ink-faint)]">
+                        <span className="font-mono-code text-xs text-[var(--hw-ink-faint)]">
                           1 report per funded escrow
                         </span>
                       </div>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div>
-                          <label className="block text-[11px] text-[var(--hw-ink-muted)] mb-1">
+                          <label className="block text-xs text-[var(--hw-ink-muted)] mb-1">
                             Defect type
                           </label>
                           <select
@@ -1473,7 +1473,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                           </select>
                         </div>
                         <div>
-                          <label className="block text-[11px] text-[var(--hw-ink-muted)] mb-1">
+                          <label className="block text-xs text-[var(--hw-ink-muted)] mb-1">
                             Details for storefront moderators
                           </label>
                           <input
@@ -1533,7 +1533,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                   <span className="text-xs font-semibold uppercase tracking-[0.08em] text-[var(--hw-ink-faint)]">
                     Unencrypted Track Previews
                   </span>
-                  <span className="text-[11px] text-[var(--hw-ink-faint)]">
+                  <span className="text-xs text-[var(--hw-ink-faint)]">
                     Free to audition before paying
                   </span>
                 </div>
@@ -1653,7 +1653,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                 ))}
 
                 <div className="pt-2 flex flex-wrap items-center justify-between gap-3 font-sans">
-                  <span className="text-[11px] text-[var(--hw-ink-muted)]">
+                  <span className="text-xs text-[var(--hw-ink-muted)]">
                     Negative defect reports require an on-chain Proof-of-Purchase to prevent review
                     bombing.
                   </span>
@@ -1664,7 +1664,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                           'Complete a purchase first to sign a Proof-of-Purchase defect report tied to your escrow txid.',
                         )
                       }
-                      className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)] shrink-0 cursor-pointer"
+                      className="inline-flex items-center gap-1 text-xs font-medium text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)] shrink-0 cursor-pointer"
                     >
                       <Flag className="h-3 w-3" />
                       Report defect

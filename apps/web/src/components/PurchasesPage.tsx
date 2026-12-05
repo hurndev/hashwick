@@ -161,35 +161,35 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
     switch (status) {
       case 'unlocked':
         return (
-          <span className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-mono-code font-semibold bg-[var(--hw-verified-soft)] text-[var(--hw-verified)]">
+          <span className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-mono-code font-semibold bg-[var(--hw-verified-soft)] text-[var(--hw-verified)]">
             <KeyRound className="h-3 w-3" />
             Unlocked
           </span>
         );
       case 'waiting_confirm':
         return (
-          <span className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-mono-code font-semibold bg-[var(--hw-accent-soft)] text-[var(--hw-accent)]">
+          <span className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-mono-code font-semibold bg-[var(--hw-accent-soft)] text-[var(--hw-accent)]">
             <Clock className="h-3 w-3" />
             Waiting 1-Conf
           </span>
         );
       case 'settling':
         return (
-          <span className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-mono-code font-semibold bg-[var(--hw-warning-soft)] text-[var(--hw-warning)]">
+          <span className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-mono-code font-semibold bg-[var(--hw-warning-soft)] text-[var(--hw-warning)]">
             <Hourglass className="h-3 w-3" />
             In Escrow
           </span>
         );
       case 'refunded':
         return (
-          <span className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-mono-code font-semibold bg-[var(--hw-surface-subtle)] text-[var(--hw-ink-muted)]">
+          <span className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-mono-code font-semibold bg-[var(--hw-surface-subtle)] text-[var(--hw-ink-muted)]">
             <RotateCcw className="h-3 w-3" />
             Refunded
           </span>
         );
       default:
         return (
-          <span className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-mono-code font-semibold bg-[var(--hw-surface-subtle)] text-[var(--hw-ink-muted)]">
+          <span className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-mono-code font-semibold bg-[var(--hw-surface-subtle)] text-[var(--hw-ink-muted)]">
             Awaiting Payment
           </span>
         );
@@ -253,7 +253,7 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
         <div className="lg:col-span-4 space-y-5 lg:sticky lg:top-24">
           <div className="grid grid-cols-2 gap-3">
             <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-4">
-              <div className="text-[11px] font-mono-code uppercase text-[var(--hw-ink-faint)]">
+              <div className="text-xs font-mono-code uppercase text-[var(--hw-ink-faint)]">
                 Unlocked
               </div>
               <div className="mt-1 font-mono-code text-2xl font-bold text-[var(--hw-verified)]">
@@ -261,7 +261,7 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
               </div>
             </div>
             <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-4">
-              <div className="text-[11px] font-mono-code uppercase text-[var(--hw-ink-faint)]">
+              <div className="text-xs font-mono-code uppercase text-[var(--hw-ink-faint)]">
                 In Escrow
               </div>
               <div className="mt-1 font-mono-code text-2xl font-bold text-[var(--hw-accent)]">

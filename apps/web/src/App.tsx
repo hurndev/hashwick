@@ -292,7 +292,7 @@ export const App: React.FC = () => {
     <div className="min-h-screen flex flex-col bg-[var(--hw-bg)] text-[var(--hw-ink)] transition-colors duration-200">
       {/* Network Health Banner */}
       <div className="border-b border-[var(--hw-border)] bg-[var(--hw-surface)] px-3 sm:px-4 py-1.5">
-        <div className="mx-auto max-w-6xl flex items-center justify-center gap-2 font-mono-code text-[11px] text-[var(--hw-ink-muted)]">
+        <div className="mx-auto max-w-6xl flex items-center justify-center gap-2 font-mono-code text-xs text-[var(--hw-ink-muted)]">
           <span
             className={`h-1.5 w-1.5 rounded-full shrink-0 ${
               isLiveBackend
@@ -404,7 +404,7 @@ export const App: React.FC = () => {
               <span className="hidden lg:inline">Purchases</span>
               {savedSwapsCount > 0 && (
                 <span
-                  className={`inline-flex items-center justify-center rounded-full px-1.5 py-0.5 text-[11px] font-bold leading-none ${
+                  className={`inline-flex items-center justify-center rounded-full px-1.5 py-0.5 text-xs font-bold leading-none ${
                     activeAttentionSwaps > 0
                       ? 'bg-[var(--hw-accent)] text-[var(--hw-accent-fg)]'
                       : 'bg-[var(--hw-surface-subtle)] text-[var(--hw-ink-muted)]'
@@ -430,7 +430,7 @@ export const App: React.FC = () => {
               <LayoutDashboard className="h-4 w-4 text-[var(--hw-accent)]" />
               <span className="hidden sm:inline">Seller</span>
               {pendingManualCount > 0 && (
-                <span className="inline-flex items-center justify-center rounded-full px-1.5 py-0.5 text-[11px] font-bold bg-[var(--hw-lime)] text-[var(--hw-lime-fg)] leading-none">
+                <span className="inline-flex items-center justify-center rounded-full px-1.5 py-0.5 text-xs font-bold bg-[var(--hw-lime)] text-[var(--hw-lime-fg)] leading-none">
                   {pendingManualCount}
                 </span>
               )}
@@ -685,13 +685,13 @@ export const App: React.FC = () => {
                           {featuredListing.creatorName}
                         </span>
                         {featuredListing.verifiedDomain && (
-                          <span className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 bg-[var(--hw-verified-soft)] text-[var(--hw-verified)] text-[11px] font-medium">
+                          <span className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 bg-[var(--hw-verified-soft)] text-[var(--hw-verified)] text-xs font-medium">
                             <Globe className="h-3 w-3" />
                             {featuredListing.verifiedDomain}
                           </span>
                         )}
                         {(featuredListing.defectReportCount ?? 0) > 0 && (
-                          <span className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 bg-[var(--hw-warning-soft)] text-[var(--hw-warning)] text-[11px] font-mono-code">
+                          <span className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 bg-[var(--hw-warning-soft)] text-[var(--hw-warning)] text-xs font-mono-code">
                             <AlertTriangle className="h-3 w-3" />
                             {featuredListing.defectReportCount} PoP report
                           </span>
@@ -700,7 +700,7 @@ export const App: React.FC = () => {
                     </div>
 
                     <div className="space-y-3">
-                      <div className="font-mono-code text-[11px] text-[var(--hw-ink-faint)]">
+                      <div className="font-mono-code text-xs text-[var(--hw-ink-faint)]">
                         {featuredListing.fileSize} · {featuredListing.formatSummary}
                       </div>
                       <div className="pt-4 border-t border-[var(--hw-border)] flex flex-wrap items-center justify-between gap-4">
@@ -764,11 +764,11 @@ export const App: React.FC = () => {
                           variant={item.coverVariant}
                           className="w-full h-full group-hover:scale-[1.03] transition-transform duration-500"
                         />
-                        <span className="absolute top-3 left-3 rounded-md bg-black/70 backdrop-blur-sm px-2 py-0.5 text-[10px] font-medium text-white">
+                        <span className="absolute top-3 left-3 rounded-md bg-black/70 backdrop-blur-sm px-2 py-0.5 text-xs font-medium text-white">
                           {item.category}
                         </span>
                         {(item.defectReportCount ?? 0) > 0 && (
-                          <span className="absolute top-3 right-3 inline-flex items-center gap-1 rounded-md bg-black/80 backdrop-blur-sm px-2 py-0.5 text-[10px] font-mono-code font-semibold text-[var(--hw-warning)]">
+                          <span className="absolute top-3 right-3 inline-flex items-center gap-1 rounded-md bg-black/80 backdrop-blur-sm px-2 py-0.5 text-xs font-mono-code font-semibold text-[var(--hw-warning)]">
                             <AlertTriangle className="h-3 w-3" />
                             {item.defectReportCount}
                           </span>
@@ -854,11 +854,11 @@ export const App: React.FC = () => {
 
       {/* Minimal Footer */}
       <footer className="mt-12 sm:mt-16 border-t border-[var(--hw-border)] bg-[var(--hw-surface)]/50">
-        <div className="mx-auto max-w-6xl px-4 sm:px-6 py-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs text-[var(--hw-ink-muted)]">
-          <div className="flex items-center gap-4">
+        <div className="mx-auto max-w-6xl px-4 sm:px-6 py-7 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-sm text-[var(--hw-ink-muted)]">
+          <div className="flex flex-wrap items-center gap-5">
             <div className="flex items-center gap-2.5">
               <HashwickMark className="h-5 w-5" small />
-              <span className="font-medium text-[var(--hw-ink)]">{STOREFRONT_INFO.name}</span>
+              <span className="font-semibold text-[var(--hw-ink)]">{STOREFRONT_INFO.name}</span>
             </div>
             <button
               onClick={() => navigate({ page: 'about' })}
@@ -873,7 +873,7 @@ export const App: React.FC = () => {
               How It Works
             </button>
           </div>
-          <span className="text-xs text-[var(--hw-ink-faint)]">
+          <span className="text-sm text-[var(--hw-ink-faint)]">
             {STOREFRONT_INFO.listingFeeBch} BCH listing fee · 0% sales cut
           </span>
         </div>

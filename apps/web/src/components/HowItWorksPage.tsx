@@ -65,7 +65,7 @@ const FlowNode: React.FC<FlowNodeProps> = ({ actor, icon: Icon, title, body, for
           <h3 className="text-sm sm:text-base font-bold text-[var(--hw-ink)]">{title}</h3>
         </div>
         <span
-          className={`rounded-full px-2.5 py-0.5 font-mono-code text-[11px] font-semibold ${style.badge}`}
+          className={`rounded-full px-2.5 py-0.5 font-mono-code text-xs font-semibold ${style.badge}`}
         >
           {style.label}
         </span>
@@ -84,7 +84,7 @@ const FlowArrow: React.FC<{ label?: string }> = ({ label }) => (
   <div className="flex flex-col items-center py-1.5 select-none">
     <div className="h-5 w-px bg-[var(--hw-border-strong)]" />
     {label && (
-      <span className="my-1 rounded-full border border-[var(--hw-border)] bg-[var(--hw-surface)] px-3 py-0.5 font-mono-code text-[11px] text-[var(--hw-ink-muted)]">
+      <span className="my-1 rounded-full border border-[var(--hw-border)] bg-[var(--hw-surface)] px-3 py-0.5 font-mono-code text-xs text-[var(--hw-ink-muted)]">
         {label}
       </span>
     )}
@@ -406,7 +406,7 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="text-sm font-bold text-[var(--hw-ink)]">{item.name}</span>
-                <span className="font-mono-code text-[11px] text-[var(--hw-accent)]">
+                <span className="font-mono-code text-xs text-[var(--hw-accent)]">
                   {item.tag}
                 </span>
               </div>
