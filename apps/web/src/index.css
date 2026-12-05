@@ -1,6 +1,9 @@
 @import "tailwindcss";
 
 :root {
+  color-scheme: light;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
   --hw-bg: #f5f2ff;
   --hw-surface: #ffffff;
   --hw-surface-subtle: #ece6ff;
@@ -26,6 +29,7 @@
 }
 
 html.dark {
+  color-scheme: dark;
   --hw-bg: #09090d;
   --hw-surface: #12121a;
   --hw-surface-subtle: #1b1b27;
@@ -70,4 +74,75 @@ body {
 
 .font-mono-code {
   font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+body {
+  min-width: 320px;
+}
+
+button,
+[role='button'],
+[role='link'],
+label:has(input[type='file']) {
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+
+button:not(:disabled),
+[role='button']:not([aria-disabled='true']),
+[role='link']:not([aria-disabled='true']) {
+  user-select: none;
+}
+
+button:not(:disabled):active {
+  transform: translateY(1px);
+}
+
+::selection {
+  background: var(--hw-accent);
+  color: var(--hw-accent-fg);
+}
+
+:focus-visible {
+  outline: 2px solid var(--hw-accent);
+  outline-offset: 3px;
+}
+
+svg {
+  display: block;
+}
+
+.hw-input {
+  border: 1px solid var(--hw-border);
+  background: var(--hw-surface);
+  color: var(--hw-ink);
+  outline: none;
+  transition:
+    border-color 150ms ease,
+    box-shadow 150ms ease,
+    background-color 150ms ease;
+}
+
+.hw-input::placeholder {
+  color: var(--hw-ink-faint);
+}
+
+.hw-input:hover {
+  border-color: var(--hw-border-strong);
+}
+
+.hw-input:focus {
+  border-color: var(--hw-accent);
+  box-shadow: 0 0 0 3px var(--hw-accent-soft);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }

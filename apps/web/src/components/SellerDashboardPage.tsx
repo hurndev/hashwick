@@ -11,6 +11,7 @@ import {
   Hourglass,
   KeyRound,
   Loader2,
+  Plus,
   Power,
   RefreshCw,
   RotateCcw,
@@ -53,6 +54,7 @@ interface SellerDashboardPageProps {
   network?: BrowserBchNetwork;
   requests: LivePurchaseRequest[];
   onOpenWalletConnect?: () => void;
+  onOpenPublish: () => void;
   onRefresh: () => Promise<void>;
   onBack: () => void;
 }
@@ -65,6 +67,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
   network = 'chipnet',
   requests,
   onOpenWalletConnect,
+  onOpenPublish,
   onRefresh,
   onBack,
 }) => {
@@ -284,16 +287,26 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
           </div>
         </div>
 
-        <button
-          onClick={() => {
-            void onRefresh();
-            void loadOperatorData();
-          }}
-          className="inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-medium border border-[var(--hw-border)] bg-[var(--hw-surface)] text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)] transition-colors cursor-pointer"
-        >
-          <RefreshCw className={`h-4 w-4 ${loadingMod ? 'animate-spin' : ''}`} />
-          Refresh
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => {
+              void onRefresh();
+              void loadOperatorData();
+            }}
+            className="inline-flex items-center gap-2 rounded-xl p-2.5 text-[var(--hw-ink-muted)] hover:bg-[var(--hw-surface-subtle)] hover:text-[var(--hw-ink)] transition-colors cursor-pointer"
+            aria-label="Refresh seller dashboard"
+            title="Refresh"
+          >
+            <RefreshCw className={`h-4 w-4 ${loadingMod ? 'animate-spin' : ''}`} />
+          </button>
+          <button
+            onClick={onOpenPublish}
+            className="inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] transition-colors cursor-pointer"
+          >
+            <Plus className="h-4 w-4" />
+            Publish release
+          </button>
+        </div>
       </div>
 
       {/* Compact Seller Identity Strip + Collapsible Settings */}

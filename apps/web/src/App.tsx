@@ -1,4 +1,11 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -175,6 +182,7 @@ export const App: React.FC = () => {
   const [route, setRoute] = useState<AppRoute>(() => parseHashRoute());
   const [activeCategory, setActiveCategory] = useState<Category>('All');
   const [searchQuery, setSearchQuery] = useState('');
+  const deferredSearchQuery = useDeferredValue(searchQuery);
   const [onlyInstant, setOnlyInstant] = useState(false);
   const [onlyVerifiedDomain, setOnlyVerifiedDomain] = useState(false);
   const [filterMenuOpen, setFilterMenuOpen] = useState(false);
@@ -225,8 +233,8 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
 
-  const refreshLiveState = useCallback(async () => {
-    setRefreshing(true);
+  const refreshLiveState = useCallback(async (showActivity = true) => {
+    if (showActivity) setRefreshing(true);
     try {
       const [status, chain, info, rows, requests] = await Promise.all([
         fetchLiveWalletStatus(),
@@ -235,25 +243,34 @@ export const App: React.FC = () => {
         fetchLiveListings(),
         fetchLiveRequests(),
       ]);
-      setWalletStatus(status);
-      setChainStatus(chain);
-      setIndexerInfo(info);
-      if (rows && rows.length > 0) {
-        setLiveListings(rows.map((r, i) => mapRemoteRowToListing(r, i)));
-      } else if (rows) {
-        setLiveListings([]);
+      setWalletStatus((current) =>
+        JSON.stringify(current) === JSON.stringify(status) ? current : status,
+      );
+      setChainStatus((current) =>
+        JSON.stringify(current) === JSON.stringify(chain) ? current : chain,
+      );
+      setIndexerInfo((current) =>
+        JSON.stringify(current) === JSON.stringify(info) ? current : info,
+      );
+      if (rows) {
+        const nextListings = rows.map((row, index) => mapRemoteRowToListing(row, index));
+        setLiveListings((current) =>
+          JSON.stringify(current) === JSON.stringify(nextListings) ? current : nextListings,
+        );
       }
-      setLiveRequests(requests);
+      setLiveRequests((current) =>
+        JSON.stringify(current) === JSON.stringify(requests) ? current : requests,
+      );
     } finally {
       setInitialLoading(false);
-      setRefreshing(false);
+      if (showActivity) setRefreshing(false);
     }
   }, []);
 
   useEffect(() => {
     void refreshLiveState();
     const timer = window.setInterval(() => {
-      void refreshLiveState();
+      void refreshLiveState(false);
     }, 30_000);
     return () => window.clearInterval(timer);
   }, [refreshLiveState]);
@@ -305,7 +322,7 @@ export const App: React.FC = () => {
   );
 
   const filteredListings = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = deferredSearchQuery.trim().toLowerCase();
     return catalog.filter((item) => {
       if (activeCategory !== 'All' && item.category !== activeCategory) return false;
       if (onlyInstant && item.fulfillment.kind !== 'instant') return false;
@@ -319,7 +336,7 @@ export const App: React.FC = () => {
         (item.verifiedDomain && item.verifiedDomain.toLowerCase().includes(q))
       );
     });
-  }, [catalog, activeCategory, searchQuery, onlyInstant, onlyVerifiedDomain]);
+  }, [catalog, activeCategory, deferredSearchQuery, onlyInstant, onlyVerifiedDomain]);
 
   const showSpotlight =
     Boolean(featuredListing) &&
@@ -354,123 +371,86 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleListingKeyDown = (event: React.KeyboardEvent<HTMLElement>, listingId: string) => {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    event.preventDefault();
+    navigate({ page: 'listing', listingId });
+  };
+
   return (
     <div className="min-h-screen flex flex-col bg-[var(--hw-bg)] text-[var(--hw-ink)] transition-colors duration-200">
-      {/* Network Health Banner */}
-      <div className="border-b border-[var(--hw-border)] bg-[var(--hw-surface)] px-3 sm:px-4 py-1.5">
-        <div className="mx-auto max-w-6xl flex items-center justify-center gap-2 font-mono-code text-xs text-[var(--hw-ink-muted)]">
-          <span
-            className={`h-1.5 w-1.5 rounded-full shrink-0 ${
-              isLiveBackend
-                ? 'bg-[var(--hw-verified)] animate-pulse'
-                : initialLoading
-                  ? 'bg-[var(--hw-accent)] animate-pulse'
-                  : 'bg-[var(--hw-ink-faint)]'
-            }`}
-          />
-          {initialLoading ? (
-            <span>Connecting to Hashwick BCH node…</span>
-          ) : isLiveBackend && activeBlockHeight !== null ? (
-            <>
-              <span className="font-semibold text-[var(--hw-verified)]">
-                {activeNetwork.toUpperCase()} LIVE
-              </span>
-              <span>·</span>
-              <span>Block {activeBlockHeight}</span>
-              {walletStatus && (
-                <>
-                  <span className="hidden sm:inline">·</span>
-                  <span className="hidden sm:inline">
-                    Dev Wallet {(walletStatus.balanceSats / 1e8).toFixed(5)}{' '}
-                    {activeNetwork === 'mainnet' ? 'BCH' : 'tBCH'}
-                  </span>
-                </>
-              )}
-              <button
-                onClick={() => void refreshLiveState()}
-                className="ml-1 text-[var(--hw-ink-faint)] hover:text-[var(--hw-ink)] cursor-pointer"
-                title="Refresh live chain state"
-                aria-label="Refresh live chain state"
-              >
-                <RefreshCw className={`h-3 w-3 ${refreshing ? 'animate-spin' : ''}`} />
-              </button>
-            </>
-          ) : (
-            <>
-              <span className="font-semibold text-[var(--hw-ink)]">OFFLINE WASM PREVIEW</span>
-              <span className="hidden sm:inline">·</span>
-              <span className="hidden sm:inline">
-                Run <code className="text-[var(--hw-ink)]">npm run dev:chipnet</code> for live
-                on-chain BCH swaps
-              </span>
-              <button
-                onClick={() => void refreshLiveState()}
-                className="ml-1 text-[var(--hw-ink-faint)] hover:text-[var(--hw-ink)] cursor-pointer"
-                title="Retry connecting to live backend"
-              >
-                <RefreshCw className={`h-3 w-3 ${refreshing ? 'animate-spin' : ''}`} />
-              </button>
-            </>
-          )}
-        </div>
-      </div>
-
       {/* Persistent Top Navigation */}
-      <header className="sticky top-0 z-30 border-b border-[var(--hw-border)] bg-[var(--hw-bg)]/90 backdrop-blur-md">
-        <div className="mx-auto max-w-6xl px-4 sm:px-6 h-16 flex items-center justify-between gap-2 sm:gap-4">
-          <button
-            onClick={() => {
-              setActiveCategory('All');
-              setSearchQuery('');
-              setOnlyInstant(false);
-              setOnlyVerifiedDomain(false);
-              navigate({ page: 'catalog' });
-            }}
-            className="cursor-pointer focus:outline-none shrink-0"
-            aria-label="Hashwick home"
-          >
-            <HashwickLogo />
-          </button>
+      <header className="sticky top-0 z-30 border-b border-[var(--hw-border)]/80 bg-[var(--hw-bg)]/90 backdrop-blur-xl">
+        <div className="mx-auto max-w-6xl px-4 sm:px-6 h-16 flex items-center justify-between gap-3 sm:gap-5">
+          <div className="flex items-center gap-4 shrink-0">
+            <button
+              onClick={() => {
+                setActiveCategory('All');
+                setSearchQuery('');
+                setOnlyInstant(false);
+                setOnlyVerifiedDomain(false);
+                navigate({ page: 'catalog' });
+              }}
+              className="rounded-lg cursor-pointer"
+              aria-label="Hashwick home"
+            >
+              <HashwickLogo />
+            </button>
 
-          {/* Search input */}
-          <div className="hidden md:flex items-center flex-1 max-w-md relative">
+            <button
+              onClick={() => void refreshLiveState()}
+              className="hidden sm:flex items-center gap-2 rounded-lg px-2 py-1.5 text-xs text-[var(--hw-ink-muted)] hover:bg-[var(--hw-surface-subtle)] transition-colors cursor-pointer"
+              title={
+                isLiveBackend && activeBlockHeight !== null
+                  ? `${activeNetwork.toUpperCase()} · Block ${activeBlockHeight} · Click to refresh`
+                  : 'Offline preview · Click to retry the live connection'
+              }
+              aria-label="Refresh network status"
+            >
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  isLiveBackend
+                    ? 'bg-[var(--hw-verified)]'
+                    : initialLoading
+                      ? 'bg-[var(--hw-accent)] animate-pulse'
+                      : 'bg-[var(--hw-ink-faint)]'
+                }`}
+              />
+              <span className="hidden lg:inline">
+                {initialLoading ? 'Connecting' : isLiveBackend ? activeNetwork : 'Preview'}
+              </span>
+              <RefreshCw className={`h-3 w-3 ${refreshing ? 'animate-spin' : ''}`} />
+            </button>
+          </div>
+
+          <div className="hidden md:flex items-center flex-1 max-w-sm relative">
             <Search className="h-4 w-4 text-[var(--hw-ink-faint)] absolute left-3.5 pointer-events-none" />
             <input
               type="search"
               value={searchQuery}
               onChange={(e) => handleSearchChange(e.target.value)}
-              placeholder="Search releases, creators, domains…"
-              className="w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface)] pl-10 pr-4 py-2 text-sm text-[var(--hw-ink)] placeholder:text-[var(--hw-ink-faint)] focus:outline-none focus:border-[var(--hw-border-strong)] transition-colors"
+              placeholder="Search releases and creators…"
+              aria-label="Search releases and creators"
+              className="hw-input w-full rounded-xl py-2 pl-10 pr-4 text-sm"
             />
           </div>
 
-          {/* Right page links */}
-          <div className="flex items-center gap-1.5 sm:gap-2">
-            <button
-              onClick={() => navigate({ page: 'about' })}
-              className={`hidden sm:inline-flex items-center rounded-xl px-3 py-2 text-sm font-medium transition-colors cursor-pointer ${
-                route.page === 'about' || route.page === 'how-it-works'
-                  ? 'text-[var(--hw-accent)] bg-[var(--hw-accent-soft)]'
-                  : 'text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)] hover:bg-[var(--hw-surface-subtle)]'
-              }`}
-            >
-              About
-            </button>
-
+          <nav className="flex items-center gap-1 sm:gap-1.5" aria-label="Main navigation">
             <button
               onClick={() => navigate({ page: 'purchases' })}
-              className={`relative inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-sm font-medium border transition-colors cursor-pointer ${
+              className={`relative inline-flex items-center gap-1.5 rounded-xl px-2.5 sm:px-3 py-2 text-sm font-medium transition-colors cursor-pointer ${
                 route.page === 'purchases'
-                  ? 'border-[var(--hw-verified)] bg-[var(--hw-verified-soft)] text-[var(--hw-verified)]'
-                  : 'border-[var(--hw-border)] bg-[var(--hw-surface)] text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)]'
+                  ? 'bg-[var(--hw-verified-soft)] text-[var(--hw-verified)]'
+                  : 'text-[var(--hw-ink-muted)] hover:bg-[var(--hw-surface-subtle)] hover:text-[var(--hw-ink)]'
               }`}
               title="Purchases & browser refund vault"
+              aria-label="Purchases"
             >
-              <ShoppingBag className="h-4 w-4 text-[var(--hw-verified)]" />
-              <span className="hidden lg:inline">Purchases</span>
+              <ShoppingBag className="h-4 w-4" />
+              <span className="hidden xl:inline">Purchases</span>
               {savedSwapsCount > 0 && (
                 <span
-                  className={`inline-flex items-center justify-center rounded-full px-1.5 py-0.5 text-xs font-bold leading-none ${
+                  className={`inline-flex min-w-4 h-4 items-center justify-center rounded-full px-1 text-[10px] font-bold leading-none ${
                     activeAttentionSwaps > 0
                       ? 'bg-[var(--hw-accent)] text-[var(--hw-accent-fg)]'
                       : 'bg-[var(--hw-surface-subtle)] text-[var(--hw-ink-muted)]'
@@ -483,20 +463,21 @@ export const App: React.FC = () => {
 
             <button
               onClick={() => {
-                void refreshLiveState();
+                void refreshLiveState(false);
                 navigate({ page: 'seller' });
               }}
-              className={`relative inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-sm font-medium border transition-colors cursor-pointer ${
-                route.page === 'seller'
-                  ? 'border-[var(--hw-accent)] bg-[var(--hw-accent-soft)] text-[var(--hw-accent)]'
-                  : 'border-[var(--hw-border)] bg-[var(--hw-surface)] text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)]'
+              className={`relative inline-flex items-center gap-1.5 rounded-xl px-2.5 sm:px-3 py-2 text-sm font-semibold transition-colors cursor-pointer ${
+                route.page === 'seller' || route.page === 'publish'
+                  ? 'bg-[var(--hw-accent)] text-[var(--hw-accent-fg)]'
+                  : 'bg-[var(--hw-accent-soft)] text-[var(--hw-accent)] hover:bg-[var(--hw-accent)] hover:text-[var(--hw-accent-fg)]'
               }`}
               title="Seller Dashboard"
+              aria-label="Seller Dashboard"
             >
-              <LayoutDashboard className="h-4 w-4 text-[var(--hw-accent)]" />
-              <span className="hidden sm:inline">Seller</span>
+              <LayoutDashboard className="h-4 w-4" />
+              <span className="hidden sm:inline">Sell</span>
               {pendingManualCount > 0 && (
-                <span className="inline-flex items-center justify-center rounded-full px-1.5 py-0.5 text-xs font-bold bg-[var(--hw-lime)] text-[var(--hw-lime-fg)] leading-none">
+                <span className="inline-flex min-w-4 h-4 items-center justify-center rounded-full px-1 text-[10px] font-bold bg-[var(--hw-lime)] text-[var(--hw-lime-fg)] leading-none">
                   {pendingManualCount}
                 </span>
               )}
@@ -504,46 +485,35 @@ export const App: React.FC = () => {
 
             <button
               onClick={() => setWalletModalOpen(true)}
-              className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-sm font-medium border transition-colors cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 rounded-xl px-2.5 sm:px-3 py-2 text-sm font-medium transition-colors cursor-pointer ${
                 connectedWallet
-                  ? 'border-[var(--hw-verified)]/50 bg-[var(--hw-verified-soft)] text-[var(--hw-verified)]'
-                  : 'border-[var(--hw-border)] bg-[var(--hw-surface)] text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)]'
+                  ? 'bg-[var(--hw-verified-soft)] text-[var(--hw-verified)]'
+                  : 'text-[var(--hw-ink-muted)] hover:bg-[var(--hw-surface-subtle)] hover:text-[var(--hw-ink)]'
               }`}
               title={
                 connectedWallet
                   ? `${connectedWallet.walletName}: ${connectedWallet.address}`
-                  : 'Connect a BCH wallet (WizardConnect or WalletConnect)'
+                  : 'Connect a BCH wallet'
               }
+              aria-label={connectedWallet ? 'Wallet details' : 'Connect wallet'}
             >
               <Wallet className="h-4 w-4 shrink-0" />
               <span className="hidden xl:inline font-mono-code text-xs">
                 {connectedWallet
-                  ? `${connectedWallet.address.slice(0, 11)}…${connectedWallet.address.slice(-4)}`
+                  ? `${connectedWallet.address.slice(0, 8)}…${connectedWallet.address.slice(-4)}`
                   : 'Wallet'}
               </span>
             </button>
 
             <button
-              onClick={() => navigate({ page: 'publish' })}
-              className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-sm font-bold transition-colors cursor-pointer ${
-                route.page === 'publish'
-                  ? 'bg-[var(--hw-lime)] text-[var(--hw-lime-fg)]'
-                  : 'bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)]'
-              }`}
-            >
-              <Plus className="h-4 w-4" />
-              <span>Publish</span>
-            </button>
-
-            <button
               onClick={() => setDarkMode(!darkMode)}
-              className="rounded-xl p-2 border border-[var(--hw-border)] bg-[var(--hw-surface)] text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)] transition-colors cursor-pointer"
-              aria-label="Toggle dark mode"
+              className="rounded-xl p-2 text-[var(--hw-ink-muted)] hover:bg-[var(--hw-surface-subtle)] hover:text-[var(--hw-ink)] transition-colors cursor-pointer"
+              aria-label={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}
               title={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}
             >
               {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             </button>
-          </div>
+          </nav>
         </div>
       </header>
 
@@ -623,6 +593,7 @@ export const App: React.FC = () => {
             network={activeNetwork}
             requests={liveRequests}
             onOpenWalletConnect={() => setWalletModalOpen(true)}
+            onOpenPublish={() => navigate({ page: 'publish' })}
             onRefresh={refreshLiveState}
             onBack={() => navigate({ page: 'catalog' })}
           />
@@ -808,7 +779,11 @@ export const App: React.FC = () => {
               <section>
                 <article
                   onClick={() => navigate({ page: 'listing', listingId: featuredListing.id })}
-                  className="group grid grid-cols-1 md:grid-cols-12 rounded-2xl overflow-hidden border border-[var(--hw-border)] bg-[var(--hw-surface)] hover:border-[var(--hw-border-strong)] transition-all cursor-pointer"
+                  onKeyDown={(event) => handleListingKeyDown(event, featuredListing.id)}
+                  role="link"
+                  tabIndex={0}
+                  aria-label={`View ${featuredListing.title}`}
+                  className="group grid grid-cols-1 md:grid-cols-12 rounded-2xl overflow-hidden border border-[var(--hw-border)] bg-[var(--hw-surface)] shadow-[0_1px_2px_rgba(20,10,51,0.03)] hover:border-[var(--hw-border-strong)] hover:shadow-[0_16px_40px_rgba(20,10,51,0.08)] transition-all cursor-pointer"
                 >
                   <div className="md:col-span-6 aspect-[16/10] md:aspect-auto overflow-hidden">
                     <CoverArt
@@ -932,9 +907,13 @@ export const App: React.FC = () => {
                     <article
                       key={item.id}
                       onClick={() => navigate({ page: 'listing', listingId: item.id })}
-                      className="group flex flex-col rounded-2xl overflow-hidden border border-[var(--hw-border)] bg-[var(--hw-surface)] hover:border-[var(--hw-border-strong)] hover:-translate-y-0.5 transition-all cursor-pointer"
+                      onKeyDown={(event) => handleListingKeyDown(event, item.id)}
+                      role="link"
+                      tabIndex={0}
+                      aria-label={`View ${item.title}`}
+                      className="group flex flex-col rounded-2xl overflow-hidden border border-[var(--hw-border)] bg-[var(--hw-surface)] shadow-[0_1px_2px_rgba(20,10,51,0.03)] hover:border-[var(--hw-accent)]/40 hover:-translate-y-1 hover:shadow-[0_14px_32px_rgba(20,10,51,0.09)] transition-all duration-200 cursor-pointer"
                     >
-                      <div className="relative aspect-[4/3] overflow-hidden border-b border-[var(--hw-border)]">
+                      <div className="relative aspect-[16/10] overflow-hidden border-b border-[var(--hw-border)]">
                         <CoverArt
                           variant={item.coverVariant}
                           className="w-full h-full group-hover:scale-[1.03] transition-transform duration-500"
@@ -942,17 +921,36 @@ export const App: React.FC = () => {
                         <span className="absolute top-3 left-3 rounded-md bg-black/70 backdrop-blur-sm px-2 py-0.5 text-xs font-medium text-white">
                           {item.category}
                         </span>
+                        <span
+                          className={`absolute top-3 right-3 inline-flex items-center gap-1 rounded-lg px-2.5 py-1 backdrop-blur-md font-mono-code text-[11px] font-semibold leading-none shadow-sm ${
+                            item.fulfillment.kind === 'instant'
+                              ? 'bg-emerald-950/85 text-emerald-300'
+                              : item.fulfillment.kind === 'next-block'
+                                ? 'bg-violet-950/85 text-violet-300'
+                                : 'bg-amber-950/85 text-amber-300'
+                          }`}
+                          title={item.fulfillment.explanation}
+                        >
+                          {item.fulfillment.kind === 'instant' ? (
+                            <Zap className="h-3 w-3" />
+                          ) : item.fulfillment.kind === 'next-block' ? (
+                            <Clock className="h-3 w-3" />
+                          ) : (
+                            <Hourglass className="h-3 w-3" />
+                          )}
+                          {item.fulfillment.badgeLabel}
+                        </span>
                         {(item.defectReportCount ?? 0) > 0 && (
-                          <span className="absolute top-3 right-3 inline-flex items-center gap-1 rounded-md bg-black/80 backdrop-blur-sm px-2 py-0.5 text-xs font-mono-code font-semibold text-[var(--hw-warning)]">
+                          <span className="absolute bottom-3 right-3 inline-flex items-center gap-1 rounded-md bg-black/80 backdrop-blur-sm px-2 py-0.5 text-xs font-mono-code font-semibold text-[var(--hw-warning)]">
                             <AlertTriangle className="h-3 w-3" />
                             {item.defectReportCount}
                           </span>
                         )}
                       </div>
 
-                      <div className="p-5 flex-1 flex flex-col justify-between gap-4">
+                      <div className="p-4 sm:p-5 flex-1 flex flex-col justify-between gap-4">
                         <div className="space-y-2">
-                          <h3 className="font-semibold text-base leading-snug text-[var(--hw-ink)] group-hover:text-[var(--hw-accent)] transition-colors">
+                          <h3 className="font-semibold text-base leading-snug tracking-[-0.01em] text-[var(--hw-ink)] group-hover:text-[var(--hw-accent)] transition-colors">
                             {item.title}
                           </h3>
 
@@ -961,9 +959,12 @@ export const App: React.FC = () => {
                               {item.creatorName}
                             </span>
                             {item.verifiedDomain && (
-                              <span className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 bg-[var(--hw-verified-soft)] text-[var(--hw-verified)] text-xs font-medium shrink-0">
+                              <span
+                                className="inline-flex items-center gap-1 rounded-full p-1 bg-[var(--hw-verified-soft)] text-[var(--hw-verified)] shrink-0"
+                                title={`Verified domain: ${item.verifiedDomain}`}
+                                aria-label={`Verified domain: ${item.verifiedDomain}`}
+                              >
                                 <Globe className="h-3 w-3" />
-                                {item.verifiedDomain}
                               </span>
                             )}
                           </div>
@@ -988,33 +989,9 @@ export const App: React.FC = () => {
                               </span>
                             </div>
 
-                            {item.fulfillment.kind === 'instant' && (
-                              <span
-                                className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 bg-[var(--hw-verified-soft)] text-[var(--hw-verified)] font-mono-code text-xs font-semibold leading-none shrink-0"
-                                title={item.fulfillment.explanation}
-                              >
-                                <Zap className="h-3 w-3" />
-                                {item.fulfillment.badgeLabel}
-                              </span>
-                            )}
-                            {item.fulfillment.kind === 'next-block' && (
-                              <span
-                                className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 bg-[var(--hw-accent-soft)] text-[var(--hw-accent)] font-mono-code text-xs font-semibold leading-none shrink-0"
-                                title={item.fulfillment.explanation}
-                              >
-                                <Clock className="h-3 w-3" />
-                                {item.fulfillment.badgeLabel}
-                              </span>
-                            )}
-                            {item.fulfillment.kind === 'manual' && (
-                              <span
-                                className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 bg-[var(--hw-warning-soft)] text-[var(--hw-warning)] font-mono-code text-xs font-semibold leading-none shrink-0"
-                                title={item.fulfillment.explanation}
-                              >
-                                <Hourglass className="h-3 w-3" />
-                                {item.fulfillment.badgeLabel}
-                              </span>
-                            )}
+                            <span className="inline-flex h-8 w-8 items-center justify-center rounded-full text-[var(--hw-ink-faint)] group-hover:bg-[var(--hw-accent-soft)] group-hover:text-[var(--hw-accent)] transition-colors shrink-0">
+                              <ArrowUpRight className="h-4 w-4" />
+                            </span>
                           </div>
                         </div>
                       </div>
@@ -1049,8 +1026,10 @@ export const App: React.FC = () => {
               How It Works
             </button>
           </div>
-          <span className="text-sm text-[var(--hw-ink-faint)]">
-            Powered by the Hashwick protocol
+          <span className="font-mono-code text-xs text-[var(--hw-ink-faint)]">
+            {isLiveBackend && activeBlockHeight !== null
+              ? `${activeNetwork} · block ${activeBlockHeight}`
+              : 'Hashwick protocol · offline preview'}
           </span>
         </div>
       </footer>
