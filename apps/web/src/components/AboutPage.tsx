@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   ArrowRight,
   GitBranch,
+  Globe,
   KeyRound,
   Lock,
   Radio,
@@ -48,7 +49,7 @@ export const AboutPage: React.FC<AboutPageProps> = ({
       </div>
 
       {/* Core Principles */}
-      <section className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+      <section className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-5 space-y-2">
           <Lock className="h-5 w-5 text-[var(--hw-verified)]" />
           <h2 className="text-base font-bold text-[var(--hw-ink)]">Private &amp; Atomic</h2>
@@ -72,6 +73,15 @@ export const AboutPage: React.FC<AboutPageProps> = ({
           <p className="text-sm leading-relaxed text-[var(--hw-ink-muted)]">
             Approve orders manually whenever you open the app, or run a lightweight server for
             automatic instant delivery while online.
+          </p>
+        </div>
+
+        <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-5 space-y-2">
+          <Globe className="h-5 w-5 text-[var(--hw-verified)]" />
+          <h2 className="text-base font-bold text-[var(--hw-ink)]">Open &amp; Permissionless</h2>
+          <p className="text-sm leading-relaxed text-[var(--hw-ink-muted)]">
+            Built on an open protocol—anyone can sell, buy, or launch their own storefront with no
+            accounts or gatekeepers.
           </p>
         </div>
       </section>
