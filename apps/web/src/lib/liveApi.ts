@@ -1,3 +1,9 @@
+import {
+  buildSignedRefundTxBrowser,
+  deriveHashLockEscrowAddress,
+  derivePubkeyHex,
+  type BrowserBchNetwork,
+} from '@hashwick/contracts/browser';
 import type { CoverVariant, Listing } from '../data/listings';
 import type { WasmSealedEnvelope } from './wasmCrypto';
 
@@ -58,6 +64,16 @@ export interface LivePurchaseRequest {
 export interface LiveChainStatus {
   network: 'chipnet' | 'mainnet';
   blockHeight: number;
+}
+
+export interface LiveIndexerInfo {
+  name: string;
+  network: 'chipnet' | 'mainnet';
+  policy: 'free' | 'fee';
+  feeAddress: string | null;
+  minFeeSats: number;
+  salesCutPercent: number;
+  approvalRequired: boolean;
 }
 
 export interface LiveEscrowStatus {
@@ -242,13 +258,35 @@ export async function fetchLiveWalletStatus(): Promise<LiveWalletStatus | null> 
   }
 }
 
+let cachedNetwork: BrowserBchNetwork = 'chipnet';
+
+export async function fetchIndexerInfoLive(): Promise<LiveIndexerInfo | null> {
+  try {
+    const res = await fetch(`${INDEXER_URL}/api/indexer-info`, {
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as LiveIndexerInfo;
+    if (data.network === 'mainnet' || data.network === 'chipnet') {
+      cachedNetwork = data.network;
+    }
+    return data;
+  } catch {
+    return null;
+  }
+}
+
 export async function fetchChainStatus(): Promise<LiveChainStatus | null> {
   try {
     const res = await fetch(`${INDEXER_URL}/api/chain/status`, {
       signal: AbortSignal.timeout(10_000),
     });
     if (!res.ok) return null;
-    return (await res.json()) as LiveChainStatus;
+    const data = (await res.json()) as LiveChainStatus;
+    if (data.network === 'mainnet' || data.network === 'chipnet') {
+      cachedNetwork = data.network;
+    }
+    return data;
   } catch {
     return null;
   }
@@ -259,27 +297,20 @@ export async function computeEscrowAddressLive(params: {
   sellerPubkeyHex: string;
   hashLockHex: string;
   refundTimeoutBlocks: number;
+  network?: BrowserBchNetwork;
 }): Promise<{ escrowAddress: string; buyerPubkeyHex: string }> {
-  // Prefer stateless public indexer chain helper; fall back to local wallet bridge if needed
-  for (const url of [
-    `${INDEXER_URL}/api/chain/escrow-address`,
-    `${WALLET_BRIDGE_URL}/api/wallet/escrow-address`,
-  ]) {
-    try {
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(params),
-        signal: AbortSignal.timeout(10_000),
-      });
-      if (res.ok) {
-        return (await res.json()) as { escrowAddress: string; buyerPubkeyHex: string };
-      }
-    } catch {
-      // try next
-    }
-  }
-  throw new Error('Could not compute P2SH32 escrow address from Indexer or local bridge');
+  // Pure browser-native deterministic CashScript P2SH32 derivation — zero trust in indexer!
+  const derived = deriveHashLockEscrowAddress({
+    buyerPubkeyHex: params.buyerPubkeyHex,
+    sellerPubkeyHex: params.sellerPubkeyHex,
+    hashLockHex: params.hashLockHex,
+    refundTimeoutBlocks: params.refundTimeoutBlocks,
+    network: params.network ?? cachedNetwork,
+  });
+  return {
+    escrowAddress: derived.escrowAddress,
+    buyerPubkeyHex: params.buyerPubkeyHex,
+  };
 }
 
 export async function fetchEscrowUtxosLive(
@@ -365,27 +396,100 @@ export async function claimRefundLive(params: {
   refundAddress?: string;
   fundTxId?: string;
   requestId?: string;
+  network?: BrowserBchNetwork;
 }): Promise<{ refundTxId: string; refundTxHex: string; refundAddress: string }> {
-  const res = await fetch(`${WALLET_BRIDGE_URL}/api/wallet/refund-escrow`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(params),
-    signal: AbortSignal.timeout(20_000),
-  });
-  const json = (await res.json()) as {
-    refundTxId?: string;
-    refundTxHex?: string;
-    refundAddress?: string;
-    error?: string;
-  };
-  if (!res.ok || !json.refundTxId || !json.refundTxHex || !json.refundAddress) {
-    throw new Error(json.error ?? `Refund broadcast failed (${res.status})`);
+  // 1. Pure browser-native CashScript refund signing (zero :4789 dev bridge needed!)
+  if (params.buyerPrivateKeyHex && params.refundAddress?.trim()) {
+    const cleanRefundAddr = params.refundAddress.trim();
+    const network: BrowserBchNetwork =
+      params.network ??
+      (cleanRefundAddr.startsWith('bitcoincash:') ? 'mainnet' : cachedNetwork);
+    const buyerPubkeyHex = derivePubkeyHex(params.buyerPrivateKeyHex);
+    const escrowParams = {
+      buyerPubkeyHex,
+      sellerPubkeyHex: params.sellerPubkeyHex,
+      hashLockHex: params.hashLockHex,
+      refundTimeoutBlocks: params.refundTimeoutBlocks,
+      network,
+    };
+    const { escrowAddress } = deriveHashLockEscrowAddress(escrowParams);
+    const utxos = await fetchEscrowUtxosLive(escrowAddress);
+    const targetUtxo =
+      (params.fundTxId ? utxos.find((u) => u.txid === params.fundTxId) : null) ?? utxos[0];
+    if (!targetUtxo) {
+      throw new Error('No unspent UTXO found at escrow address (already claimed or refunded).');
+    }
+
+    const signed = buildSignedRefundTxBrowser({
+      escrowParams,
+      escrowUtxo: targetUtxo,
+      buyerPrivateKeyHex: params.buyerPrivateKeyHex,
+      refundAddress: cleanRefundAddr,
+    });
+
+    const bcastRes = await fetch(`${INDEXER_URL}/api/chain/broadcast`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ rawTxHex: signed.rawTxHex }),
+      signal: AbortSignal.timeout(20_000),
+    });
+    const bcastJson = (await bcastRes.json()) as { txid?: string; error?: string };
+    if (!bcastRes.ok || !bcastJson.txid) {
+      throw new Error(
+        bcastJson.error ??
+          `Refund broadcast rejected (${bcastRes.status}) — check that CSV timeout blocks have elapsed.`,
+      );
+    }
+
+    if (params.requestId) {
+      void fetch(`${INDEXER_URL}/api/requests/${encodeURIComponent(params.requestId)}/refund`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ refundTxId: bcastJson.txid }),
+      }).catch(() => {});
+    }
+
+    return {
+      refundTxId: bcastJson.txid,
+      refundTxHex: signed.rawTxHex,
+      refundAddress: cleanRefundAddr,
+    };
   }
-  return {
-    refundTxId: json.refundTxId,
-    refundTxHex: json.refundTxHex,
-    refundAddress: json.refundAddress,
-  };
+
+  // 2. Fallback to local dev wallet bridge if user didn't supply a refund address
+  if (!params.refundAddress?.trim()) {
+    try {
+      const res = await fetch(`${WALLET_BRIDGE_URL}/api/wallet/refund-escrow`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(params),
+        signal: AbortSignal.timeout(20_000),
+      });
+      const json = (await res.json()) as {
+        refundTxId?: string;
+        refundTxHex?: string;
+        refundAddress?: string;
+        error?: string;
+      };
+      if (!res.ok || !json.refundTxId || !json.refundTxHex || !json.refundAddress) {
+        throw new Error(json.error ?? `Refund broadcast failed (${res.status})`);
+      }
+      return {
+        refundTxId: json.refundTxId,
+        refundTxHex: json.refundTxHex,
+        refundAddress: json.refundAddress,
+      };
+    } catch (err) {
+      if (!params.refundAddress?.trim()) {
+        throw new Error(
+          'Enter a Default Refund Address in Purchases (or connect your BCH wallet) to broadcast a browser-native refund.',
+        );
+      }
+      throw err;
+    }
+  }
+
+  throw new Error('Missing buyer private key for unilateral refund.');
 }
 
 export async function submitDefectReportLive(report: LiveDefectReport): Promise<void> {

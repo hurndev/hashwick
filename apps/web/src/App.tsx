@@ -17,20 +17,27 @@ import {
   ShoppingBag,
   SlidersHorizontal,
   Sun,
+  Wallet,
   Zap,
 } from 'lucide-react';
 import { Category, LISTINGS, Listing, STOREFRONT_INFO } from './data/listings';
 import { loadBuyerVault, type StoredBuyerSwap } from './lib/buyerVault';
 import {
   fetchChainStatus,
+  fetchIndexerInfoLive,
   fetchLiveListings,
   fetchLiveRequests,
   fetchLiveWalletStatus,
   mapRemoteRowToListing,
   type LiveChainStatus,
+  type LiveIndexerInfo,
   type LivePurchaseRequest,
   type LiveWalletStatus,
 } from './lib/liveApi';
+import {
+  bchWalletConnector,
+  type ConnectedWalletState,
+} from './lib/walletConnector';
 import { HashwickLogo, HashwickMark } from './components/Logo';
 import { CoverArt } from './components/CoverArt';
 import { AboutPage } from './components/AboutPage';
@@ -39,6 +46,7 @@ import { ListingPage } from './components/ListingPage';
 import { PublishPage } from './components/PublishPage';
 import { PurchasesPage } from './components/PurchasesPage';
 import { SellerDashboardPage } from './components/SellerDashboardPage';
+import { WalletConnectModal } from './components/WalletConnectModal';
 
 const CATEGORIES: Category[] = [
   'All',
@@ -174,11 +182,24 @@ export const App: React.FC = () => {
 
   const [walletStatus, setWalletStatus] = useState<LiveWalletStatus | null>(null);
   const [chainStatus, setChainStatus] = useState<LiveChainStatus | null>(null);
+  const [indexerInfo, setIndexerInfo] = useState<LiveIndexerInfo | null>(null);
+  const [connectedWallet, setConnectedWallet] = useState<ConnectedWalletState | null>(() =>
+    bchWalletConnector.getState(),
+  );
+  const [walletModalOpen, setWalletModalOpen] = useState(false);
   const [liveListings, setLiveListings] = useState<Listing[] | null>(null);
   const [liveRequests, setLiveRequests] = useState<LivePurchaseRequest[]>([]);
   const [initialLoading, setInitialLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [vaultVersion, setVaultVersion] = useState(0);
+
+  const activeNetwork = chainStatus?.network ?? indexerInfo?.network ?? walletStatus?.network ?? 'chipnet';
+
+  useEffect(() => {
+    const unsub = bchWalletConnector.subscribe(setConnectedWallet);
+    void bchWalletConnector.tryRestoreSession(activeNetwork);
+    return unsub;
+  }, [activeNetwork]);
 
   const buyerVault = useMemo(() => {
     void vaultVersion;
@@ -207,14 +228,16 @@ export const App: React.FC = () => {
   const refreshLiveState = useCallback(async () => {
     setRefreshing(true);
     try {
-      const [status, chain, rows, requests] = await Promise.all([
+      const [status, chain, info, rows, requests] = await Promise.all([
         fetchLiveWalletStatus(),
         fetchChainStatus(),
+        fetchIndexerInfoLive(),
         fetchLiveListings(),
         fetchLiveRequests(),
       ]);
       setWalletStatus(status);
       setChainStatus(chain);
+      setIndexerInfo(info);
       if (rows && rows.length > 0) {
         setLiveListings(rows.map((r, i) => mapRemoteRowToListing(r, i)));
       } else if (rows) {
@@ -265,7 +288,6 @@ export const App: React.FC = () => {
   const activeFilterCount = (onlyInstant ? 1 : 0) + (onlyVerifiedDomain ? 1 : 0);
 
   const catalog = liveListings && liveListings.length > 0 ? liveListings : LISTINGS;
-  const activeNetwork = chainStatus?.network ?? walletStatus?.network ?? 'chipnet';
   const activeBlockHeight = chainStatus?.blockHeight ?? walletStatus?.blockHeight ?? null;
   const isLiveBackend = Boolean((chainStatus || walletStatus) && liveListings);
   const hasDevWallet = Boolean(walletStatus);
@@ -481,6 +503,27 @@ export const App: React.FC = () => {
             </button>
 
             <button
+              onClick={() => setWalletModalOpen(true)}
+              className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-sm font-medium border transition-colors cursor-pointer ${
+                connectedWallet
+                  ? 'border-[var(--hw-verified)]/50 bg-[var(--hw-verified-soft)] text-[var(--hw-verified)]'
+                  : 'border-[var(--hw-border)] bg-[var(--hw-surface)] text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)]'
+              }`}
+              title={
+                connectedWallet
+                  ? `${connectedWallet.walletName}: ${connectedWallet.address}`
+                  : 'Connect a BCH wallet (WizardConnect or WalletConnect)'
+              }
+            >
+              <Wallet className="h-4 w-4 shrink-0" />
+              <span className="hidden xl:inline font-mono-code text-xs">
+                {connectedWallet
+                  ? `${connectedWallet.address.slice(0, 11)}…${connectedWallet.address.slice(-4)}`
+                  : 'Wallet'}
+              </span>
+            </button>
+
+            <button
               onClick={() => navigate({ page: 'publish' })}
               className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-sm font-bold transition-colors cursor-pointer ${
                 route.page === 'publish'
@@ -514,7 +557,10 @@ export const App: React.FC = () => {
                 listing={activeListing}
                 liveMode={isLiveBackend}
                 hasDevWallet={hasDevWallet}
-                defaultRefundAddress={buyerVault.defaultRefundAddress}
+                connectedWallet={connectedWallet}
+                defaultRefundAddress={
+                  buyerVault.defaultRefundAddress || connectedWallet?.address || ''
+                }
                 resumeSwap={activeResumeSwap}
                 onRefreshLive={refreshLiveState}
                 onVaultChange={() => setVaultVersion((v) => v + 1)}
@@ -560,6 +606,7 @@ export const App: React.FC = () => {
         {route.page === 'purchases' && (
           <PurchasesPage
             hasDevWallet={hasDevWallet}
+            connectedWalletAddress={connectedWallet?.address ?? null}
             onResumeSwap={(swap) =>
               navigate({ page: 'listing', listingId: swap.listingId, swapId: swap.id })
             }
@@ -572,7 +619,10 @@ export const App: React.FC = () => {
         {route.page === 'seller' && (
           <SellerDashboardPage
             walletStatus={walletStatus}
+            connectedWallet={connectedWallet}
+            network={activeNetwork}
             requests={liveRequests}
+            onOpenWalletConnect={() => setWalletModalOpen(true)}
             onRefresh={refreshLiveState}
             onBack={() => navigate({ page: 'catalog' })}
           />
@@ -595,7 +645,11 @@ export const App: React.FC = () => {
 
         {route.page === 'publish' && (
           <PublishPage
-            liveMode={hasDevWallet}
+            liveMode={isLiveBackend}
+            hasDevWallet={hasDevWallet}
+            connectedWallet={connectedWallet}
+            indexerInfo={indexerInfo}
+            onOpenWalletConnect={() => setWalletModalOpen(true)}
             onPublished={refreshLiveState}
             onOpenListing={(listingId) => navigate({ page: 'listing', listingId })}
             onBack={() => navigate({ page: 'catalog' })}
@@ -981,6 +1035,12 @@ export const App: React.FC = () => {
           </span>
         </div>
       </footer>
+      <WalletConnectModal
+        open={walletModalOpen}
+        network={activeNetwork}
+        connectedWallet={connectedWallet}
+        onClose={() => setWalletModalOpen(false)}
+      />
     </div>
   );
 };

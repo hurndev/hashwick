@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   CheckCircle2,
+  Download,
   Flag,
   Hourglass,
   KeyRound,
@@ -10,11 +11,14 @@ import {
   Power,
   RefreshCw,
   Send,
+  Server,
   ShieldAlert,
   ShieldCheck,
+  Upload,
   Wallet,
   Zap,
 } from 'lucide-react';
+import type { BrowserBchNetwork } from '@hashwick/contracts/browser';
 import {
   approveManualRequestLive,
   claimManualRequestLive,
@@ -27,11 +31,26 @@ import {
   type LiveWalletStatus,
   type RemoteSignedListingRow,
 } from '../lib/liveApi';
+import {
+  approveRequestFromBrowserVault,
+  claimRequestFromBrowserVault,
+  ensureSellerVault,
+  exportOutboundServerBundleJson,
+  exportSellerVaultJson,
+  importSellerVaultJson,
+  loadSellerVault,
+  updateSellerVaultProfile,
+  type SellerVault,
+} from '../lib/sellerVault';
+import type { ConnectedWalletState } from '../lib/walletConnector';
 import { CopyableHash } from './CopyableHash';
 
 interface SellerDashboardPageProps {
   walletStatus: LiveWalletStatus | null;
+  connectedWallet?: ConnectedWalletState | null;
+  network?: BrowserBchNetwork;
   requests: LivePurchaseRequest[];
+  onOpenWalletConnect?: () => void;
   onRefresh: () => Promise<void>;
   onBack: () => void;
 }
@@ -40,11 +59,22 @@ type DashTab = 'orders' | 'moderation' | 'reports';
 
 export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
   walletStatus,
+  connectedWallet = null,
+  network = 'chipnet',
   requests,
+  onOpenWalletConnect,
   onRefresh,
   onBack,
 }) => {
   const [activeTab, setActiveTab] = useState<DashTab>('orders');
+  const [browserVault, setBrowserVault] = useState<SellerVault | null>(() => loadSellerVault());
+  const [vaultInitBusy, setVaultInitBusy] = useState(false);
+  const [payoutDraft, setPayoutDraft] = useState(
+    () => loadSellerVault()?.payoutAddress || connectedWallet?.address || '',
+  );
+  const [creatorNameDraft, setCreatorNameDraft] = useState(
+    () => loadSellerVault()?.creatorName || 'Independent Creator',
+  );
   const [busyRequestId, setBusyRequestId] = useState<string | null>(null);
   const [busyDaemonToggle, setBusyDaemonToggle] = useState(false);
   const [busyModId, setBusyModId] = useState<string | null>(null);
@@ -56,14 +86,87 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
   const [reports, setReports] = useState<LiveDefectReport[]>([]);
   const [loadingMod, setLoadingMod] = useState(false);
 
-  const pendingOfferRequests = requests.filter((r) => r.status === 'requested');
-  const waitingBuyerPayRequests = requests.filter((r) => r.status === 'offered');
-  const pendingFundedRequests = requests.filter(
+  // Filter requests belonging to either this Browser Seller Vault OR the local dev bridge
+  const myCreatorIds = new Set<string>();
+  if (browserVault?.identity.creator_id) myCreatorIds.add(browserVault.identity.creator_id);
+  if (walletStatus?.creatorId) myCreatorIds.add(walletStatus.creatorId);
+  const relevantRequests =
+    myCreatorIds.size > 0 ? requests.filter((r) => myCreatorIds.has(r.creatorId)) : requests;
+
+  const pendingOfferRequests = relevantRequests.filter((r) => r.status === 'requested');
+  const waitingBuyerPayRequests = relevantRequests.filter((r) => r.status === 'offered');
+  const pendingFundedRequests = relevantRequests.filter(
     (r) => r.status === 'funded' || r.status === 'waiting_confirm',
   );
-  const claimedRequests = requests.filter((r) => r.status === 'claimed');
+  const claimedRequests = relevantRequests.filter((r) => r.status === 'claimed');
   const actionRequiredCount = pendingOfferRequests.length + pendingFundedRequests.length;
   const pendingApprovalCount = adminListings.filter((l) => l.approvalStatus === 'pending').length;
+
+  useEffect(() => {
+    if (connectedWallet?.address && !payoutDraft.trim()) {
+      setPayoutDraft(connectedWallet.address);
+    }
+  }, [connectedWallet?.address, payoutDraft]);
+
+  const handleCreateBrowserVault = async () => {
+    setVaultInitBusy(true);
+    setErrorMessage(null);
+    try {
+      const created = await ensureSellerVault({
+        creatorName: creatorNameDraft,
+        payoutAddress: payoutDraft || connectedWallet?.address || '',
+      });
+      setBrowserVault(created);
+      setPayoutDraft(created.payoutAddress);
+      setCreatorNameDraft(created.creatorName);
+      setStatusMessage(
+        `Browser Seller Vault created (${created.identity.creator_id}). Back it up anytime!`,
+      );
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : String(err));
+    } finally {
+      setVaultInitBusy(false);
+    }
+  };
+
+  const handleSaveVaultProfile = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!browserVault) return;
+    const updated = updateSellerVaultProfile({
+      creatorName: creatorNameDraft,
+      payoutAddress: payoutDraft,
+    });
+    setBrowserVault(updated);
+    setStatusMessage('Seller Vault profile & payout address saved.');
+  };
+
+  const downloadJsonFile = (filename: string, content: string) => {
+    const blob = new Blob([content], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleImportVault = async (file: File | null) => {
+    if (!file) return;
+    setErrorMessage(null);
+    setStatusMessage(null);
+    try {
+      const imported = importSellerVaultJson(await file.text());
+      setBrowserVault(imported);
+      setPayoutDraft(imported.payoutAddress);
+      setCreatorNameDraft(imported.creatorName);
+      setStatusMessage(
+        `Imported Browser Seller Vault (${imported.identity.creator_id}) with ${Object.keys(imported.catalog).length} release(s).`,
+      );
+      await onRefresh();
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : String(err));
+    }
+  };
 
   const loadOperatorData = useCallback(async () => {
     setLoadingMod(true);
@@ -106,15 +209,28 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
     }
   };
 
-  const handleApproveOffer = async (requestId: string) => {
-    setBusyRequestId(requestId);
+  const handleApproveOffer = async (req: LivePurchaseRequest) => {
+    setBusyRequestId(req.requestId);
     setErrorMessage(null);
     setStatusMessage(null);
     try {
-      await approveManualRequestLive(requestId);
-      setStatusMessage(
-        `Offer sealed to buyer's ML-KEM-768 key and sent to mailbox (request ${requestId.slice(0, 8)}…).`,
-      );
+      const currentVault = loadSellerVault();
+      if (currentVault?.catalog[req.listingId]) {
+        await approveRequestFromBrowserVault(currentVault, req);
+        setBrowserVault(loadSellerVault());
+        setStatusMessage(
+          `Offer proved in WASM, sealed to buyer's ML-KEM-768 key, and posted from Browser Seller Vault (${req.requestId.slice(0, 8)}…).`,
+        );
+      } else if (walletStatus) {
+        await approveManualRequestLive(req.requestId);
+        setStatusMessage(
+          `Offer sealed to buyer's ML-KEM-768 key and sent to mailbox (request ${req.requestId.slice(0, 8)}…).`,
+        );
+      } else {
+        throw new Error(
+          `Master key (K_master) for "${req.listingId}" is not in your Browser Seller Vault. Import the vault backup used to publish it.`,
+        );
+      }
       await onRefresh();
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err));
@@ -123,13 +239,34 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
     }
   };
 
-  const handleClaimEscrow = async (requestId: string) => {
-    setBusyRequestId(requestId);
+  const handleClaimEscrow = async (req: LivePurchaseRequest) => {
+    setBusyRequestId(req.requestId);
     setErrorMessage(null);
     setStatusMessage(null);
     try {
-      const res = await claimManualRequestLive(requestId);
-      setStatusMessage(`Claimed on BCH! txid: ${res.claimTxId}`);
+      const currentVault = loadSellerVault();
+      const hasBrowserSession = Boolean(
+        currentVault &&
+          (currentVault.sessions[req.requestId] ||
+            Object.values(currentVault.sessions).find(
+              (s) =>
+                s.offerId === req.offerId ||
+                (req.hashLockHex && s.hashLockHex === req.hashLockHex),
+            )),
+      );
+      if (currentVault && hasBrowserSession) {
+        const res = await claimRequestFromBrowserVault(currentVault, req, network);
+        setStatusMessage(
+          `Signed & broadcast claim() from Browser Seller Vault! +${(res.payoutSats / 1e8).toFixed(6)} BCH · txid: ${res.claimTxId}`,
+        );
+      } else if (walletStatus) {
+        const res = await claimManualRequestLive(req.requestId);
+        setStatusMessage(`Claimed on BCH! txid: ${res.claimTxId}`);
+      } else {
+        throw new Error(
+          `Preimage for request ${req.requestId.slice(0, 8)}… is not in your Browser Seller Vault.`,
+        );
+      }
       await onRefresh();
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err));
@@ -188,6 +325,161 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
           <RefreshCw className={`h-4 w-4 ${loadingMod ? 'animate-spin' : ''}`} />
           Refresh
         </button>
+      </div>
+
+      {/* Browser Seller Vault Card (zero BCH stored in browser; zero CLI needed) */}
+      <div className="rounded-2xl border border-[var(--hw-border-strong)] bg-[var(--hw-surface)] p-5 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <ShieldCheck className="h-4 w-4 text-[var(--hw-verified)]" />
+              <span className="text-base font-bold text-[var(--hw-ink)]">
+                Browser Seller Vault
+              </span>
+              <span className="rounded-full px-2.5 py-0.5 font-mono-code text-xs font-semibold bg-[var(--hw-accent-soft)] text-[var(--hw-accent)]">
+                {browserVault
+                  ? `${Object.keys(browserVault.catalog).length} release${Object.keys(browserVault.catalog).length === 1 ? '' : 's'}`
+                  : 'Not initialized'}
+              </span>
+            </div>
+            <p className="text-sm text-[var(--hw-ink-muted)]">
+              Stores your creator identity, file encryption keys, and swap preimages locally in this
+              browser—zero BCH balance is held here.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {browserVault ? (
+              <>
+                <button
+                  onClick={() =>
+                    downloadJsonFile(
+                      `hashwick-seller-vault-${browserVault.identity.creator_id.slice(0, 10)}.json`,
+                      exportSellerVaultJson(browserVault),
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold border border-[var(--hw-border)] bg-[var(--hw-bg)] text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)] cursor-pointer"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Backup Vault
+                </button>
+                <button
+                  onClick={() =>
+                    downloadJsonFile(
+                      `hashwick-instant-server-${browserVault.identity.creator_id.slice(0, 10)}.json`,
+                      exportOutboundServerBundleJson(browserVault),
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold border border-[var(--hw-border)] bg-[var(--hw-bg)] text-[var(--hw-ink)] hover:border-[var(--hw-accent)] cursor-pointer"
+                  title="Export keys & catalog bundle to run the optional lightweight 24/7 Instant server"
+                >
+                  <Server className="h-3.5 w-3.5 text-[var(--hw-accent)]" />
+                  Export for Instant Server
+                </button>
+              </>
+            ) : (
+              <button
+                onClick={() => void handleCreateBrowserVault()}
+                disabled={vaultInitBusy}
+                className="inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-60 cursor-pointer"
+              >
+                {vaultInitBusy ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <KeyRound className="h-3.5 w-3.5" />
+                )}
+                Create Browser Seller Vault
+              </button>
+            )}
+
+            <label className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold border border-[var(--hw-border)] bg-[var(--hw-bg)] text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)] cursor-pointer">
+              <Upload className="h-3.5 w-3.5" />
+              Import Vault
+              <input
+                type="file"
+                accept="application/json,.json"
+                className="hidden"
+                onChange={(e) => {
+                  void handleImportVault(e.target.files?.[0] ?? null);
+                  e.target.value = '';
+                }}
+              />
+            </label>
+          </div>
+        </div>
+
+        {browserVault && (
+          <form
+            onSubmit={handleSaveVaultProfile}
+            className="grid grid-cols-1 md:grid-cols-12 gap-3 pt-2 border-t border-[var(--hw-border)] items-end"
+          >
+            <div className="md:col-span-4 space-y-1">
+              <div className="text-xs font-mono-code text-[var(--hw-ink-faint)] uppercase">
+                Creator ID
+              </div>
+              <CopyableHash
+                value={browserVault.identity.creator_id}
+                head={12}
+                tail={8}
+                valueClassName="text-[var(--hw-ink)] font-semibold"
+              />
+            </div>
+
+            <div className="md:col-span-3 space-y-1">
+              <label className="block text-xs font-medium text-[var(--hw-ink-muted)]">
+                Creator Name
+              </label>
+              <input
+                type="text"
+                value={creatorNameDraft}
+                onChange={(e) => setCreatorNameDraft(e.target.value)}
+                className="w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-3 py-2 text-xs text-[var(--hw-ink)] focus:outline-none focus:border-[var(--hw-accent)]"
+              />
+            </div>
+
+            <div className="md:col-span-3 space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <label className="block text-xs font-medium text-[var(--hw-ink-muted)]">
+                  BCH Payout Address
+                </label>
+                {connectedWallet && payoutDraft !== connectedWallet.address && (
+                  <button
+                    type="button"
+                    onClick={() => setPayoutDraft(connectedWallet.address)}
+                    className="text-xs text-[var(--hw-accent)] hover:underline cursor-pointer"
+                  >
+                    Use wallet
+                  </button>
+                )}
+                {!connectedWallet && onOpenWalletConnect && (
+                  <button
+                    type="button"
+                    onClick={onOpenWalletConnect}
+                    className="text-xs text-[var(--hw-accent)] hover:underline cursor-pointer"
+                  >
+                    Connect wallet
+                  </button>
+                )}
+              </div>
+              <input
+                type="text"
+                value={payoutDraft}
+                onChange={(e) => setPayoutDraft(e.target.value)}
+                placeholder="bchtest:q... or bitcoincash:q..."
+                className="w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-3 py-2 font-mono-code text-xs text-[var(--hw-ink)] focus:outline-none focus:border-[var(--hw-accent)]"
+              />
+            </div>
+
+            <div className="md:col-span-2">
+              <button
+                type="submit"
+                className="w-full rounded-xl px-3.5 py-2 text-xs font-bold bg-[var(--hw-ink)] text-[var(--hw-surface)] hover:opacity-90 cursor-pointer"
+              >
+                Save Profile
+              </button>
+            </div>
+          </form>
+        )}
       </div>
 
       {/* Outbound Lightweight Auto-Server Control Card */}
@@ -345,18 +637,35 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
 
       {/* TAB 1: Blind PQ Mailbox Requests & Funded Escrows */}
       {activeTab === 'orders' &&
-        (!walletStatus ? (
-          <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-8 space-y-3 text-sm text-[var(--hw-ink-muted)]">
+        (!walletStatus && !browserVault ? (
+          <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-8 space-y-4 text-sm text-[var(--hw-ink-muted)]">
             <div className="font-semibold text-[var(--hw-ink)]">
-              Local seller wallet bridge is not running
+              Create or import a Browser Seller Vault to manage orders
             </div>
-            <p className="text-sm">
-              Start the local BCH stack in another terminal to publish anchored listings, seal
-              manual PQ offers, and claim escrows directly to cold storage:
+            <p className="text-sm leading-relaxed">
+              You don&apos;t need to run a server or CLI to sell on Hashwick. Initialize your
+              Browser Seller Vault above to publish listings, approve manual offers, and claim BCH
+              escrows directly to your wallet.
             </p>
-            <pre className="rounded-xl bg-[var(--hw-bg)] border border-[var(--hw-border)] p-4 font-mono-code text-xs text-[var(--hw-ink)]">
-              npm run dev:chipnet
-            </pre>
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                onClick={() => void handleCreateBrowserVault()}
+                disabled={vaultInitBusy}
+                className="inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] cursor-pointer"
+              >
+                <KeyRound className="h-4 w-4" />
+                Create Browser Seller Vault
+              </button>
+              {onOpenWalletConnect && !connectedWallet && (
+                <button
+                  onClick={onOpenWalletConnect}
+                  className="inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-semibold border border-[var(--hw-border-strong)] bg-[var(--hw-bg)] text-[var(--hw-ink)] hover:border-[var(--hw-accent)] cursor-pointer"
+                >
+                  <Wallet className="h-4 w-4 text-[var(--hw-accent)]" />
+                  Connect BCH Wallet
+                </button>
+              )}
+            </div>
           </div>
         ) : (
           <div className="space-y-8">
@@ -398,7 +707,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                       </div>
 
                       <button
-                        onClick={() => void handleApproveOffer(req.requestId)}
+                        onClick={() => void handleApproveOffer(req)}
                         disabled={busyRequestId === req.requestId}
                         className="inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-60 shrink-0 cursor-pointer"
                       >
@@ -452,13 +761,13 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                       </div>
 
                       <button
-                        onClick={() => void handleClaimEscrow(req.requestId)}
+                        onClick={() => void handleClaimEscrow(req)}
                         disabled={busyRequestId === req.requestId}
                         className="inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold bg-[var(--hw-verified)] text-[#09090d] hover:opacity-90 disabled:opacity-60 shrink-0 cursor-pointer"
                       >
                         <KeyRound className="h-4 w-4" />
                         {busyRequestId === req.requestId
-                          ? 'Broadcasting claim()…'
+                          ? 'Signing & Broadcasting…'
                           : 'Claim BCH & Release Key'}
                       </button>
                     </div>

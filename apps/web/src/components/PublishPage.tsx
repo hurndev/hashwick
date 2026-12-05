@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
   CheckCircle2,
@@ -7,15 +7,27 @@ import {
   Loader2,
   Shield,
   Upload,
+  Wallet,
   Zap,
 } from 'lucide-react';
 import { Category, STOREFRONT_INFO } from '../data/listings';
-import { publishListingLive } from '../lib/liveApi';
+import { publishListingLive, type LiveIndexerInfo } from '../lib/liveApi';
+import {
+  ensureSellerVault,
+  finalizeBrowserListingSubmission,
+  loadSellerVault,
+  prepareListingFromBrowserVault,
+} from '../lib/sellerVault';
+import { bchWalletConnector, type ConnectedWalletState } from '../lib/walletConnector';
 import { wasmCrypto } from '../lib/wasmCrypto';
 import { CopyableHash } from './CopyableHash';
 
 interface PublishPageProps {
   liveMode?: boolean;
+  hasDevWallet?: boolean;
+  connectedWallet?: ConnectedWalletState | null;
+  indexerInfo?: LiveIndexerInfo | null;
+  onOpenWalletConnect?: () => void;
   onPublished?: () => Promise<void>;
   onOpenListing?: (listingId: string) => void;
   onBack: () => void;
@@ -31,11 +43,21 @@ const PUBLISH_CATEGORIES: Array<Exclude<Category, 'All'>> = [
 
 export const PublishPage: React.FC<PublishPageProps> = ({
   liveMode = false,
+  hasDevWallet = false,
+  connectedWallet = null,
+  indexerInfo = null,
+  onOpenWalletConnect,
   onPublished,
   onOpenListing,
   onBack,
 }) => {
   const [title, setTitle] = useState('Midnight Circuitry (FLAC Edition)');
+  const [creatorName, setCreatorName] = useState(
+    () => loadSellerVault()?.creatorName ?? 'Independent Creator',
+  );
+  const [payoutAddress, setPayoutAddress] = useState(
+    () => connectedWallet?.address ?? loadSellerVault()?.payoutAddress ?? '',
+  );
   const [category, setCategory] = useState<Exclude<Category, 'All'>>('Music');
   const [subtitle, setSubtitle] = useState('Direct DRM-free master release.');
   const [description, setDescription] = useState('');
@@ -46,6 +68,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [submitted, setSubmitted] = useState(false);
   const [working, setWorking] = useState(false);
+  const [workingLabel, setWorkingLabel] = useState('Publishing…');
   const [publishError, setPublishError] = useState<string | null>(null);
   const [livePublish, setLivePublish] = useState<{
     listingId?: string;
@@ -56,6 +79,19 @@ export const PublishPage: React.FC<PublishPageProps> = ({
     anchorTxId?: string;
   } | null>(null);
 
+  useEffect(() => {
+    if (connectedWallet?.address && !payoutAddress.trim()) {
+      setPayoutAddress(connectedWallet.address);
+    }
+  }, [connectedWallet?.address, payoutAddress]);
+
+  const submissionFeeBch =
+    indexerInfo && indexerInfo.policy === 'fee'
+      ? Number((indexerInfo.minFeeSats / 1e8).toFixed(6))
+      : indexerInfo && indexerInfo.policy === 'free'
+        ? 0
+        : STOREFRONT_INFO.listingFeeBch;
+
   const handlePublish = async (e: React.FormEvent) => {
     e.preventDefault();
     setWorking(true);
@@ -65,9 +101,68 @@ export const PublishPage: React.FC<PublishPageProps> = ({
         ? new Uint8Array(await selectedFile.arrayBuffer())
         : new TextEncoder().encode(`Hashwick release package: ${title} (${priceBch} BCH)\n`);
       const fileName = selectedFile?.name ?? 'release-master.txt';
+      const priceSats = Math.max(2000, Math.round(Number(priceBch || '0.00005') * 1e8));
 
-      if (liveMode) {
-        const priceSats = Math.max(2000, Math.round(Number(priceBch || '0.00005') * 1e8));
+      // Path 1: Browser Seller Vault + Connected BCH Wallet (WizardConnect / WalletConnect — zero :4789 bridge!)
+      if (liveMode && connectedWallet) {
+        setWorkingLabel('Encrypting & signing in WASM…');
+        const effectivePayout = payoutAddress.trim() || connectedWallet.address;
+        const vault = await ensureSellerVault({
+          creatorName,
+          payoutAddress: effectivePayout,
+        });
+        const prepared = await prepareListingFromBrowserVault({
+          vault,
+          title,
+          subtitle: subtitle.trim() || `DRM-free direct release (${fileName})`,
+          description:
+            description.trim() || `Direct DRM-free digital release anchored on Bitcoin Cash.`,
+          category,
+          priceSats,
+          autoSpeed,
+          typicalWaitLabel: manualTypicalWait,
+          refundTimeoutBlocks: Number(maxRefundHours) * 6,
+          fileName,
+          fileBytes,
+          payoutAddress: effectivePayout,
+          creatorName,
+        });
+
+        setWorkingLabel(`Confirm OP_RETURN anchor in ${connectedWallet.walletName}…`);
+        const anchored = await bchWalletConnector.anchorListingWithConnectedWallet({
+          creatorIdPrefixHex: prepared.creatorIdPrefixHex,
+          listingSha256Hex: prepared.listingSha256,
+          listingTitle: title,
+          storefrontFeeAddress:
+            indexerInfo?.policy === 'fee' ? indexerInfo.feeAddress : undefined,
+          storefrontFeeSats:
+            indexerInfo?.policy === 'fee' ? indexerInfo.minFeeSats : 0,
+        });
+
+        setWorkingLabel('Submitting listing to storefront…');
+        const submittedRes = await finalizeBrowserListingSubmission({
+          vault,
+          prepared,
+          anchorTxHex: anchored.signedTransaction,
+          anchorTxId: anchored.txid,
+        });
+
+        setLivePublish({
+          listingId: submittedRes.listingId,
+          creatorId: vault.identity.creator_id,
+          hMaster: prepared.catalogEntry.hMasterHex,
+          ciphertextSha256: prepared.catalogEntry.ciphertextSha256,
+          sigPreview: 'ML-DSA-65 verified (Browser Vault)',
+          anchorTxId: submittedRes.anchorTxId,
+        });
+        setSubmitted(true);
+        if (onPublished) await onPublished();
+        return;
+      }
+
+      // Path 2: Local Dev Wallet Bridge fallback (when running `npm run dev:chipnet`)
+      if (liveMode && hasDevWallet) {
+        setWorkingLabel('Publishing via local Chipnet dev wallet…');
         let bin = '';
         for (let i = 0; i < fileBytes.length; i++) {
           bin += String.fromCharCode(fileBytes[i]);
@@ -76,8 +171,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
           title,
           subtitle: subtitle.trim() || `DRM-free direct release (${fileName})`,
           description:
-            description.trim() ||
-            `Direct DRM-free digital release anchored on Bitcoin Cash.`,
+            description.trim() || `Direct DRM-free digital release anchored on Bitcoin Cash.`,
           category,
           priceSats,
           autoSpeed,
@@ -99,6 +193,15 @@ export const PublishPage: React.FC<PublishPageProps> = ({
         return;
       }
 
+      if (liveMode && !connectedWallet && !hasDevWallet) {
+        onOpenWalletConnect?.();
+        setPublishError(
+          'Connect a BCH wallet (WizardConnect or WalletConnect) to sign the on-chain listing anchor.',
+        );
+        return;
+      }
+
+      setWorkingLabel('Encrypting & signing preview…');
       const id = await wasmCrypto.generateIdentity();
       const enc = await wasmCrypto.encryptArchive(fileBytes);
       const sig = await wasmCrypto.sign(
@@ -284,6 +387,35 @@ export const PublishPage: React.FC<PublishPageProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-sm font-medium text-[var(--hw-ink-muted)] mb-1.5">
+                    Creator Name
+                  </label>
+                  <input
+                    type="text"
+                    value={creatorName}
+                    onChange={(e) => setCreatorName(e.target.value)}
+                    placeholder="Your artist, studio, or pen name"
+                    className="w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-4 py-2.5 text-sm text-[var(--hw-ink)] focus:outline-none focus:border-[var(--hw-accent)]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-[var(--hw-ink-muted)] mb-1.5">
+                    BCH Payout Address
+                  </label>
+                  <input
+                    type="text"
+                    value={payoutAddress}
+                    onChange={(e) => setPayoutAddress(e.target.value)}
+                    placeholder={
+                      connectedWallet?.address || 'Auto-filled when wallet connected (bchtest:q...)'
+                    }
+                    className="w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-4 py-2.5 font-mono-code text-xs text-[var(--hw-ink)] placeholder:text-[var(--hw-ink-faint)] focus:outline-none focus:border-[var(--hw-accent)]"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-sm font-medium text-[var(--hw-ink-muted)] mb-1.5">
                     Price (BCH)
                   </label>
                   <input
@@ -407,7 +539,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[var(--hw-ink-muted)]">Submission fee</span>
                   <span className="font-mono-code font-semibold text-[var(--hw-ink)]">
-                    {STOREFRONT_INFO.listingFeeBch} BCH
+                    {submissionFeeBch} BCH
                   </span>
                 </div>
                 <div className="flex items-center justify-between gap-2">
@@ -416,13 +548,34 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                     0% forever
                   </span>
                 </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[var(--hw-ink-muted)]">Anchor signer</span>
+                  <span className="font-mono-code text-xs font-semibold text-[var(--hw-ink)]">
+                    {connectedWallet
+                      ? connectedWallet.walletName
+                      : hasDevWallet
+                        ? 'Local Chipnet Dev Wallet'
+                        : 'Wallet not connected'}
+                  </span>
+                </div>
               </div>
+
+              {liveMode && !connectedWallet && !hasDevWallet && onOpenWalletConnect && (
+                <button
+                  type="button"
+                  onClick={onOpenWalletConnect}
+                  className="w-full inline-flex items-center justify-center gap-2 rounded-xl py-2.5 text-sm font-bold border border-[var(--hw-accent)] bg-[var(--hw-accent-soft)] text-[var(--hw-accent)] hover:opacity-90 transition-opacity cursor-pointer"
+                >
+                  <Wallet className="h-4 w-4" />
+                  Connect BCH Wallet to Anchor
+                </button>
+              )}
 
               <p className="pt-3 border-t border-[var(--hw-border)] text-xs text-[var(--hw-ink-muted)] leading-relaxed flex items-start gap-2">
                 <Shield className="h-4 w-4 shrink-0 mt-0.5 text-[var(--hw-verified)]" />
                 <span>
-                  One-time anti-spam fee paid in the BCH anchor transaction. Updates by the same
-                  creator key are free.
+                  One-time anti-spam fee paid in the BCH anchor transaction. Your encryption key
+                  stays strictly inside your Browser Seller Vault.
                 </span>
               </p>
 
@@ -443,11 +596,13 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                   <Upload className="h-4 w-4" />
                 )}
                 {working
-                  ? liveMode
-                    ? 'Publishing…'
-                    : 'Encrypting & Signing…'
+                  ? workingLabel
                   : liveMode
-                    ? 'Encrypt & Publish Live'
+                    ? connectedWallet
+                      ? 'Encrypt & Anchor via Wallet'
+                      : hasDevWallet
+                        ? 'Encrypt & Publish Live'
+                        : 'Connect Wallet & Publish'
                     : 'Encrypt & Preview'}
               </button>
             </div>

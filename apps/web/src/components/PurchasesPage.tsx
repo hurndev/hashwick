@@ -34,6 +34,7 @@ import { CopyableHash } from './CopyableHash';
 
 interface PurchasesPageProps {
   hasDevWallet: boolean;
+  connectedWalletAddress?: string | null;
   onResumeSwap: (swap: StoredBuyerSwap) => void;
   onVaultChange: () => void;
   onRefreshLive: () => Promise<void>;
@@ -41,14 +42,17 @@ interface PurchasesPageProps {
 }
 
 export const PurchasesPage: React.FC<PurchasesPageProps> = ({
-  hasDevWallet,
+  hasDevWallet: _hasDevWallet,
+  connectedWalletAddress = null,
   onResumeSwap,
   onVaultChange,
   onRefreshLive,
   onBack,
 }) => {
   const [vault, setVault] = useState<BuyerVault>(() => loadBuyerVault());
-  const [refundAddrDraft, setRefundAddrDraft] = useState(() => loadBuyerVault().defaultRefundAddress);
+  const [refundAddrDraft, setRefundAddrDraft] = useState(
+    () => loadBuyerVault().defaultRefundAddress || connectedWalletAddress || '',
+  );
   const [savedAddrFlash, setSavedAddrFlash] = useState(false);
   const [statusMap, setStatusMap] = useState<Record<string, LiveEscrowStatus>>({});
   const [checkingId, setCheckingId] = useState<string | null>(null);
@@ -97,12 +101,17 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
     setError(null);
     setNotice(null);
     try {
+      const effectiveRefundAddress =
+        vault.defaultRefundAddress.trim() ||
+        refundAddrDraft.trim() ||
+        connectedWalletAddress?.trim() ||
+        undefined;
       const res = await claimRefundLive({
         buyerPrivateKeyHex: swap.buyerPrivKeyHex,
         sellerPubkeyHex: swap.sellerPubKeyHex,
         hashLockHex: swap.hashLockHex,
         refundTimeoutBlocks: swap.refundTimeoutBlocks,
-        refundAddress: vault.defaultRefundAddress || undefined,
+        refundAddress: effectiveRefundAddress,
         fundTxId: swap.fundTxId,
         requestId: swap.requestId ?? swap.orderId,
       });
@@ -450,18 +459,16 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
                           )}
                           Check On-Chain Status
                         </button>
-                        {hasDevWallet && (
-                          <button
-                            onClick={() => void handleClaimRefund(swap)}
-                            disabled={refundBusyId === swap.id || (st ? !st.canRefund : false)}
-                            className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold border border-[var(--hw-warning)]/40 bg-[var(--hw-warning-soft)] text-[var(--hw-warning)] hover:opacity-90 disabled:opacity-50 cursor-pointer"
-                          >
-                            <RotateCcw className="h-3.5 w-3.5" />
-                            {refundBusyId === swap.id
-                              ? 'Broadcasting Refund…'
-                              : 'Claim Unilateral Refund'}
-                          </button>
-                        )}
+                        <button
+                          onClick={() => void handleClaimRefund(swap)}
+                          disabled={refundBusyId === swap.id || (st ? !st.canRefund : false)}
+                          className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold border border-[var(--hw-warning)]/40 bg-[var(--hw-warning-soft)] text-[var(--hw-warning)] hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" />
+                          {refundBusyId === swap.id
+                            ? 'Signing & Broadcasting Refund…'
+                            : 'Claim Unilateral Refund'}
+                        </button>
                       </div>
                     )}
                   </div>

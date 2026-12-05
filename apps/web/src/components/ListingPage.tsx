@@ -18,6 +18,7 @@ import {
   Play,
   RotateCcw,
   ShieldCheck,
+  Wallet,
   X,
   Zap,
 } from 'lucide-react';
@@ -46,6 +47,7 @@ import {
   type LivePurchaseRequest,
 } from '../lib/liveApi';
 import { bytesToHex, wasmCrypto } from '../lib/wasmCrypto';
+import { bchWalletConnector, type ConnectedWalletState } from '../lib/walletConnector';
 import { CoverArt } from './CoverArt';
 import { CopyableHash } from './CopyableHash';
 import { QrCodeSvg } from './QrCodeSvg';
@@ -54,6 +56,7 @@ interface ListingPageProps {
   listing: Listing;
   liveMode?: boolean;
   hasDevWallet?: boolean;
+  connectedWallet?: ConnectedWalletState | null;
   defaultRefundAddress?: string;
   resumeSwap?: StoredBuyerSwap | null;
   onRefreshLive?: () => Promise<void>;
@@ -102,6 +105,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
   listing,
   liveMode = false,
   hasDevWallet = false,
+  connectedWallet = null,
   defaultRefundAddress = '',
   resumeSwap = null,
   onRefreshLive,
@@ -806,6 +810,25 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     }
   };
 
+  const handleFundWithConnectedWallet = async () => {
+    if (!liveSwap?.isOnChainChipnet || !connectedWallet) return;
+    setPayingBusy(true);
+    setWasmError(null);
+    try {
+      const amountSats = Math.round(listing.priceBch * 1e8);
+      const res = await bchWalletConnector.fundEscrowWithConnectedWallet({
+        escrowAddress: liveSwap.escrowAddress,
+        amountSats,
+        listingTitle: listing.title,
+      });
+      await completeAfterFunding(res.txid, 0);
+    } catch (err) {
+      setWasmError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setPayingBusy(false);
+    }
+  };
+
   const handleClaimRefund = async () => {
     if (!liveSwap?.isOnChainChipnet || !liveSwap.sellerPubkeyHex) return;
     setRefundBusy(true);
@@ -816,7 +839,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
         sellerPubkeyHex: liveSwap.sellerPubkeyHex,
         hashLockHex: liveSwap.hTHex,
         refundTimeoutBlocks: fulfillment.refundTimeoutBlocks,
-        refundAddress: refundAddressInput.trim() || undefined,
+        refundAddress: refundAddressInput.trim() || connectedWallet?.address || undefined,
         fundTxId: liveSwap.fundTxId,
         requestId: liveSwap.requestId,
       });
@@ -1255,6 +1278,18 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                             <span className="h-2 w-2 rounded-full bg-[var(--hw-verified)] animate-pulse shrink-0" />
                             Waiting for your payment…
                           </div>
+                          {connectedWallet && (
+                            <button
+                              onClick={() => void handleFundWithConnectedWallet()}
+                              disabled={payingBusy}
+                              className="inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-60 transition-colors cursor-pointer"
+                            >
+                              <Wallet className="h-3.5 w-3.5" />
+                              {payingBusy
+                                ? 'Confirm in Wallet…'
+                                : `Pay with ${connectedWallet.walletName}`}
+                            </button>
+                          )}
                           {hasDevWallet && (
                             <button
                               onClick={() => void handleFundOnChainOrSimulate()}
@@ -1383,22 +1418,20 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                                 Claim in Seller Dashboard
                               </button>
                             )}
-                            {hasDevWallet && (
-                              <button
-                                onClick={() => void handleClaimRefund()}
-                                disabled={
-                                  refundBusy || (escrowStatus ? !escrowStatus.canRefund : false)
-                                }
-                                className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold border border-[var(--hw-border-strong)] bg-[var(--hw-surface-subtle)] text-[var(--hw-ink)] hover:border-[var(--hw-warning)] disabled:opacity-50 cursor-pointer"
-                              >
-                                <RotateCcw className="h-3.5 w-3.5 text-[var(--hw-warning)]" />
-                                {refundBusy
-                                  ? 'Refunding…'
-                                  : escrowStatus?.canRefund
-                                    ? 'Claim Refund'
-                                    : `Refund (${escrowStatus?.blocksRemaining ?? fulfillment.refundTimeoutBlocks} blocks)`}
-                              </button>
-                            )}
+                            <button
+                              onClick={() => void handleClaimRefund()}
+                              disabled={
+                                refundBusy || (escrowStatus ? !escrowStatus.canRefund : false)
+                              }
+                              className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold border border-[var(--hw-border-strong)] bg-[var(--hw-surface-subtle)] text-[var(--hw-ink)] hover:border-[var(--hw-warning)] disabled:opacity-50 cursor-pointer"
+                            >
+                              <RotateCcw className="h-3.5 w-3.5 text-[var(--hw-warning)]" />
+                              {refundBusy
+                                ? 'Signing & Refunding…'
+                                : escrowStatus?.canRefund
+                                  ? 'Claim Refund'
+                                  : `Refund (${escrowStatus?.blocksRemaining ?? fulfillment.refundTimeoutBlocks} blocks)`}
+                            </button>
                           </>
                         ) : (
                           <>
@@ -1420,7 +1453,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                         )}
                       </div>
 
-                      {liveSwap?.isOnChainChipnet && escrowStatus?.canRefund && hasDevWallet && (
+                      {liveSwap?.isOnChainChipnet && escrowStatus?.canRefund && (
                         <div className="pt-1">
                           <label className="block text-xs text-[var(--hw-ink-muted)] mb-1">
                             Refund destination address (optional — defaults to local wallet)

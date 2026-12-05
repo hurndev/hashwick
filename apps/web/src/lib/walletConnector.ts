@@ -1,0 +1,534 @@
+// Unified BCH dApp Wallet Connector supporting both:
+// 1. WizardConnect (Riften Labs, Nostr NIP-17 encrypted relay — zero centralized API key)
+// 2. WalletConnect v2 (wc2-bch-bcr — Cashonize, Paytaca, Zapit, etc.)
+//
+// Buyers remain 100% QR-first (optional connect for same-device / repeat purchases).
+// Sellers use Connect Wallet to sign OP_RETURN listing anchor txs & provide their payout address.
+
+import {
+  buildUnsignedAnchorWcTx,
+  buildUnsignedFundWcTx,
+  computeTxId,
+  pubkeyToCashAddress,
+  type BrowserBchNetwork,
+  type BrowserUtxo,
+} from '@hashwick/contracts/browser';
+import { hexToBin, stringify as libauthStringify } from '@bitauth/libauth';
+import { DappConnectionManager } from '@wizardconnect/dapp';
+import { initiateDappRelay, type DappRelayResult, type PathName } from '@wizardconnect/core';
+import type SignClientType from '@walletconnect/sign-client';
+import { INDEXER_URL } from './liveApi';
+
+export type WalletProtocol = 'wizardconnect' | 'wc2';
+
+export interface ConnectedWalletState {
+  protocol: WalletProtocol;
+  network: BrowserBchNetwork;
+  address: string;
+  walletName: string;
+}
+
+const WC_PROJECT_ID_STORAGE_KEY = 'hashwick.wc.projectId';
+
+export function getSavedWcProjectId(): string {
+  const envId = (import.meta as unknown as { env?: Record<string, string> }).env
+    ?.VITE_WC_PROJECT_ID;
+  if (envId?.trim()) return envId.trim();
+  try {
+    return window.localStorage.getItem(WC_PROJECT_ID_STORAGE_KEY)?.trim() ?? '';
+  } catch {
+    return '';
+  }
+}
+
+export function saveWcProjectId(projectId: string): void {
+  try {
+    const clean = projectId.trim();
+    if (clean) {
+      window.localStorage.setItem(WC_PROJECT_ID_STORAGE_KEY, clean);
+    } else {
+      window.localStorage.removeItem(WC_PROJECT_ID_STORAGE_KEY);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+async function fetchAddressUtxos(address: string): Promise<BrowserUtxo[]> {
+  const res = await fetch(`${INDEXER_URL}/api/chain/utxos?address=${encodeURIComponent(address)}`);
+  if (!res.ok) {
+    throw new Error(`Could not fetch UTXOs for ${address} (${res.status})`);
+  }
+  const data = (await res.json()) as { utxos?: BrowserUtxo[] };
+  return data.utxos ?? [];
+}
+
+async function broadcastRawTx(rawTxHex: string): Promise<string> {
+  const res = await fetch(`${INDEXER_URL}/api/chain/broadcast`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ rawTxHex }),
+  });
+  const data = (await res.json()) as { txid?: string; error?: string };
+  if (!res.ok || !data.txid) {
+    throw new Error(data.error ?? `Transaction broadcast failed (${res.status})`);
+  }
+  return data.txid;
+}
+
+class BchWalletConnector {
+  private state: ConnectedWalletState | null = null;
+  private listeners = new Set<(state: ConnectedWalletState | null) => void>();
+
+  // WizardConnect live session
+  private wizardManager: DappConnectionManager | null = null;
+  private wizardRelay: DappRelayResult | null = null;
+
+  // WalletConnect v2 live session
+  private wcClient: SignClientType | null = null;
+  private wcSessionTopic: string | null = null;
+
+  getState(): ConnectedWalletState | null {
+    return this.state;
+  }
+
+  subscribe(listener: (state: ConnectedWalletState | null) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  private setState(next: ConnectedWalletState | null): void {
+    this.state = next;
+    for (const fn of this.listeners) {
+      try {
+        fn(next);
+      } catch {
+        // ignore listener errors
+      }
+    }
+  }
+
+  /** Attempt silent session restore for WizardConnect on page load. */
+  async tryRestoreSession(network: BrowserBchNetwork): Promise<ConnectedWalletState | null> {
+    try {
+      const mgr = new DappConnectionManager('Hashwick', undefined, {
+        session: { key: 'hashwick-wizardconnect-session' },
+      });
+      const stored = mgr.loadStoredSession();
+      if (!stored?.walletPublicKey || !stored.paths?.length) {
+        return null;
+      }
+      mgr.restoreSessionPaths(stored.paths);
+      const pubkey = mgr.getPubkey(0, 0n);
+      if (!pubkey) return null;
+
+      const relay = initiateDappRelay(
+        (payload) => {
+          mgr.updateConnection(payload.client, payload.status);
+        },
+        {
+          existingCredentials: {
+            privateKey: stored.privateKey,
+            secret: stored.secret,
+            walletPublicKey: stored.walletPublicKey,
+          },
+        },
+      );
+      mgr.attachRelay(relay);
+      mgr.on('disconnect', () => {
+        if (this.wizardManager === mgr) {
+          this.setState(null);
+        }
+      });
+
+      this.wizardManager = mgr;
+      this.wizardRelay = relay;
+
+      const address = pubkeyToCashAddress(pubkey, network);
+      const next: ConnectedWalletState = {
+        protocol: 'wizardconnect',
+        network,
+        address,
+        walletName: stored.walletName || 'WizardConnect Wallet',
+      };
+      this.setState(next);
+      return next;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Start a fresh WizardConnect pairing session. Returns QR URI and a Promise that resolves once paired. */
+  startWizardConnect(network: BrowserBchNetwork): {
+    qrUri: string;
+    waitForConnection: Promise<ConnectedWalletState>;
+    cancel: () => void;
+  } {
+    const mgr = new DappConnectionManager('Hashwick', undefined, {
+      session: { key: 'hashwick-wizardconnect-session' },
+    });
+
+    let cancelled = false;
+    let rejectWait: ((err: Error) => void) | null = null;
+
+    const relay = initiateDappRelay((payload) => {
+      mgr.updateConnection(payload.client, payload.status);
+    });
+    mgr.attachRelay(relay);
+
+    const waitForConnection = new Promise<ConnectedWalletState>((resolve, reject) => {
+      rejectWait = reject;
+
+      mgr.once('walletready', (msg) => {
+        if (cancelled) return;
+        const pubkey = mgr.getPubkey(0, 0n);
+        if (!pubkey) {
+          reject(new Error('Connected wallet did not expose a receive xpub (path 0).'));
+          return;
+        }
+        // Clean up any previous session
+        void this.disconnectInternal();
+        this.wizardManager = mgr;
+        this.wizardRelay = relay;
+
+        mgr.on('disconnect', () => {
+          if (this.wizardManager === mgr) {
+            this.setState(null);
+          }
+        });
+
+        const address = pubkeyToCashAddress(pubkey, network);
+        const connected: ConnectedWalletState = {
+          protocol: 'wizardconnect',
+          network,
+          address,
+          walletName: msg.wallet_name || 'WizardConnect Wallet',
+        };
+        this.setState(connected);
+        resolve(connected);
+      });
+
+      mgr.once('disconnect', (_reason, message) => {
+        if (!cancelled) {
+          reject(new Error(message || 'Wallet disconnected before pairing completed.'));
+        }
+      });
+    });
+
+    const cancel = () => {
+      cancelled = true;
+      void mgr.destroy().finally(() => relay.cleanup());
+      if (rejectWait) rejectWait(new Error('Connection cancelled'));
+    };
+
+    return {
+      qrUri: relay.qrUri,
+      waitForConnection,
+      cancel,
+    };
+  }
+
+  /** Start a WalletConnect v2 (wc2-bch-bcr) pairing session. */
+  async startWalletConnect(
+    network: BrowserBchNetwork,
+    projectId: string,
+  ): Promise<{
+    qrUri: string;
+    waitForConnection: Promise<ConnectedWalletState>;
+    cancel: () => void;
+  }> {
+    const cleanId = projectId.trim();
+    if (!cleanId) {
+      throw new Error(
+        'Enter a WalletConnect / Reown Project ID (free at cloud.reown.com), or use WizardConnect which needs no API key.',
+      );
+    }
+    saveWcProjectId(cleanId);
+
+    const { default: SignClient } = await import('@walletconnect/sign-client');
+    const client = await SignClient.init({
+      projectId: cleanId,
+      metadata: {
+        name: 'Hashwick',
+        description: 'Peer-to-peer digital goods marketplace on Bitcoin Cash',
+        url: window.location.origin,
+        icons: [],
+      },
+    });
+
+    const chainId = network === 'mainnet' ? 'bch:bitcoincash' : 'bch:bchtest';
+    const { uri, approval } = await client.connect({
+      requiredNamespaces: {
+        bch: {
+          chains: [chainId],
+          methods: ['bch_getAddresses', 'bch_signTransaction', 'bch_signMessage'],
+          events: ['addressesChanged'],
+        },
+      },
+    });
+
+    if (!uri) {
+      throw new Error('WalletConnect failed to generate a pairing URI.');
+    }
+
+    let cancelled = false;
+    const waitForConnection = (async () => {
+      const session = await approval();
+      if (cancelled) throw new Error('Connection cancelled');
+
+      const addresses = (await client.request({
+        topic: session.topic,
+        chainId,
+        request: {
+          method: 'bch_getAddresses',
+          params: {},
+        },
+      })) as string[];
+
+      const address = addresses?.[0];
+      if (!address) {
+        throw new Error('Connected WalletConnect wallet returned no BCH address.');
+      }
+
+      await this.disconnectInternal();
+      this.wcClient = client;
+      this.wcSessionTopic = session.topic;
+
+      client.on('session_delete', () => {
+        if (this.wcSessionTopic === session.topic) {
+          this.wcSessionTopic = null;
+          this.setState(null);
+        }
+      });
+
+      const connected: ConnectedWalletState = {
+        protocol: 'wc2',
+        network,
+        address,
+        walletName: session.peer?.metadata?.name || 'WalletConnect BCH',
+      };
+      this.setState(connected);
+      return connected;
+    })();
+
+    return {
+      qrUri: uri,
+      waitForConnection,
+      cancel: () => {
+        cancelled = true;
+      },
+    };
+  }
+
+  private async disconnectInternal(): Promise<void> {
+    if (this.wizardManager) {
+      const mgr = this.wizardManager;
+      const relay = this.wizardRelay;
+      this.wizardManager = null;
+      this.wizardRelay = null;
+      try {
+        mgr.clearStoredSession();
+        await mgr.sendDisconnect('User disconnected');
+      } catch {
+        // ignore
+      }
+      await mgr.destroy().catch(() => {});
+      relay?.cleanup();
+    }
+
+    if (this.wcClient && this.wcSessionTopic) {
+      const client = this.wcClient;
+      const topic = this.wcSessionTopic;
+      this.wcClient = null;
+      this.wcSessionTopic = null;
+      try {
+        await client.disconnect({
+          topic,
+          reason: { code: 6000, message: 'User disconnected' },
+        });
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  async disconnect(): Promise<void> {
+    await this.disconnectInternal();
+    this.setState(null);
+  }
+
+  /** Find spendable UTXOs for the connected wallet (scans receive/change indices for WizardConnect HD wallets). */
+  private async resolveWalletUtxos(): Promise<{
+    utxos: Array<BrowserUtxo & { address: string; pathName?: PathName; pathIndex?: number }>;
+    changeAddress: string;
+  }> {
+    if (!this.state) throw new Error('No BCH wallet connected.');
+
+    if (this.state.protocol === 'wizardconnect' && this.wizardManager) {
+      const network = this.state.network;
+      const found: Array<
+        BrowserUtxo & { address: string; pathName?: PathName; pathIndex?: number }
+      > = [];
+
+      // Scan first 5 receive + 3 change addresses to locate spendable funds on HD wallets
+      const checks: Array<{ pathName: PathName; childIndex: number; idx: number; address: string }> =
+        [];
+      for (let i = 0; i < 5; i++) {
+        const pk = this.wizardManager.getPubkey(0, BigInt(i));
+        if (pk) {
+          checks.push({
+            pathName: 'receive',
+            childIndex: 0,
+            idx: i,
+            address: pubkeyToCashAddress(pk, network),
+          });
+        }
+      }
+      for (let i = 0; i < 3; i++) {
+        const pk = this.wizardManager.getPubkey(1, BigInt(i));
+        if (pk) {
+          checks.push({
+            pathName: 'change',
+            childIndex: 1,
+            idx: i,
+            address: pubkeyToCashAddress(pk, network),
+          });
+        }
+      }
+
+      const results = await Promise.all(
+        checks.map(async (c) => ({
+          ...c,
+          utxos: await fetchAddressUtxos(c.address).catch(() => []),
+        })),
+      );
+      for (const r of results) {
+        for (const u of r.utxos) {
+          found.push({
+            ...u,
+            address: r.address,
+            pathName: r.pathName,
+            pathIndex: r.idx,
+          });
+        }
+      }
+      const changePk = this.wizardManager.getPubkey(1, 0n);
+      const changeAddress = changePk ? pubkeyToCashAddress(changePk, network) : this.state.address;
+      return { utxos: found, changeAddress };
+    }
+
+    const utxos = await fetchAddressUtxos(this.state.address);
+    return {
+      utxos: utxos.map((u) => ({ ...u, address: this.state!.address })),
+      changeAddress: this.state.address,
+    };
+  }
+
+  /** Sign and broadcast a `WcSignTransactionRequest` through whichever wallet protocol is active. */
+  private async signAndBroadcastWcTx(
+    wcTx: ReturnType<typeof buildUnsignedFundWcTx>,
+    inputPaths: [number, PathName, number][],
+  ): Promise<{ signedTransaction: string; txid: string }> {
+    if (!this.state) throw new Error('No BCH wallet connected.');
+
+    if (this.state.protocol === 'wizardconnect' && this.wizardManager) {
+      const resp = await this.wizardManager.signTransaction({
+        transaction: wcTx,
+        inputPaths,
+      });
+      if (resp.error || !resp.signedTransaction) {
+        throw new Error(resp.error || 'Wallet rejected transaction signing.');
+      }
+      const txid = computeTxId(hexToBin(resp.signedTransaction));
+      // Ensure broadcast even if wallet left broadcast to dApp
+      try {
+        await broadcastRawTx(resp.signedTransaction);
+      } catch {
+        // Ignore if wallet already broadcast it
+      }
+      return { signedTransaction: resp.signedTransaction, txid };
+    }
+
+    if (this.state.protocol === 'wc2' && this.wcClient && this.wcSessionTopic) {
+      const chainId = this.state.network === 'mainnet' ? 'bch:bitcoincash' : 'bch:bchtest';
+      const serializedParams = JSON.parse(libauthStringify(wcTx));
+      const resp = (await this.wcClient.request({
+        topic: this.wcSessionTopic,
+        chainId,
+        request: {
+          method: 'bch_signTransaction',
+          params: serializedParams,
+        },
+      })) as { signedTransaction?: string; signedTransactionHash?: string } | undefined;
+
+      if (!resp?.signedTransaction) {
+        throw new Error('Wallet rejected transaction signing.');
+      }
+      const txid = resp.signedTransactionHash || computeTxId(hexToBin(resp.signedTransaction));
+      return { signedTransaction: resp.signedTransaction, txid };
+    }
+
+    throw new Error('Wallet session is no longer active. Reconnect and try again.');
+  }
+
+  /** 1-tap Buyer Checkout: fund a HashLockEscrow P2SH32 address from the connected BCH wallet. */
+  async fundEscrowWithConnectedWallet(params: {
+    escrowAddress: string;
+    amountSats: number;
+    listingTitle: string;
+  }): Promise<{ txid: string; signedTransaction: string }> {
+    const { utxos, changeAddress } = await this.resolveWalletUtxos();
+    const wcTx = buildUnsignedFundWcTx({
+      walletAddress: changeAddress,
+      walletUtxos: utxos,
+      escrowAddress: params.escrowAddress,
+      amountSats: params.amountSats,
+      listingTitle: params.listingTitle,
+    });
+
+    // Map each selected input back to its HD path (for WizardConnect)
+    const inputPaths: [number, PathName, number][] = wcTx.transaction.inputs.map((inp, i) => {
+      const match = utxos.find(
+        (u) =>
+          u.vout === inp.outpointIndex &&
+          u.satoshis === Number(wcTx.sourceOutputs[i].valueSatoshis),
+      );
+      return [i, match?.pathName ?? 'receive', match?.pathIndex ?? 0];
+    });
+
+    return this.signAndBroadcastWcTx(wcTx, inputPaths);
+  }
+
+  /** Seller Publish: sign & broadcast `OP_RETURN "HWK1"` anchor + storefront fee from connected BCH wallet. */
+  async anchorListingWithConnectedWallet(params: {
+    creatorIdPrefixHex: string;
+    listingSha256Hex: string;
+    listingTitle: string;
+    storefrontFeeAddress?: string | null;
+    storefrontFeeSats?: number;
+  }): Promise<{ txid: string; signedTransaction: string }> {
+    const { utxos, changeAddress } = await this.resolveWalletUtxos();
+    const wcTx = buildUnsignedAnchorWcTx({
+      walletAddress: changeAddress,
+      walletUtxos: utxos,
+      creatorIdPrefixHex: params.creatorIdPrefixHex,
+      listingSha256Hex: params.listingSha256Hex,
+      listingTitle: params.listingTitle,
+      storefrontFeeAddress: params.storefrontFeeAddress,
+      storefrontFeeSats: params.storefrontFeeSats,
+    });
+
+    const inputPaths: [number, PathName, number][] = wcTx.transaction.inputs.map((inp, i) => {
+      const match = utxos.find(
+        (u) =>
+          u.vout === inp.outpointIndex &&
+          u.satoshis === Number(wcTx.sourceOutputs[i].valueSatoshis),
+      );
+      return [i, match?.pathName ?? 'receive', match?.pathIndex ?? 0];
+    });
+
+    return this.signAndBroadcastWcTx(wcTx, inputPaths);
+  }
+}
+
+export const bchWalletConnector = new BchWalletConnector();
