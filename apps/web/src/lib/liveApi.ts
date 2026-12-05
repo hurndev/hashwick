@@ -591,14 +591,23 @@ export async function fetchLiveListings(): Promise<RemoteSignedListingRow[] | nu
   }
 }
 
+async function hashCancelToken(cancelToken: string): Promise<string> {
+  const digest = new Uint8Array(
+    await crypto.subtle.digest('SHA-256', new TextEncoder().encode(cancelToken)),
+  );
+  return Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
 export async function createPurchaseRequestLive(
   listingId: string,
   buyerKemPubkeyHex: string,
+  cancelToken: string,
 ): Promise<{ request: LivePurchaseRequest; sellerOnline: boolean }> {
+  const cancelTokenHash = await hashCancelToken(cancelToken);
   const res = await fetch(`${INDEXER_URL}/api/requests`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ listingId, buyerKemPubkeyHex }),
+    body: JSON.stringify({ listingId, buyerKemPubkeyHex, cancelTokenHash }),
     signal: AbortSignal.timeout(10_000),
   });
   const json = (await res.json()) as {
@@ -610,6 +619,23 @@ export async function createPurchaseRequestLive(
     throw new Error(json.error ?? `Failed to create purchase request (${res.status})`);
   }
   return { request: json.request, sellerOnline: Boolean(json.sellerOnline) };
+}
+
+export async function cancelPurchaseRequestLive(
+  requestId: string,
+  cancelToken: string,
+): Promise<LivePurchaseRequest> {
+  const res = await fetch(`${INDEXER_URL}/api/requests/${encodeURIComponent(requestId)}/cancel`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ cancelToken }),
+    signal: AbortSignal.timeout(10_000),
+  });
+  const json = (await res.json()) as { request?: LivePurchaseRequest; error?: string };
+  if (!res.ok || !json.request) {
+    throw new Error(json.error ?? `Failed to cancel purchase request (${res.status})`);
+  }
+  return json.request;
 }
 
 export async function fetchPurchaseRequestLive(

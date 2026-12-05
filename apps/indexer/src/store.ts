@@ -62,6 +62,7 @@ export class IndexerStore {
         listing_id TEXT NOT NULL,
         creator_id TEXT NOT NULL,
         buyer_kem_pubkey_hex TEXT NOT NULL,
+        cancel_token_hash TEXT,
         status TEXT NOT NULL,
         offer_id TEXT,
         sealed_offer_json TEXT,
@@ -100,6 +101,13 @@ export class IndexerStore {
         UNIQUE(escrow_txid, escrow_vout)
       );
     `);
+
+    const requestColumns = this.db.prepare(`PRAGMA table_info(purchase_requests)`).all() as Array<{
+      name: string;
+    }>;
+    if (!requestColumns.some((column) => column.name === 'cancel_token_hash')) {
+      this.db.exec(`ALTER TABLE purchase_requests ADD COLUMN cancel_token_hash TEXT`);
+    }
   }
 
   close(): void {
@@ -243,20 +251,22 @@ export class IndexerStore {
     listingId: string;
     creatorId: string;
     buyerKemPubkeyHex: string;
+    cancelTokenHash?: string;
   }): PurchaseRequestRecord {
     const now = new Date().toISOString();
     this.db
       .prepare(
         `INSERT INTO purchase_requests (
-          request_id, listing_id, creator_id, buyer_kem_pubkey_hex, status,
+          request_id, listing_id, creator_id, buyer_kem_pubkey_hex, cancel_token_hash, status,
           created_at, updated_at
-        ) VALUES (?, ?, ?, ?, 'requested', ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, 'requested', ?, ?)`,
       )
       .run(
         params.requestId,
         params.listingId,
         params.creatorId,
         params.buyerKemPubkeyHex,
+        params.cancelTokenHash ?? null,
         now,
         now,
       );
@@ -310,6 +320,18 @@ export class IndexerStore {
       )
       .run(offerId, JSON.stringify(sealedOfferEnvelope), now, requestId);
     return this.getPurchaseRequest(requestId);
+  }
+
+  cancelPurchaseRequest(requestId: string, cancelTokenHash: string): PurchaseRequestRecord | null {
+    const now = new Date().toISOString();
+    const result = this.db
+      .prepare(
+        `UPDATE purchase_requests
+         SET status = 'cancelled', status_note = 'Cancelled by buyer before funding', updated_at = ?
+         WHERE request_id = ? AND cancel_token_hash = ? AND status IN ('requested', 'offered')`,
+      )
+      .run(now, requestId, cancelTokenHash);
+    return result.changes > 0 ? this.getPurchaseRequest(requestId) : null;
   }
 
   markRequestFunded(

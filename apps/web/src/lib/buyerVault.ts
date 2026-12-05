@@ -161,6 +161,7 @@ export interface StoredBuyerSwap {
   requestId?: string;
   buyerKemEncapsKeyHex?: string;
   buyerKemDecapsKeyHex?: string;
+  cancelTokenHex?: string;
   offerId: string;
   orderId?: string;
   daemonEndpoint: string | null;

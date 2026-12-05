@@ -125,6 +125,7 @@ export interface ProofOfPurchaseReport {
 export type PurchaseRequestStatus =
   | 'requested'
   | 'offered'
+  | 'cancelled'
   | 'funded'
   | 'waiting_confirm'
   | 'claimed'

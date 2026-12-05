@@ -605,12 +605,19 @@ export async function startIndexerServer(
       // 8. Blind PQ-Sealed Mailbox: Buyer creates purchase request (ML-KEM-768 pubkey only)
       if (req.method === 'POST' && path === '/api/requests') {
         const raw = await readBody(req, 64 * 1024);
-        const { listingId, buyerKemPubkeyHex } = JSON.parse(raw.toString('utf8')) as {
+        const { listingId, buyerKemPubkeyHex, cancelTokenHash } = JSON.parse(
+          raw.toString('utf8'),
+        ) as {
           listingId: string;
           buyerKemPubkeyHex: string;
+          cancelTokenHash?: string;
         };
         if (!listingId || !buyerKemPubkeyHex || !/^[0-9a-f]+$/i.test(buyerKemPubkeyHex)) {
           sendJson(res, 400, { error: 'listingId and valid hex buyerKemPubkeyHex required' });
+          return;
+        }
+        if (cancelTokenHash && !/^[0-9a-f]{64}$/i.test(cancelTokenHash)) {
+          sendJson(res, 400, { error: 'cancelTokenHash must be a SHA-256 hex digest' });
           return;
         }
         const listing = store.getListing(listingId);
@@ -623,6 +630,7 @@ export async function startIndexerServer(
           listingId: listing.listingId,
           creatorId: listing.creatorId,
           buyerKemPubkeyHex: buyerKemPubkeyHex.toLowerCase(),
+          cancelTokenHash: cancelTokenHash?.toLowerCase(),
         });
         const presence = store.getPresence(listing.listingId);
         const sellerOnline = Boolean(presence && Date.now() - presence.lastSeenMs <= presenceTtlMs);
@@ -662,6 +670,36 @@ export async function startIndexerServer(
         req.on('close', () => {
           removeStream(requestStreams, requestId, res);
         });
+        return;
+      }
+
+      const reqCancelMatch = path.match(/^\/api\/requests\/([^/]+)\/cancel$/);
+      if (req.method === 'POST' && reqCancelMatch) {
+        const requestId = decodeURIComponent(reqCancelMatch[1]);
+        const existing = store.getPurchaseRequest(requestId);
+        if (!existing) {
+          sendJson(res, 404, { error: 'Purchase request not found' });
+          return;
+        }
+        if (existing.status !== 'requested' && existing.status !== 'offered') {
+          sendJson(res, 409, { error: `Request cannot be cancelled in status '${existing.status}'` });
+          return;
+        }
+        const raw = await readBody(req, 4 * 1024);
+        const { cancelToken } = JSON.parse(raw.toString('utf8')) as { cancelToken?: string };
+        if (!cancelToken || !/^[0-9a-f]{64}$/i.test(cancelToken)) {
+          sendJson(res, 400, { error: 'A valid cancelToken is required' });
+          return;
+        }
+        const cancelTokenHash = createHash('sha256').update(cancelToken, 'utf8').digest('hex');
+        const updated = store.cancelPurchaseRequest(requestId, cancelTokenHash);
+        if (!updated) {
+          sendJson(res, 403, { error: 'Invalid cancellation token' });
+          return;
+        }
+        emitToSeller(updated.creatorId, 'request_cancelled', { request: updated });
+        emitToRequest(updated);
+        sendJson(res, 200, { request: updated });
         return;
       }
 

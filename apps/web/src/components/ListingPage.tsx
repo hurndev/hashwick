@@ -35,6 +35,7 @@ import {
 import {
   INDEXER_URL,
   WALLET_BRIDGE_URL,
+  cancelPurchaseRequestLive,
   claimRefundLive,
   computeEscrowAddressLive,
   createPurchaseRequestLive,
@@ -81,6 +82,7 @@ interface LiveSwapArtifacts {
   requestId?: string;
   buyerKemEncapsKeyHex?: string;
   buyerKemDecapsKeyHex?: string;
+  cancelTokenHex?: string;
   offerId?: string;
   escrowAddress: string;
   buyerPrivkeyHex?: string;
@@ -165,6 +167,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
         requestId: swap.requestId,
         buyerKemEncapsKeyHex: swap.buyerKemEncapsKeyHex,
         buyerKemDecapsKeyHex: swap.buyerKemDecapsKeyHex,
+        cancelTokenHex: swap.cancelTokenHex,
         offerId: swap.offerId ?? '',
         daemonEndpoint: null,
         escrowAddress: swap.escrowAddress,
@@ -201,6 +204,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
       req: LivePurchaseRequest,
       buyerKemDecapsKeyHex: string,
       buyerKemEncapsKeyHex?: string,
+      cancelTokenHex?: string,
     ): Promise<LiveSwapArtifacts> => {
       if (!req.sealedOfferEnvelope) {
         throw new Error('Sealed offer envelope not attached yet');
@@ -254,6 +258,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
         requestId: req.requestId,
         buyerKemEncapsKeyHex,
         buyerKemDecapsKeyHex,
+        cancelTokenHex,
         offerId: signedOffer.body.offerId,
         escrowAddress: addrJson.escrowAddress,
         buyerPrivkeyHex: buyerKp.privateKeyHex,
@@ -290,6 +295,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
           requestId: resumeSwap.requestId ?? resumeSwap.id,
           buyerKemEncapsKeyHex: resumeSwap.buyerKemEncapsKeyHex,
           buyerKemDecapsKeyHex: resumeSwap.buyerKemDecapsKeyHex,
+          cancelTokenHex: resumeSwap.cancelTokenHex,
           offerId: resumeSwap.offerId || undefined,
           escrowAddress: resumeSwap.escrowAddress,
           buyerPrivkeyHex: resumeSwap.buyerPrivKeyHex || undefined,
@@ -342,9 +348,13 @@ export const ListingPage: React.FC<ListingPageProps> = ({
       try {
         if (liveMode) {
           const kem = await wasmCrypto.generateKem();
+          const cancelTokenBytes = new Uint8Array(32);
+          crypto.getRandomValues(cancelTokenBytes);
+          const cancelTokenHex = bytesToHex(cancelTokenBytes);
           const { request, sellerOnline } = await createPurchaseRequestLive(
             listing.id,
             kem.encaps_key_hex,
+            cancelTokenHex,
           );
           if (cancelled) return;
 
@@ -353,6 +363,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
             requestId: request.requestId,
             buyerKemEncapsKeyHex: kem.encaps_key_hex,
             buyerKemDecapsKeyHex: kem.decaps_key_hex,
+            cancelTokenHex,
             escrowAddress: '',
             ciphertextHex: '',
             hMasterHex: listing.protocol.masterKeyCommitment,
@@ -380,6 +391,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                 latest,
                 kem.decaps_key_hex,
                 kem.encaps_key_hex,
+                cancelTokenHex,
               );
               if (!cancelled) {
                 setLiveSwap(verifiedSwap);
@@ -481,13 +493,14 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     const reqId = liveSwap.requestId;
     const decapsHex = liveSwap.buyerKemDecapsKeyHex;
     const encapsHex = liveSwap.buyerKemEncapsKeyHex;
+    const cancelTokenHex = liveSwap.cancelTokenHex;
 
     const handleOffered = async (req: LivePurchaseRequest) => {
       if (cancelled || unsealInFlightRef.current) return;
       if (req.status !== 'offered' || !req.sealedOfferEnvelope) return;
       unsealInFlightRef.current = true;
       try {
-        const verifiedSwap = await unsealAndVerifyOffer(req, decapsHex, encapsHex);
+        const verifiedSwap = await unsealAndVerifyOffer(req, decapsHex, encapsHex, cancelTokenHex);
         if (!cancelled) {
           setLiveSwap(verifiedSwap);
           persistSwap(verifiedSwap, 'funding');
@@ -537,6 +550,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     liveSwap?.requestId,
     liveSwap?.buyerKemDecapsKeyHex,
     liveSwap?.buyerKemEncapsKeyHex,
+    liveSwap?.cancelTokenHex,
     persistSwap,
     unsealAndVerifyOffer,
   ]);
@@ -934,7 +948,19 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     // An unfunded checkout has no on-chain obligations, so do not leave it in Purchases.
     if (!liveSwap?.fundTxId && liveSwap?.isOnChainChipnet) {
       const swapKey = liveSwap.requestId ?? liveSwap.offerId;
-      if (swapKey) {
+      if (swapKey && liveSwap.requestId && liveSwap.cancelTokenHex) {
+        void cancelPurchaseRequestLive(liveSwap.requestId, liveSwap.cancelTokenHex)
+          .then(() => {
+            removeBuyerSwap(swapKey);
+            onVaultChange?.();
+            onRefreshLive?.();
+          })
+          .catch(() => {
+            // Keep the recovery record if cancellation fails or funding wins the race.
+            if (onRefreshLive) void onRefreshLive();
+          });
+      } else if (swapKey && stage === 'requested') {
+        // Legacy requests have no cancellation token, but no payment key exists at this stage.
         removeBuyerSwap(swapKey);
         onVaultChange?.();
       }
