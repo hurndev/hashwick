@@ -83,6 +83,9 @@ export const WalletConnectModal: React.FC<WalletConnectModalProps> = ({
       setQrUri(session.qrUri);
       void session.waitForConnection
         .then(() => {
+          // The pairing session is now the live wallet session. Closing the modal must not
+          // run its cancellation cleanup, which would destroy the connected manager.
+          cancelRef.current = null;
           setPairing(false);
           setQrUri(null);
           onClose();
@@ -109,6 +112,7 @@ export const WalletConnectModal: React.FC<WalletConnectModalProps> = ({
       cancelRef.current = session.cancel;
       setQrUri(session.qrUri);
       await session.waitForConnection;
+      cancelRef.current = null;
       setPairing(false);
       setQrUri(null);
       onClose();

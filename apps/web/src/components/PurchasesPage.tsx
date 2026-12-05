@@ -339,9 +339,8 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
             <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-12 text-center space-y-3">
               <p className="text-base font-semibold text-[var(--hw-ink)]">No purchases yet</p>
               <p className="text-xs sm:text-sm text-[var(--hw-ink-muted)] max-w-md mx-auto">
-                Whenever you start a live BCH escrow checkout, your ephemeral refund key and
-                recovery state are automatically saved here so you can resume or claim refunds
-                anytime.
+                Your recovery details are saved here automatically, so you can resume checkout or
+                claim a refund.
               </p>
               <button
                 onClick={onBack}

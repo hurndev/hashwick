@@ -169,6 +169,7 @@ class BchWalletConnector {
     });
 
     let cancelled = false;
+    let paired = false;
     let rejectWait: ((err: Error) => void) | null = null;
 
     const relay = initiateDappRelay((payload) => {
@@ -186,6 +187,7 @@ class BchWalletConnector {
           reject(new Error('Connected wallet did not expose a receive xpub (path 0).'));
           return;
         }
+        paired = true;
         // Clean up any previous session
         void this.disconnectInternal();
         this.wizardManager = mgr;
@@ -216,6 +218,7 @@ class BchWalletConnector {
     });
 
     const cancel = () => {
+      if (paired) return;
       cancelled = true;
       void mgr.destroy().finally(() => relay.cleanup());
       if (rejectWait) rejectWait(new Error('Connection cancelled'));
