@@ -450,9 +450,10 @@ export const PublishPage: React.FC<PublishPageProps> = ({
               <div className="space-y-1">
                 <h2 className="text-sm font-semibold text-[var(--hw-ink)]">Order Fulfillment</h2>
                 <p className="text-sm text-[var(--hw-ink-muted)] leading-relaxed">
-                  Buyers can request orders anytime for manual approval, and your listing
-                  automatically switches to <strong className="text-[var(--hw-ink)]">Instant</strong>{' '}
-                  whenever your lightweight seller server is running.
+                  Buyers can request orders anytime. The seller dashboard seals offers and claims
+                  escrows automatically while open, and your listing automatically switches to{' '}
+                  <strong className="text-[var(--hw-ink)]">Instant</strong> whenever your
+                  lightweight seller server is running.
                 </p>
               </div>
 

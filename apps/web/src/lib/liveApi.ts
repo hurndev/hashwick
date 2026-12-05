@@ -34,6 +34,7 @@ export interface LiveWalletStatus {
 export type LivePurchaseRequestStatus =
   | 'requested'
   | 'offered'
+  | 'cancelled'
   | 'funded'
   | 'waiting_confirm'
   | 'claimed'

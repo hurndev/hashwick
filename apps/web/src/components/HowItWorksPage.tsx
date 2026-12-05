@@ -234,8 +234,8 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
             <FlowNode
               actor="seller"
               icon={UserCheck}
-              title="Seller Approves & Seals Offer in Dashboard"
-              body="When the seller opens Hashwick, they click Approve & Seal Offer. Their device picks a fresh secret t, generates pi_wrap, and seals (h_t, e, pi_wrap) strictly to buyer_pk before posting it to the mailbox."
+              title="Seller Dashboard Seals Offer Automatically"
+              body="When the seller opens their dashboard, it picks a fresh secret t, generates pi_wrap, and seals (h_t, e, pi_wrap) strictly to buyer_pk before posting it to the mailbox — no approval click needed."
               formula='envelope = ML-KEM-768.Seal(buyer_pk, { h_t, e, pi_wrap })'
             />
           )}

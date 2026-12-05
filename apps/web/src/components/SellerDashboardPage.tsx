@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  Activity,
   AlertTriangle,
   ArrowLeft,
   CheckCircle2,
@@ -12,7 +13,7 @@ import {
   Loader2,
   Power,
   RefreshCw,
-  Send,
+  RotateCcw,
   Settings,
   ShieldAlert,
   ShieldCheck,
@@ -22,8 +23,6 @@ import {
 } from 'lucide-react';
 import type { BrowserBchNetwork } from '@hashwick/contracts/browser';
 import {
-  approveManualRequestLive,
-  claimManualRequestLive,
   fetchAdminListingsLive,
   fetchDefectReportsLive,
   moderateListingLive,
@@ -34,8 +33,6 @@ import {
   type RemoteSignedListingRow,
 } from '../lib/liveApi';
 import {
-  approveRequestFromBrowserVault,
-  claimRequestFromBrowserVault,
   ensureSellerVault,
   exportSellerVaultJson,
   importSellerVaultJson,
@@ -43,6 +40,10 @@ import {
   updateSellerVaultProfile,
   type SellerVault,
 } from '../lib/sellerVault';
+import {
+  useSellerAutoFulfilment,
+  type SellerFulfilmentEntry,
+} from '../lib/useSellerAutoFulfilment';
 import type { ConnectedWalletState } from '../lib/walletConnector';
 import { CopyableHash } from './CopyableHash';
 
@@ -77,7 +78,6 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
   const [creatorNameDraft, setCreatorNameDraft] = useState(
     () => loadSellerVault()?.creatorName || 'Independent Creator',
   );
-  const [busyRequestId, setBusyRequestId] = useState<string | null>(null);
   const [busyDaemonToggle, setBusyDaemonToggle] = useState(false);
   const [busyModId, setBusyModId] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -88,21 +88,53 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
   const [reports, setReports] = useState<LiveDefectReport[]>([]);
   const [loadingMod, setLoadingMod] = useState(false);
 
-  // Filter requests belonging to either this Browser Seller Vault OR the local dev bridge
-  const myCreatorIds = new Set<string>();
-  if (browserVault?.identity.creator_id) myCreatorIds.add(browserVault.identity.creator_id);
-  if (walletStatus?.creatorId) myCreatorIds.add(walletStatus.creatorId);
-  const relevantRequests =
-    myCreatorIds.size > 0 ? requests.filter((r) => myCreatorIds.has(r.creatorId)) : requests;
+  const refreshBrowserVault = useCallback(() => {
+    setBrowserVault(loadSellerVault());
+  }, []);
 
-  const pendingOfferRequests = relevantRequests.filter((r) => r.status === 'requested');
-  const waitingBuyerPayRequests = relevantRequests.filter((r) => r.status === 'offered');
-  const pendingFundedRequests = relevantRequests.filter(
+  // Filter requests belonging to either this Browser Seller Vault OR the local dev bridge
+  const creatorKey = browserVault?.identity.creator_id ?? '';
+  const walletCreatorId = walletStatus?.creatorId ?? '';
+  const relevantRequests = useMemo(() => {
+    const myCreatorIds = new Set<string>();
+    if (creatorKey) myCreatorIds.add(creatorKey);
+    if (walletCreatorId) myCreatorIds.add(walletCreatorId);
+    return myCreatorIds.size > 0
+      ? requests.filter((request) => myCreatorIds.has(request.creatorId))
+      : requests;
+  }, [creatorKey, requests, walletCreatorId]);
+
+  // Cancelled requests are never pending work and must not trigger automation.
+  const actionableRequests = useMemo(
+    () => relevantRequests.filter((request) => request.status !== 'cancelled'),
+    [relevantRequests],
+  );
+
+  const autoFulfilment = useSellerAutoFulfilment({
+    enabled: Boolean(browserVault || walletStatus) && !walletStatus?.outboundDaemonRunning,
+    requests: relevantRequests,
+    walletStatus,
+    network,
+    onRefresh,
+    onVaultChanged: refreshBrowserVault,
+  });
+
+  const pendingOfferRequests = actionableRequests.filter((r) => r.status === 'requested');
+  const waitingBuyerPayRequests = actionableRequests.filter((r) => r.status === 'offered');
+  const pendingFundedRequests = actionableRequests.filter(
     (r) => r.status === 'funded' || r.status === 'waiting_confirm',
   );
-  const claimedRequests = relevantRequests.filter((r) => r.status === 'claimed');
+  const claimedRequests = actionableRequests.filter((r) => r.status === 'claimed');
   const actionRequiredCount = pendingOfferRequests.length + pendingFundedRequests.length;
   const pendingApprovalCount = adminListings.filter((l) => l.approvalStatus === 'pending').length;
+
+  const fulfilmentEntryFor = (
+    requestId: string,
+    action: 'seal-offer' | 'claim-escrow',
+  ): SellerFulfilmentEntry | undefined =>
+    autoFulfilment.entries.find(
+      (entry) => entry.requestId === requestId && entry.action === action,
+    );
 
   useEffect(() => {
     if (connectedWallet?.address && !payoutDraft.trim()) {
@@ -202,79 +234,13 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
       setStatusMessage(
         res.outboundDaemonRunning
           ? 'Lightweight seller server ONLINE — listings switched to Instant.'
-          : 'Lightweight seller server OFFLINE — listings reverted to Manual approval.',
+          : 'Lightweight seller server OFFLINE — this dashboard fulfils orders while it is open.',
       );
       await onRefresh();
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err));
     } finally {
       setBusyDaemonToggle(false);
-    }
-  };
-
-  const handleApproveOffer = async (req: LivePurchaseRequest) => {
-    setBusyRequestId(req.requestId);
-    setErrorMessage(null);
-    setStatusMessage(null);
-    try {
-      const currentVault = loadSellerVault();
-      if (currentVault?.catalog[req.listingId]) {
-        await approveRequestFromBrowserVault(currentVault, req);
-        setBrowserVault(loadSellerVault());
-        setStatusMessage(
-          `Offer proved in WASM, sealed to buyer's ML-KEM-768 key, and posted from Browser Seller Vault (${req.requestId.slice(0, 8)}…).`,
-        );
-      } else if (walletStatus) {
-        await approveManualRequestLive(req.requestId);
-        setStatusMessage(
-          `Offer sealed to buyer's ML-KEM-768 key and sent to mailbox (request ${req.requestId.slice(0, 8)}…).`,
-        );
-      } else {
-        throw new Error(
-          `Master key (K_master) for "${req.listingId}" is not in your Browser Seller Vault. Import the vault backup used to publish it.`,
-        );
-      }
-      await onRefresh();
-    } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusyRequestId(null);
-    }
-  };
-
-  const handleClaimEscrow = async (req: LivePurchaseRequest) => {
-    setBusyRequestId(req.requestId);
-    setErrorMessage(null);
-    setStatusMessage(null);
-    try {
-      const currentVault = loadSellerVault();
-      const hasBrowserSession = Boolean(
-        currentVault &&
-          (currentVault.sessions[req.requestId] ||
-            Object.values(currentVault.sessions).find(
-              (s) =>
-                s.offerId === req.offerId ||
-                (req.hashLockHex && s.hashLockHex === req.hashLockHex),
-            )),
-      );
-      if (currentVault && hasBrowserSession) {
-        const res = await claimRequestFromBrowserVault(currentVault, req, network);
-        setStatusMessage(
-          `Signed & broadcast claim() from Browser Seller Vault! +${(res.payoutSats / 1e8).toFixed(6)} BCH · txid: ${res.claimTxId}`,
-        );
-      } else if (walletStatus) {
-        const res = await claimManualRequestLive(req.requestId);
-        setStatusMessage(`Claimed on BCH! txid: ${res.claimTxId}`);
-      } else {
-        throw new Error(
-          `Preimage for request ${req.requestId.slice(0, 8)}… is not in your Browser Seller Vault.`,
-        );
-      }
-      await onRefresh();
-    } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusyRequestId(null);
     }
   };
 
@@ -313,7 +279,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
               Seller Dashboard
             </h1>
             <p className="mt-1 text-sm sm:text-base text-[var(--hw-ink-muted)]">
-              Approve purchase requests, claim funded escrows, and manage your seller profile.
+              Orders are fulfilled automatically in the background; manage your seller profile here.
             </p>
           </div>
         </div>
@@ -538,12 +504,12 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                     : 'bg-[var(--hw-warning-soft)] text-[var(--hw-warning)]'
                 }`}
               >
-                {walletStatus.outboundDaemonRunning ? 'Online · Instant' : 'Offline · Manual'}
+                {walletStatus.outboundDaemonRunning ? 'Online · Instant' : 'Offline · Dashboard'}
               </span>
             </div>
             <p className="text-sm text-[var(--hw-ink-muted)]">
               Automatically seals offers and claims escrows while online. Turn it off anytime and
-              your listings fall back to manual approval.
+              this dashboard fulfils orders while it stays open.
             </p>
           </div>
 
@@ -563,7 +529,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
             ) : (
               <Zap className="h-4 w-4" />
             )}
-            {walletStatus.outboundDaemonRunning ? 'Go Offline (Manual)' : 'Start Instant Server'}
+            {walletStatus.outboundDaemonRunning ? 'Go Offline (Dashboard)' : 'Start Instant Server'}
           </button>
         </div>
       )}
@@ -669,6 +635,116 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
         </div>
       )}
 
+      {/* Automatic background fulfilment: browser vault (or offline manual bridge) */}
+      {(browserVault || walletStatus) && (
+        <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-4 sm:p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <Activity className="h-4 w-4 text-[var(--hw-accent)] shrink-0" />
+              <span className="text-sm font-bold text-[var(--hw-ink)]">Background fulfilment</span>
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 font-mono-code text-xs font-semibold ${
+                  walletStatus?.outboundDaemonRunning
+                    ? 'bg-[var(--hw-verified-soft)] text-[var(--hw-verified)]'
+                    : autoFulfilment.working.length > 0
+                      ? 'bg-[var(--hw-accent-soft)] text-[var(--hw-accent)]'
+                      : 'bg-[var(--hw-verified-soft)] text-[var(--hw-verified)]'
+                }`}
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    walletStatus?.outboundDaemonRunning || autoFulfilment.working.length > 0
+                      ? 'bg-current animate-pulse'
+                      : 'bg-current'
+                  }`}
+                />
+                {walletStatus?.outboundDaemonRunning
+                  ? 'Seller server online'
+                  : autoFulfilment.working.length > 0
+                    ? 'Working'
+                    : 'Active'}
+              </span>
+            </div>
+            <span
+              className={`text-xs ${
+                autoFulfilment.errors.length + autoFulfilment.blocked.length > 0
+                  ? 'font-semibold text-[var(--hw-warning)]'
+                  : 'text-[var(--hw-ink-faint)]'
+              }`}
+            >
+              {autoFulfilment.errors.length + autoFulfilment.blocked.length > 0
+                ? `${autoFulfilment.errors.length + autoFulfilment.blocked.length} need attention`
+                : autoFulfilment.done.length > 0
+                  ? `${autoFulfilment.done.length} completed this session`
+                  : 'No manual approval needed'}
+            </span>
+          </div>
+
+          <p className="text-xs sm:text-sm text-[var(--hw-ink-muted)] leading-relaxed">
+            {walletStatus?.outboundDaemonRunning
+              ? 'Your always-online seller server is handling offers and escrow claims automatically.'
+              : 'While this dashboard is open, offers are sealed and funded escrows claimed automatically. Keep the tab open — no approval or claim buttons are required.'}
+          </p>
+
+          {autoFulfilment.working.map((entry) => (
+            <div
+              key={entry.key}
+              className="flex items-start gap-2 text-xs text-[var(--hw-ink)]"
+            >
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--hw-accent)] shrink-0 mt-0.5" />
+              <span className="min-w-0 break-words">
+                {entry.message}{' '}
+                <span className="font-mono-code text-[var(--hw-ink-faint)]">
+                  · {entry.listingId}
+                </span>
+              </span>
+            </div>
+          ))}
+
+          {autoFulfilment.done.slice(0, 3).map((entry) => (
+            <div
+              key={entry.key}
+              className="flex items-start gap-2 text-xs text-[var(--hw-verified)]"
+            >
+              <CheckCircle2 className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+              <span className="min-w-0 break-words">{entry.message}</span>
+            </div>
+          ))}
+
+          {autoFulfilment.errors.length + autoFulfilment.blocked.length > 0 && (
+            <div className="space-y-2.5 pt-2 border-t border-[var(--hw-border)]">
+              {[...autoFulfilment.errors, ...autoFulfilment.blocked].map((entry) => (
+                <div
+                  key={entry.key}
+                  className="flex flex-col sm:flex-row sm:items-start justify-between gap-2"
+                >
+                  <div className="flex items-start gap-2 min-w-0">
+                    <AlertTriangle className="h-3.5 w-3.5 text-[var(--hw-warning)] shrink-0 mt-0.5" />
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="text-xs font-semibold text-[var(--hw-warning)]">
+                        {entry.action === 'seal-offer' ? 'Offer not sealed' : 'Escrow not claimed'}{' '}
+                        · <span className="font-mono-code">{entry.listingId}</span>
+                      </div>
+                      <div className="text-xs text-[var(--hw-ink-muted)] break-words">
+                        {entry.message}
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => autoFulfilment.retry(entry)}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold border border-[var(--hw-border-strong)] bg-[var(--hw-bg)] text-[var(--hw-ink)] hover:border-[var(--hw-accent)] shrink-0 cursor-pointer self-start"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    Retry
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* TAB 1: Blind PQ Mailbox Requests & Funded Escrows */}
       {activeTab === 'orders' &&
         (!walletStatus && !browserVault ? (
@@ -678,8 +754,8 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
             </div>
             <p className="text-sm leading-relaxed">
               You don&apos;t need to run a server or CLI to sell on Hashwick. Initialize your
-              Browser Seller Vault above to publish listings, approve manual offers, and claim BCH
-              escrows directly to your wallet.
+              Browser Seller Vault above to publish listings; offers are sealed and BCH escrows
+              claimed automatically to your wallet while this dashboard is open.
             </p>
             <div className="flex flex-wrap items-center gap-3">
               <button
@@ -703,68 +779,87 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
           </div>
         ) : (
           <div className="space-y-8">
-            {/* Step 1: Pending Offer Requests */}
+            {/* Step 1: Incoming Offer Requests */}
             <section className="space-y-3">
               <h2 className="text-xs font-semibold uppercase tracking-[0.09em] text-[var(--hw-ink-faint)]">
-                1. Pending Offer Requests ({pendingOfferRequests.length})
+                1. Incoming Offer Requests ({pendingOfferRequests.length})
               </h2>
 
               {pendingOfferRequests.length === 0 ? (
                 <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-6 text-center text-sm text-[var(--hw-ink-muted)]">
-                  No unsealed purchase requests right now. Request a manual listing (like{' '}
-                  <strong className="text-[var(--hw-ink)]">
-                    Field Notes on Sovereign Protocols
-                  </strong>
-                  ) or turn off the Instant server above to test manual approval.
+                  No incoming purchase requests right now. New manual or offline orders are sealed
+                  automatically while this dashboard is open.
                 </div>
               ) : (
                 <div className="space-y-3">
-                  {pendingOfferRequests.map((req) => (
-                    <div
-                      key={req.requestId}
-                      className="rounded-2xl border border-[var(--hw-border-strong)] bg-[var(--hw-surface)] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
-                    >
-                      <div className="space-y-1.5 min-w-0">
-                        <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-[var(--hw-ink)]">
-                          <Hourglass className="h-4 w-4 text-[var(--hw-warning)] shrink-0" />
-                          <span className="truncate">{req.listingId}</span>
-                          <span className="rounded-full px-2.5 py-0.5 font-mono-code text-xs font-semibold bg-[var(--hw-warning-soft)] text-[var(--hw-warning)] shrink-0">
-                            Needs PQ Offer
-                          </span>
-                        </div>
-                        <CopyableHash
-                          label="Buyer ML-KEM-768 key:"
-                          value={req.buyerKemPubkeyHex}
-                          head={14}
-                          tail={8}
-                        />
-                      </div>
-
-                      <button
-                        onClick={() => void handleApproveOffer(req)}
-                        disabled={busyRequestId === req.requestId}
-                        className="inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-60 shrink-0 cursor-pointer"
+                  {pendingOfferRequests.map((req) => {
+                    const entry = fulfilmentEntryFor(req.requestId, 'seal-offer');
+                    const needsAttention =
+                      entry?.phase === 'error' || entry?.phase === 'blocked';
+                    return (
+                      <div
+                        key={req.requestId}
+                        className="rounded-2xl border border-[var(--hw-border-strong)] bg-[var(--hw-surface)] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
                       >
-                        <Send className="h-4 w-4" />
-                        {busyRequestId === req.requestId
-                          ? 'Sealing ML-KEM-768…'
-                          : 'Approve & Seal Offer'}
-                      </button>
-                    </div>
-                  ))}
+                        <div className="space-y-1.5 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-[var(--hw-ink)]">
+                            <Hourglass className="h-4 w-4 text-[var(--hw-warning)] shrink-0" />
+                            <span className="truncate">{req.listingId}</span>
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono-code text-xs font-semibold shrink-0 ${
+                                needsAttention
+                                  ? 'bg-[var(--hw-warning-soft)] text-[var(--hw-warning)]'
+                                  : 'bg-[var(--hw-accent-soft)] text-[var(--hw-accent)]'
+                              }`}
+                            >
+                              {entry?.phase === 'working' ? (
+                                <>
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                  Sealing offer…
+                                </>
+                              ) : needsAttention ? (
+                                <>
+                                  <AlertTriangle className="h-3 w-3" />
+                                  Needs attention
+                                </>
+                              ) : (
+                                <>
+                                  <Zap className="h-3 w-3" />
+                                  Auto-sealing
+                                </>
+                              )}
+                            </span>
+                          </div>
+                          <CopyableHash
+                            label="Buyer ML-KEM-768 key:"
+                            value={req.buyerKemPubkeyHex}
+                            head={14}
+                            tail={8}
+                          />
+                        </div>
+
+                        <span className="text-xs text-[var(--hw-ink-faint)] shrink-0">
+                          {entry?.phase === 'working'
+                            ? 'No action needed'
+                            : 'Fulfils in the background'}
+                        </span>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </section>
 
-            {/* Step 2: Funded Escrows Ready to Claim */}
+            {/* Step 2: Funded Escrows */}
             <section className="space-y-3">
               <h2 className="text-xs font-semibold uppercase tracking-[0.09em] text-[var(--hw-ink-faint)]">
-                2. Funded Escrows Ready to Claim ({pendingFundedRequests.length})
+                2. Funded Escrows ({pendingFundedRequests.length})
               </h2>
 
               {pendingFundedRequests.length === 0 ? (
                 <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-6 text-center text-sm text-[var(--hw-ink-muted)]">
-                  No funded escrows waiting for manual claim.
+                  No funded escrows waiting to be claimed. Funded orders are claimed automatically
+                  as soon as the buyer&apos;s payment is visible.
                   {waitingBuyerPayRequests.length > 0 && (
                     <span>
                       {' '}
@@ -776,36 +871,62 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                 </div>
               ) : (
                 <div className="space-y-3">
-                  {pendingFundedRequests.map((req) => (
-                    <div
-                      key={req.requestId}
-                      className="rounded-2xl border border-[var(--hw-border-strong)] bg-[var(--hw-surface)] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
-                    >
-                      <div className="space-y-1.5 min-w-0">
-                        <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-[var(--hw-ink)]">
-                          <KeyRound className="h-4 w-4 text-[var(--hw-verified)] shrink-0" />
-                          <span className="truncate">{req.listingId}</span>
-                          {req.amountSats != null && (
-                            <span className="rounded-full px-2.5 py-0.5 font-mono-code text-xs font-bold bg-[var(--hw-lime)] text-[var(--hw-lime-fg)] shrink-0">
-                              {(req.amountSats / 1e8).toFixed(6)} BCH
+                  {pendingFundedRequests.map((req) => {
+                    const entry = fulfilmentEntryFor(req.requestId, 'claim-escrow');
+                    const needsAttention =
+                      entry?.phase === 'error' || entry?.phase === 'blocked';
+                    return (
+                      <div
+                        key={req.requestId}
+                        className="rounded-2xl border border-[var(--hw-border-strong)] bg-[var(--hw-surface)] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                      >
+                        <div className="space-y-1.5 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-[var(--hw-ink)]">
+                            <KeyRound className="h-4 w-4 text-[var(--hw-verified)] shrink-0" />
+                            <span className="truncate">{req.listingId}</span>
+                            {req.amountSats != null && (
+                              <span className="rounded-full px-2.5 py-0.5 font-mono-code text-xs font-bold bg-[var(--hw-lime)] text-[var(--hw-lime-fg)] shrink-0">
+                                {(req.amountSats / 1e8).toFixed(6)} BCH
+                              </span>
+                            )}
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono-code text-xs font-semibold shrink-0 ${
+                                needsAttention
+                                  ? 'bg-[var(--hw-warning-soft)] text-[var(--hw-warning)]'
+                                  : 'bg-[var(--hw-verified-soft)] text-[var(--hw-verified)]'
+                              }`}
+                            >
+                              {entry?.phase === 'working' ? (
+                                <>
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                  Claiming…
+                                </>
+                              ) : needsAttention ? (
+                                <>
+                                  <AlertTriangle className="h-3 w-3" />
+                                  Needs attention
+                                </>
+                              ) : (
+                                <>
+                                  <Zap className="h-3 w-3" />
+                                  Auto-claiming
+                                </>
+                              )}
                             </span>
+                          </div>
+                          {req.escrowTxId && (
+                            <CopyableHash label="Escrow tx:" value={req.escrowTxId} />
                           )}
                         </div>
-                        {req.escrowTxId && <CopyableHash label="Escrow tx:" value={req.escrowTxId} />}
-                      </div>
 
-                      <button
-                        onClick={() => void handleClaimEscrow(req)}
-                        disabled={busyRequestId === req.requestId}
-                        className="inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold bg-[var(--hw-verified)] text-[#09090d] hover:opacity-90 disabled:opacity-60 shrink-0 cursor-pointer"
-                      >
-                        <KeyRound className="h-4 w-4" />
-                        {busyRequestId === req.requestId
-                          ? 'Signing & Broadcasting…'
-                          : 'Claim BCH & Release Key'}
-                      </button>
-                    </div>
-                  ))}
+                        <span className="text-xs text-[var(--hw-ink-faint)] shrink-0">
+                          {entry?.phase === 'working'
+                            ? 'Signing & broadcasting'
+                            : 'Fulfils in the background'}
+                        </span>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </section>
