@@ -354,12 +354,17 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
                           </h3>
                           {statusBadge(swap.status)}
                         </div>
-                        <div className="text-xs text-[var(--hw-ink-muted)]">
-                          {swap.creatorName} ·{' '}
+                        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-sm text-[var(--hw-ink-muted)]">
                           <span className="font-mono-code font-semibold text-[var(--hw-ink)]">
                             {swap.priceBch} BCH
-                          </span>{' '}
-                          · {swap.fileSize} · {new Date(swap.updatedAt).toLocaleString()}
+                          </span>
+                          <span>·</span>
+                          <span>
+                            {new Date(swap.createdAt).toLocaleString(undefined, {
+                              dateStyle: 'medium',
+                              timeStyle: 'short',
+                            })}
+                          </span>
                         </div>
                       </div>
 

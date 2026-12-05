@@ -120,19 +120,14 @@ export const CopyableHash: React.FC<CopyableHashProps> = ({
               <button
                 type="button"
                 onClick={handleToggle}
-                className="rounded-lg px-2 py-1 text-[11px] font-medium text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)] hover:bg-[var(--hw-surface-subtle)] inline-flex items-center gap-1 transition-colors cursor-pointer"
-                title={expanded ? 'Collapse' : 'Show full value'}
+                className="rounded-lg p-1.5 text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)] hover:bg-[var(--hw-surface-subtle)] inline-flex items-center transition-colors cursor-pointer"
+                title={expanded ? 'Collapse' : 'Expand full value'}
+                aria-label={expanded ? 'Collapse full value' : 'Expand full value'}
               >
                 {expanded ? (
-                  <>
-                    Hide
-                    <ChevronUp className="h-3 w-3" />
-                  </>
+                  <ChevronUp className="h-3.5 w-3.5" />
                 ) : (
-                  <>
-                    Full
-                    <ChevronDown className="h-3 w-3" />
-                  </>
+                  <ChevronDown className="h-3.5 w-3.5" />
                 )}
               </button>
             )}
