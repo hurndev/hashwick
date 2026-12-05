@@ -12,6 +12,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  ShieldCheck,
   ShoppingBag,
   Sun,
   Zap,
@@ -560,14 +561,29 @@ export const App: React.FC = () => {
         {route.page === 'catalog' && (
           <div className="space-y-8 sm:space-y-10">
             {/* Clean Geometric Intro Strip */}
-            <section className="pb-6 border-b border-[var(--hw-border)] space-y-2 max-w-2xl">
-              <h1 className="font-wordmark text-2xl sm:text-[2.15rem] font-bold leading-[1.15] tracking-[-0.03em] text-[var(--hw-ink)]">
-                The digital goods marketplace.
-              </h1>
-              <p className="text-sm sm:text-base leading-relaxed text-[var(--hw-ink-muted)]">
-                DRM-free music, books, software, and datasets settled atomically on Bitcoin Cash
-                with 0% sales cut.
-              </p>
+            <section className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-6 border-b border-[var(--hw-border)]">
+              <div className="max-w-2xl space-y-2">
+                <h1 className="font-wordmark text-2xl sm:text-[2.15rem] font-bold leading-[1.15] tracking-[-0.03em] text-[var(--hw-ink)]">
+                  The digital goods marketplace.
+                </h1>
+                <p className="text-sm sm:text-base leading-relaxed text-[var(--hw-ink-muted)]">
+                  DRM-free music, books, software, and datasets settled atomically on Bitcoin Cash.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap gap-2 text-xs font-mono-code text-[var(--hw-ink-muted)]">
+                <button
+                  onClick={() => navigate({ page: 'how-it-works' })}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--hw-border)] bg-[var(--hw-surface)] px-3 py-1.5 hover:border-[var(--hw-border-strong)] transition-colors cursor-pointer"
+                >
+                  <ShieldCheck className="h-3.5 w-3.5 text-[var(--hw-verified)]" />
+                  Post-Quantum
+                </button>
+                <span className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold bg-[var(--hw-lime)] text-[var(--hw-lime-fg)]">
+                  <Zap className="h-3.5 w-3.5" />
+                  0% Sales Cut
+                </span>
+              </div>
             </section>
 
             {/* Mobile Search */}
