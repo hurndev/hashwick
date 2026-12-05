@@ -149,8 +149,21 @@ function buildFallbackListingFromSwap(swap: StoredBuyerSwap): Listing {
   };
 }
 
+const THEME_STORAGE_KEY = 'hashwick.theme';
+
+function loadInitialDarkMode(): boolean {
+  try {
+    const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
+    if (saved === 'light') return false;
+    if (saved === 'dark') return true;
+  } catch {
+    // ignore storage errors
+  }
+  return true;
+}
+
 export const App: React.FC = () => {
-  const [darkMode, setDarkMode] = useState(true);
+  const [darkMode, setDarkMode] = useState<boolean>(loadInitialDarkMode);
   const [route, setRoute] = useState<AppRoute>(() => parseHashRoute());
   const [activeCategory, setActiveCategory] = useState<Category>('All');
   const [searchQuery, setSearchQuery] = useState('');
@@ -224,6 +237,11 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, darkMode ? 'dark' : 'light');
+    } catch {
+      // ignore storage errors
+    }
   }, [darkMode]);
 
   useEffect(() => {
