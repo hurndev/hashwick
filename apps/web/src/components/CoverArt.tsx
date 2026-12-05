@@ -3,10 +3,36 @@ import { CoverVariant } from '../data/listings';
 
 interface CoverArtProps {
   variant: CoverVariant;
+  imageUrl?: string | null;
+  altText?: string;
   className?: string;
 }
 
-export const CoverArt: React.FC<CoverArtProps> = ({ variant, className = 'w-full h-full' }) => {
+export const CoverArt: React.FC<CoverArtProps> = ({
+  variant,
+  imageUrl,
+  altText = 'Listing cover art',
+  className = 'w-full h-full',
+}) => {
+  if (imageUrl) {
+    return (
+      <img
+        src={imageUrl}
+        alt={altText}
+        className={`${className} object-cover`}
+        loading="lazy"
+        decoding="async"
+      />
+    );
+  }
+
+  return <GeneratedCoverArt variant={variant} className={className} />;
+};
+
+const GeneratedCoverArt: React.FC<{
+  variant: CoverVariant;
+  className?: string;
+}> = ({ variant, className = 'w-full h-full' }) => {
   switch (variant) {
     case 'amber-telemetry':
       return (

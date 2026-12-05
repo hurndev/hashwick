@@ -2,7 +2,9 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
+  Archive,
   ArrowLeft,
+  Bell,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -10,6 +12,7 @@ import {
   Hourglass,
   KeyRound,
   Loader2,
+  Pencil,
   Plus,
   Power,
   RefreshCw,
@@ -26,13 +29,18 @@ import {
   toggleOutboundDaemonLive,
   type LivePurchaseRequest,
   type LiveWalletStatus,
+  type RemoteSignedListingRow,
 } from '../lib/liveApi';
 import {
+  buildSignedDomainVerification,
   ensureSellerVault,
   exportSellerVaultJson,
+  finalizeBrowserListingSubmission,
   importSellerVaultJson,
   loadSellerVault,
+  prepareListingRevisionFromBrowserVault,
   updateSellerVaultProfile,
+  type BrowserSignedListing,
   type SellerVault,
 } from '../lib/sellerVault';
 import {
@@ -40,7 +48,14 @@ import {
   type SellerFulfilmentEntry,
 } from '../lib/useSellerAutoFulfilment';
 import { useSellerPresence } from '../lib/useSellerPresence';
-import type { ConnectedWalletState } from '../lib/walletConnector';
+import { bchWalletConnector, type ConnectedWalletState } from '../lib/walletConnector';
+import {
+  notificationsEnabled,
+  notificationsSupported,
+  notifyOnce,
+  requestNotificationPermission,
+  setNotificationsEnabled,
+} from '../lib/browserNotifications';
 import { CopyableHash } from './CopyableHash';
 
 interface SellerDashboardPageProps {
@@ -48,6 +63,8 @@ interface SellerDashboardPageProps {
   connectedWallet?: ConnectedWalletState | null;
   network?: BrowserBchNetwork;
   requests: LivePurchaseRequest[];
+  listingRows: RemoteSignedListingRow[];
+  onOpenListing: (listingId: string) => void;
   onOpenWalletConnect?: () => void;
   onOpenPublish: () => void;
   onRefresh: () => Promise<void>;
@@ -59,6 +76,8 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
   connectedWallet = null,
   network = 'chipnet',
   requests,
+  listingRows,
+  onOpenListing,
   onOpenWalletConnect,
   onOpenPublish,
   onRefresh,
@@ -73,10 +92,26 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
   const [creatorNameDraft, setCreatorNameDraft] = useState(
     () => loadSellerVault()?.creatorName || '',
   );
+  const [domainDraft, setDomainDraft] = useState(() => loadSellerVault()?.verifiedDomain || '');
+  const [wellKnownJson, setWellKnownJson] = useState<string | null>(null);
+  const [domainBusy, setDomainBusy] = useState(false);
+  const [notifyPermission, setNotifyPermission] = useState<NotificationPermission>(() =>
+    notificationsSupported() ? Notification.permission : 'denied',
+  );
   const [busyDaemonToggle, setBusyDaemonToggle] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [editingListingId, setEditingListingId] = useState<string | null>(null);
+  const [revisionDraft, setRevisionDraft] = useState<{
+    title: string;
+    subtitle: string;
+    description: string;
+    priceBch: string;
+    autoSpeed: 'instant' | 'next-block';
+    typicalWaitLabel: string;
+  } | null>(null);
+  const [revisionBusyId, setRevisionBusyId] = useState<string | null>(null);
 
   const refreshBrowserVault = useCallback(() => {
     setBrowserVault(loadSellerVault());
@@ -93,6 +128,14 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
       ? requests.filter((request) => myCreatorIds.has(request.creatorId))
       : requests;
   }, [creatorKey, requests, walletCreatorId]);
+
+  const myListingRows = useMemo(
+    () =>
+      listingRows.filter(
+        (row) => row.creatorId === creatorKey || row.creatorId === walletCreatorId,
+      ),
+    [creatorKey, listingRows, walletCreatorId],
+  );
 
   // Cancelled requests are never pending work and must not trigger automation.
   const actionableRequests = useMemo(
@@ -142,6 +185,18 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
     (r) => r.status === 'funded' || r.status === 'waiting_confirm',
   );
   const claimedRequests = actionableRequests.filter((r) => r.status === 'claimed');
+
+  // Manual-mode alert: one local browser notification per new request while the tab is hidden.
+  useEffect(() => {
+    for (const request of pendingOfferRequests) {
+      notifyOnce({
+        key: `seller-request:${request.requestId}`,
+        title: 'New Hashwick order',
+        body: `A buyer requested "${request.listingId}". Open the Seller Dashboard to fulfil it.`,
+        tag: `hashwick-seller-${request.requestId}`,
+      });
+    }
+  }, [pendingOfferRequests]);
   const fulfilmentEntryFor = (
     requestId: string,
     action: 'seal-offer' | 'claim-escrow',
@@ -218,6 +273,139 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err));
     }
+  };
+
+  const handleToggleNotifications = async () => {
+    setErrorMessage(null);
+    const nextEnabled = !notificationsEnabled();
+    if (nextEnabled) {
+      const permission = await requestNotificationPermission();
+      setNotifyPermission(permission);
+      if (permission !== 'granted') {
+        setErrorMessage('Browser notifications were not enabled. Check site permissions.');
+        return;
+      }
+    }
+    setNotificationsEnabled(nextEnabled);
+    setStatusMessage(
+      nextEnabled
+        ? 'Browser order notifications enabled for this device.'
+        : 'Browser order notifications disabled.',
+    );
+  };
+
+  const handleGenerateDomainFile = async () => {
+    if (!browserVault) return;
+    setDomainBusy(true);
+    setErrorMessage(null);
+    setStatusMessage(null);
+    try {
+      const result = await buildSignedDomainVerification(browserVault, domainDraft);
+      setBrowserVault(result.vault);
+      setDomainDraft(result.vault.verifiedDomain);
+      setWellKnownJson(result.wellKnownJson);
+      setStatusMessage(
+        `Signed domain verification for ${result.vault.verifiedDomain}. Upload it to https://${result.vault.verifiedDomain}/.well-known/hashwick.json.`,
+      );
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDomainBusy(false);
+    }
+  };
+
+  const beginListingEdit = (row: RemoteSignedListingRow) => {
+    setErrorMessage(null);
+    setStatusMessage(null);
+    setEditingListingId(row.listingId);
+    setRevisionDraft({
+      title: row.signedListing.body.title,
+      subtitle: row.signedListing.body.subtitle,
+      description: row.signedListing.body.description,
+      priceBch: (row.signedListing.body.priceSats / 1e8).toFixed(8).replace(/0+$/, '').replace(/\.$/, ''),
+      autoSpeed: row.signedListing.body.fulfillment.mode === 'next-block' ? 'next-block' : 'instant',
+      typicalWaitLabel: row.signedListing.body.fulfillment.typicalWaitLabel,
+    });
+  };
+
+  const submitListingRevision = async (
+    row: RemoteSignedListingRow,
+    status: 'active' | 'delisted',
+    updates?: {
+      title?: string;
+      subtitle?: string;
+      description?: string;
+      priceSats?: number;
+      autoSpeed?: 'instant' | 'next-block';
+      typicalWaitLabel?: string;
+    },
+  ) => {
+    const vault = loadSellerVault();
+    if (!vault) {
+      setErrorMessage('Import or create a Seller Vault to sign listing revisions.');
+      return;
+    }
+    if (!connectedWallet) {
+      onOpenWalletConnect?.();
+      setErrorMessage('Connect a BCH wallet to sign and broadcast the revision anchor.');
+      return;
+    }
+    setRevisionBusyId(row.listingId);
+    setErrorMessage(null);
+    setStatusMessage(null);
+    try {
+      const prepared = await prepareListingRevisionFromBrowserVault({
+        vault,
+        current: row.signedListing as unknown as BrowserSignedListing,
+        status,
+        updates,
+      });
+      setStatusMessage(`Confirm revision ${prepared.signedListing.body.revision} in ${connectedWallet.walletName}…`);
+      const anchored = await bchWalletConnector.anchorListingWithConnectedWallet({
+        creatorIdPrefixHex: prepared.creatorIdPrefixHex,
+        listingSha256Hex: prepared.listingSha256,
+        listingTitle: prepared.signedListing.body.title,
+      });
+      await finalizeBrowserListingSubmission({
+        vault,
+        prepared,
+        anchorTxHex: anchored.signedTransaction,
+        anchorTxId: anchored.txid,
+      });
+      setEditingListingId(null);
+      setRevisionDraft(null);
+      setStatusMessage(
+        status === 'delisted'
+          ? `Listing ${row.listingId} archived (revision ${prepared.signedListing.body.revision}).`
+          : `Listing ${row.listingId} updated (revision ${prepared.signedListing.body.revision}).`,
+      );
+      await onRefresh();
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRevisionBusyId(null);
+    }
+  };
+
+  const handleSaveListingRevision = async (row: RemoteSignedListingRow) => {
+    if (!revisionDraft) return;
+    const priceSats = Math.max(2000, Math.round(Number(revisionDraft.priceBch || '0') * 1e8));
+    if (!Number.isFinite(priceSats) || priceSats < 2000) {
+      setErrorMessage('Enter a price of at least 0.00002 BCH.');
+      return;
+    }
+    await submitListingRevision(row, 'active', {
+      title: revisionDraft.title,
+      subtitle: revisionDraft.subtitle,
+      description: revisionDraft.description,
+      priceSats,
+      autoSpeed: revisionDraft.autoSpeed,
+      typicalWaitLabel: revisionDraft.typicalWaitLabel,
+    });
+  };
+
+  const handleArchiveListing = async (row: RemoteSignedListingRow) => {
+    await submitListingRevision(row, 'delisted');
   };
 
   const handleToggleOutboundDaemon = async () => {
@@ -457,6 +645,39 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                 </div>
               </div>
 
+              <div className="space-y-1.5">
+                <label className="block text-sm font-medium text-[var(--hw-ink-muted)]">
+                  Verified domain (optional)
+                </label>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="text"
+                    value={domainDraft}
+                    onChange={(event) => setDomainDraft(event.target.value)}
+                    placeholder="example.com"
+                    className="hw-input flex-1 rounded-xl px-3.5 py-2.5 font-mono-code text-sm"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void handleGenerateDomainFile()}
+                    disabled={domainBusy || !domainDraft.trim()}
+                    className="inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--hw-accent)] px-4 py-2.5 text-sm font-bold text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-60 cursor-pointer shrink-0"
+                  >
+                    {domainBusy ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <ShieldCheck className="h-4 w-4" />
+                    )}
+                    Sign .well-known file
+                  </button>
+                </div>
+                <p className="text-sm text-[var(--hw-ink-faint)]">
+                  Serve the signed JSON at{' '}
+                  <code className="font-mono-code">/.well-known/hashwick.json</code>. New listings
+                  will claim this domain and creator pages verify it live.
+                </p>
+              </div>
+
               <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[var(--hw-border)]">
                 <div className="flex flex-wrap items-center gap-2">
                   <button
@@ -496,6 +717,26 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                 </button>
               </div>
             </form>
+
+            {wellKnownJson && (
+              <div className="space-y-2 border-t border-[var(--hw-border)] pt-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-sm font-semibold text-[var(--hw-ink)]">
+                    Upload this signed file
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void navigator.clipboard.writeText(wellKnownJson)}
+                    className="rounded-lg border border-[var(--hw-border)] bg-[var(--hw-bg)] px-2.5 py-1.5 text-sm font-semibold text-[var(--hw-ink)] hover:border-[var(--hw-accent)] cursor-pointer"
+                  >
+                    Copy JSON
+                  </button>
+                </div>
+                <pre className="max-h-64 overflow-auto rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] p-4 font-mono-code text-sm leading-relaxed text-[var(--hw-ink)]">
+                  <code>{wellKnownJson}</code>
+                </pre>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -682,13 +923,34 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                     : 'Active'}
               </span>
             </div>
-            <span
-              className={`text-sm ${
-                autoFulfilment.errors.length + autoFulfilment.blocked.length > 0
-                  ? 'font-semibold text-[var(--hw-warning)]'
-                  : 'text-[var(--hw-ink-faint)]'
-              }`}
-            >
+            <div className="flex flex-wrap items-center gap-2">
+              {notificationsSupported() && (
+                <button
+                  type="button"
+                  onClick={() => void handleToggleNotifications()}
+                  disabled={notifyPermission === 'denied' && notificationsEnabled()}
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-sm font-semibold border transition-colors cursor-pointer disabled:opacity-60 ${
+                    notificationsEnabled()
+                      ? 'border-[var(--hw-verified)]/40 bg-[var(--hw-verified-soft)] text-[var(--hw-verified)]'
+                      : 'border-[var(--hw-border)] bg-[var(--hw-bg)] text-[var(--hw-ink-muted)] hover:border-[var(--hw-accent)]'
+                  }`}
+                  title={
+                    notifyPermission === 'denied'
+                      ? 'Notifications are blocked in browser settings'
+                      : 'Alert me when a buyer request arrives while this tab is hidden'
+                  }
+                >
+                  <Bell className="h-3.5 w-3.5" />
+                  {notificationsEnabled() ? 'Alerts on' : 'Enable alerts'}
+                </button>
+              )}
+              <span
+                className={`text-sm ${
+                  autoFulfilment.errors.length + autoFulfilment.blocked.length > 0
+                    ? 'font-semibold text-[var(--hw-warning)]'
+                    : 'text-[var(--hw-ink-faint)]'
+                }`}
+              >
               {autoFulfilment.errors.length + autoFulfilment.blocked.length > 0
                 ? `${autoFulfilment.errors.length + autoFulfilment.blocked.length} need attention`
                 : autoFulfilment.done.length > 0
@@ -696,7 +958,8 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                   : walletStatus?.outboundDaemonRunning
                     ? 'Handled by your seller server'
                     : 'Keep this tab open'}
-            </span>
+              </span>
+            </div>
           </div>
 
           {autoFulfilment.working.map((entry) => (
@@ -753,6 +1016,197 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                   </button>
                 </div>
               ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Browser-vault listing management: signed revisions & archive/delist */}
+      {browserVault && (
+        <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-5 sm:p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 className="text-sm font-semibold uppercase tracking-[0.09em] text-[var(--hw-ink-faint)]">
+              Your listings ({myListingRows.length})
+            </h2>
+            <span className="text-sm text-[var(--hw-ink-muted)]">
+              Updates are signed and anchored as free revisions
+            </span>
+          </div>
+
+          {myListingRows.length === 0 ? (
+            <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-5 py-4 text-sm text-[var(--hw-ink-muted)]">
+              No active listings yet. Add one to start selling.
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {myListingRows.map((row) => {
+                const b = row.signedListing.body;
+                const editing = editingListingId === row.listingId;
+                const busy = revisionBusyId === row.listingId;
+                return (
+                  <div
+                    key={row.listingId}
+                    className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-bg)] p-4 sm:p-5 space-y-3"
+                  >
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <button
+                        type="button"
+                        onClick={() => onOpenListing(row.listingId)}
+                        className="min-w-0 text-left space-y-1 cursor-pointer"
+                      >
+                        <div className="truncate text-sm font-bold text-[var(--hw-ink)] hover:text-[var(--hw-accent)]">
+                          {b.title}
+                        </div>
+                        <div className="truncate text-sm text-[var(--hw-ink-muted)]">
+                          rev {row.revision} · {(b.priceSats / 1e8).toFixed(8).replace(/0+$/, '').replace(/\.$/, '')} BCH ·{' '}
+                          {b.fulfillment.mode}
+                        </div>
+                      </button>
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (editing) {
+                              setEditingListingId(null);
+                              setRevisionDraft(null);
+                            } else {
+                              beginListingEdit(row);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--hw-border-strong)] bg-[var(--hw-surface)] px-3.5 py-2 text-sm font-semibold text-[var(--hw-ink)] hover:border-[var(--hw-accent)] cursor-pointer"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                          {editing ? 'Cancel edit' : 'Edit'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleArchiveListing(row)}
+                          disabled={busy || !connectedWallet}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--hw-border-strong)] bg-[var(--hw-surface)] px-3.5 py-2 text-sm font-semibold text-[var(--hw-ink)] hover:border-[var(--hw-warning)] disabled:opacity-50 cursor-pointer"
+                        >
+                          <Archive className="h-3.5 w-3.5" />
+                          Archive
+                        </button>
+                      </div>
+                    </div>
+
+                    {editing && revisionDraft && (
+                      <form
+                        onSubmit={(event) => {
+                          event.preventDefault();
+                          void handleSaveListingRevision(row);
+                        }}
+                        className="space-y-3 border-t border-[var(--hw-border)] pt-3"
+                      >
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <input
+                            type="text"
+                            value={revisionDraft.title}
+                            onChange={(event) =>
+                              setRevisionDraft((draft) =>
+                                draft ? { ...draft, title: event.target.value } : draft,
+                              )
+                            }
+                            required
+                            maxLength={120}
+                            placeholder="Title"
+                            className="hw-input w-full rounded-xl px-3.5 py-2.5 text-sm"
+                          />
+                          <input
+                            type="text"
+                            value={revisionDraft.priceBch}
+                            onChange={(event) =>
+                              setRevisionDraft((draft) =>
+                                draft ? { ...draft, priceBch: event.target.value } : draft,
+                              )
+                            }
+                            required
+                            placeholder="Price in BCH"
+                            className="hw-input w-full rounded-xl px-3.5 py-2.5 font-mono-code text-sm"
+                          />
+                        </div>
+                        <input
+                          type="text"
+                          value={revisionDraft.subtitle}
+                          onChange={(event) =>
+                            setRevisionDraft((draft) =>
+                              draft ? { ...draft, subtitle: event.target.value } : draft,
+                            )
+                          }
+                          maxLength={180}
+                          placeholder="Subtitle"
+                          className="hw-input w-full rounded-xl px-3.5 py-2.5 text-sm"
+                        />
+                        <textarea
+                          rows={3}
+                          value={revisionDraft.description}
+                          onChange={(event) =>
+                            setRevisionDraft((draft) =>
+                              draft ? { ...draft, description: event.target.value } : draft,
+                            )
+                          }
+                          placeholder="Description"
+                          className="hw-input w-full rounded-xl px-3.5 py-2.5 text-sm resize-y"
+                        />
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <select
+                            value={revisionDraft.autoSpeed}
+                            onChange={(event) =>
+                              setRevisionDraft((draft) =>
+                                draft
+                                  ? {
+                                      ...draft,
+                                      autoSpeed: event.target.value as 'instant' | 'next-block',
+                                    }
+                                  : draft,
+                              )
+                            }
+                            className="hw-input w-full rounded-xl px-3.5 py-2.5 text-sm"
+                          >
+                            <option value="instant">Instant (2-block refund)</option>
+                            <option value="next-block">Next block</option>
+                          </select>
+                          <select
+                            value={revisionDraft.typicalWaitLabel}
+                            onChange={(event) =>
+                              setRevisionDraft((draft) =>
+                                draft
+                                  ? { ...draft, typicalWaitLabel: event.target.value }
+                                  : draft,
+                              )
+                            }
+                            className="hw-input w-full rounded-xl px-3.5 py-2.5 text-sm"
+                          >
+                            <option value="~2 hours">Manual usually ~2 hours</option>
+                            <option value="~6 hours">Manual usually ~6 hours</option>
+                            <option value="~12 hours">Manual usually ~12 hours</option>
+                            <option value="~24 hours">Manual usually ~24 hours</option>
+                          </select>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2.5">
+                          <button
+                            type="submit"
+                            disabled={busy || !connectedWallet}
+                            className="inline-flex items-center gap-2 rounded-xl bg-[var(--hw-accent)] px-4 py-2.5 text-sm font-bold text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-60 cursor-pointer"
+                          >
+                            {busy ? (
+                              <Loader2 className="h-4 w-4 animate-spin" />
+                            ) : (
+                              <CheckCircle2 className="h-4 w-4" />
+                            )}
+                            {busy ? 'Signing revision…' : 'Sign & anchor revision'}
+                          </button>
+                          {!connectedWallet && (
+                            <span className="text-sm text-[var(--hw-warning)]">
+                              Connect a BCH wallet to broadcast the revision anchor.
+                            </span>
+                          )}
+                        </div>
+                      </form>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>

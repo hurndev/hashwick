@@ -23,10 +23,25 @@ export type CoverVariant =
   | 'vellum-type'
   | 'substation-nocturnes';
 
-export interface PreviewTrack {
+export type PreviewTrack = {
   title: string;
   duration: string;
   freePreview?: boolean;
+};
+
+export interface SignedMediaSource {
+  url: string;
+  mimeType: string;
+  sha256: string;
+  sizeBytes: number;
+}
+
+export type FreePreviewKind = 'audio' | 'pdf' | 'other';
+
+export interface FreePreviewMedia {
+  title: string;
+  kind: FreePreviewKind;
+  source: SignedMediaSource;
 }
 
 export interface Listing {
@@ -49,6 +64,8 @@ export interface Listing {
   contents: string[];
   defectReportCount?: number;
   approvalStatus?: 'pending' | 'approved' | 'rejected';
+  cover?: SignedMediaSource | null;
+  previewMedia?: FreePreviewMedia[];
   previewTracks?: PreviewTrack[];
   previewExcerpt?: string;
   protocol: {

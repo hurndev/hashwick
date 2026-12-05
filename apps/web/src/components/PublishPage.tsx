@@ -4,10 +4,13 @@ import {
   CheckCircle2,
   Clock,
   FileArchive,
+  FileText,
   Loader2,
+  Music,
   Shield,
   Upload,
   Wallet,
+  X,
   Zap,
 } from 'lucide-react';
 import { Category, STOREFRONT_INFO } from '../data/listings';
@@ -41,6 +44,15 @@ const PUBLISH_CATEGORIES: Array<Exclude<Category, 'All'>> = [
   'Audio & Samples',
 ];
 
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize));
+  }
+  return btoa(binary);
+}
+
 export const PublishPage: React.FC<PublishPageProps> = ({
   liveMode = false,
   hasDevWallet = false,
@@ -66,6 +78,8 @@ export const PublishPage: React.FC<PublishPageProps> = ({
   const [manualTypicalWait, setManualTypicalWait] = useState('~6 hours');
   const [maxRefundHours, setMaxRefundHours] = useState('48');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [coverFile, setCoverFile] = useState<File | null>(null);
+  const [previewFiles, setPreviewFiles] = useState<File[]>([]);
   const [submitted, setSubmitted] = useState(false);
   const [working, setWorking] = useState(false);
   const [workingLabel, setWorkingLabel] = useState('Adding listing…');
@@ -94,6 +108,19 @@ export const PublishPage: React.FC<PublishPageProps> = ({
         ? 0
         : STOREFRONT_INFO.listingFeeBch;
 
+  const previewKindFor = (file: File) =>
+    file.type.startsWith('audio/')
+      ? 'audio'
+      : file.type === 'application/pdf'
+        ? 'PDF'
+        : 'file';
+
+  const formatFileSize = (bytes: number): string => {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  };
+
   const handlePublish = async (e: React.FormEvent) => {
     e.preventDefault();
     setWorking(true);
@@ -113,6 +140,13 @@ export const PublishPage: React.FC<PublishPageProps> = ({
           creatorName,
           payoutAddress: effectivePayout,
         });
+        const previewPayloads = await Promise.all(
+          previewFiles.map(async (file) => ({
+            title: file.name.replace(/\.[^.]+$/, '') || 'Free preview',
+            bytes: new Uint8Array(await file.arrayBuffer()),
+            mimeType: file.type || 'application/octet-stream',
+          })),
+        );
         const prepared = await prepareListingFromBrowserVault({
           vault,
           title,
@@ -126,6 +160,13 @@ export const PublishPage: React.FC<PublishPageProps> = ({
           refundTimeoutBlocks: effectiveRefundTimeoutBlocks,
           fileName,
           fileBytes,
+          cover: coverFile
+            ? {
+                bytes: new Uint8Array(await coverFile.arrayBuffer()),
+                mimeType: coverFile.type || 'image/jpeg',
+              }
+            : null,
+          previews: previewPayloads,
           payoutAddress: effectivePayout,
           creatorName,
         });
@@ -181,6 +222,19 @@ export const PublishPage: React.FC<PublishPageProps> = ({
           refundTimeoutBlocks: effectiveRefundTimeoutBlocks,
           fileName,
           fileContentBase64: btoa(bin),
+          cover: coverFile
+            ? {
+                mimeType: coverFile.type || 'image/jpeg',
+                contentBase64: bytesToBase64(new Uint8Array(await coverFile.arrayBuffer())),
+              }
+            : undefined,
+          previews: await Promise.all(
+            previewFiles.map(async (file) => ({
+              title: file.name.replace(/\.[^.]+$/, '') || 'Free preview',
+              mimeType: file.type || 'application/octet-stream',
+              contentBase64: bytesToBase64(new Uint8Array(await file.arrayBuffer())),
+            })),
+          ),
         });
         setLivePublish({
           listingId: res.listingId,
@@ -445,6 +499,115 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                   </label>
                 </div>
               </div>
+            </div>
+
+            {/* Cover Art & Free Previews */}
+            <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-6 space-y-5">
+              <div className="space-y-1">
+                <h2 className="text-sm font-semibold text-[var(--hw-ink)]">
+                  Cover art &amp; free previews
+                </h2>
+                <p className="text-sm text-[var(--hw-ink-muted)] leading-relaxed">
+                  Optional public media. It is uploaded unencrypted, referenced by SHA-256 in the
+                  signed listing, and served directly by the storefront. Buyers can audition or
+                  read it before paying.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="space-y-2">
+                  <label className="block text-sm font-medium text-[var(--hw-ink-muted)]">
+                    Cover image
+                  </label>
+                  <label className="flex items-center gap-2.5 rounded-xl border border-dashed border-[var(--hw-border-strong)] bg-[var(--hw-surface-subtle)]/60 px-4 py-2.5 text-sm text-[var(--hw-ink-muted)] cursor-pointer hover:border-[var(--hw-accent)]">
+                    <Upload className="h-4 w-4 text-[var(--hw-accent)] shrink-0" />
+                    <span className="truncate">
+                      {coverFile ? coverFile.name : 'Choose PNG, JPG, or WebP…'}
+                    </span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={(e) => setCoverFile(e.target.files?.[0] ?? null)}
+                    />
+                  </label>
+                  {coverFile && (
+                    <button
+                      type="button"
+                      onClick={() => setCoverFile(null)}
+                      className="inline-flex items-center gap-1.5 text-sm font-medium text-[var(--hw-ink-muted)] hover:text-[var(--hw-warning)] cursor-pointer"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                      Remove cover
+                    </button>
+                  )}
+                </div>
+
+                <div className="space-y-2">
+                  <label className="block text-sm font-medium text-[var(--hw-ink-muted)]">
+                    Free preview files
+                  </label>
+                  <label className="flex items-center gap-2.5 rounded-xl border border-dashed border-[var(--hw-border-strong)] bg-[var(--hw-surface-subtle)]/60 px-4 py-2.5 text-sm text-[var(--hw-ink-muted)] cursor-pointer hover:border-[var(--hw-accent)]">
+                    <Upload className="h-4 w-4 text-[var(--hw-accent)] shrink-0" />
+                    <span className="truncate">
+                      {previewFiles.length === 0
+                        ? 'Choose audio or PDF files…'
+                        : `${previewFiles.length} preview${previewFiles.length === 1 ? '' : 's'} selected`}
+                    </span>
+                    <input
+                      type="file"
+                      accept="audio/*,application/pdf"
+                      multiple
+                      className="hidden"
+                      onChange={(e) => {
+                        const files = Array.from(e.target.files ?? []);
+                        setPreviewFiles((current) =>
+                          [...current, ...files].slice(0, 8),
+                        );
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+                  <p className="text-sm text-[var(--hw-ink-faint)]">
+                    Up to 8 files. Audio previews play inline; PDFs open in a new tab.
+                  </p>
+                </div>
+              </div>
+
+              {previewFiles.length > 0 && (
+                <div className="space-y-2">
+                  {previewFiles.map((file, index) => {
+                    const kind = previewKindFor(file);
+                    const Icon = kind === 'audio' ? Music : FileText;
+                    return (
+                      <div
+                        key={`${file.name}-${index}`}
+                        className="flex items-center justify-between gap-3 rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-3.5 py-2.5"
+                      >
+                        <div className="flex min-w-0 items-center gap-2.5 text-sm text-[var(--hw-ink)]">
+                          <Icon className="h-4 w-4 shrink-0 text-[var(--hw-accent)]" />
+                          <span className="truncate font-medium">{file.name}</span>
+                          <span className="font-mono-code text-[var(--hw-ink-faint)] shrink-0">
+                            {formatFileSize(file.size)}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPreviewFiles((current) =>
+                              current.filter((_, itemIndex) => itemIndex !== index),
+                            )
+                          }
+                          className="rounded-lg p-1 text-[var(--hw-ink-muted)] hover:text-[var(--hw-warning)] cursor-pointer"
+                          aria-label={`Remove ${file.name}`}
+                        >
+                          <X className="h-4 w-4" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
             {/* Unified Outbound Fulfillment Settings */}

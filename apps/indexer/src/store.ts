@@ -255,6 +255,45 @@ export class IndexerStore {
     };
   }
 
+  /**
+   * MIME type signed for a public media blob (cover art / free preview).
+   * Encrypted archives intentionally remain `application/octet-stream`.
+   */
+  findBlobMimeType(sha256: string): string | null {
+    if (!/^[0-9a-f]{64}$/.test(sha256)) return null;
+    const rows = this.db
+      .prepare(`SELECT signed_json FROM listings`)
+      .all() as Array<{ signed_json: string }>;
+    for (const row of rows) {
+      const listing = JSON.parse(row.signed_json) as SignedListing;
+      const body = listing.body;
+      if (body.cover?.sha256 === sha256) return body.cover.mimeType;
+      for (const preview of body.previews ?? []) {
+        if (preview.source.sha256 === sha256) return preview.source.mimeType;
+      }
+    }
+    return null;
+  }
+
+  getCreatorDomainMaterial(creatorId: string): {
+    domain: string;
+    creatorPublicKeyHex: string;
+  } | null {
+    const rows = this.db
+      .prepare(`SELECT signed_json FROM listings WHERE creator_id = ?`)
+      .all(creatorId) as Array<{ signed_json: string }>;
+    for (const row of rows) {
+      const listing = JSON.parse(row.signed_json) as SignedListing;
+      if (listing.body.verifiedDomain) {
+        return {
+          domain: listing.body.verifiedDomain.toLowerCase(),
+          creatorPublicKeyHex: listing.creatorPublicKeyHex,
+        };
+      }
+    }
+    return null;
+  }
+
   // --- Blind PQ-Sealed Mailbox Requests ---
 
   createPurchaseRequest(params: {

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
+  Bell,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -53,6 +54,13 @@ import {
 } from '../lib/liveApi';
 import { bytesToHex, wasmCrypto } from '../lib/wasmCrypto';
 import {
+  notificationsEnabled,
+  notificationsSupported,
+  notifyOnce,
+  requestNotificationPermission,
+  setNotificationsEnabled,
+} from '../lib/browserNotifications';
+import {
   bchWalletConnector,
   type ConnectedWalletState,
   type PreparedWalletTransaction,
@@ -73,7 +81,14 @@ interface ListingPageProps {
   onRefreshLive?: () => Promise<void>;
   onVaultChange?: () => void;
   onOpenSellerDash?: () => void;
+  onOpenCreator?: (creatorId: string) => void;
   onBack: () => void;
+}
+
+function formatPreviewBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 type CheckoutStage =
@@ -126,6 +141,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
   onRefreshLive,
   onVaultChange,
   onOpenSellerDash,
+  onOpenCreator,
   onBack,
 }) => {
   const [stage, setStage] = useState<CheckoutStage>(resumeSwap ? resumeSwap.status : 'browse');
@@ -157,6 +173,9 @@ export const ListingPage: React.FC<ListingPageProps> = ({
   const [reportDetails, setReportDetails] = useState('');
   const [reportBusy, setReportBusy] = useState(false);
   const [reportNote, setReportNote] = useState<string | null>(null);
+  const [notifyPermission, setNotifyPermission] = useState<NotificationPermission>(() =>
+    notificationsSupported() ? Notification.permission : 'denied',
+  );
 
   const unsealInFlightRef = useRef(false);
   const instantExpiryInFlightRef = useRef(false);
@@ -616,6 +635,12 @@ export const ListingPage: React.FC<ListingPageProps> = ({
       try {
         const verifiedSwap = await unsealAndVerifyOffer(req, decapsHex, encapsHex, cancelTokenHex);
         if (!cancelled) {
+          notifyOnce({
+            key: `buyer-offer:${req.requestId}`,
+            title: 'Your Hashwick offer is ready',
+            body: `"${listing.title}" is sealed and waiting for your BCH payment.`,
+            tag: `hashwick-buyer-${req.requestId}`,
+          });
           setLiveSwap(verifiedSwap);
           persistSwap(verifiedSwap, 'funding');
           setStage('funding');
@@ -1116,6 +1141,20 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     }
   };
 
+  const handleToggleBuyerNotifications = async () => {
+    const nextEnabled = !notificationsEnabled();
+    if (nextEnabled) {
+      const permission = await requestNotificationPermission();
+      setNotifyPermission(permission);
+      if (permission !== 'granted') {
+        setWasmError('Browser notifications were not enabled. Check site permissions.');
+        return;
+      }
+    }
+    setNotificationsEnabled(nextEnabled);
+    setWasmError(null);
+  };
+
   const handleStartCheckout = (
     mode: 'instant' | 'next-block' | 'manual' = selectedPurchaseMode,
   ) => {
@@ -1230,7 +1269,11 @@ export const ListingPage: React.FC<ListingPageProps> = ({
         {/* Left Column: Artwork + Contents + Specs */}
         <div className="lg:col-span-5 space-y-5 lg:sticky lg:top-24">
           <div className="overflow-hidden rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] aspect-[4/3] shadow-sm">
-            <CoverArt variant={listing.coverVariant} />
+            <CoverArt
+              variant={listing.coverVariant}
+              imageUrl={listing.cover?.url ?? null}
+              altText={`${listing.title} cover art`}
+            />
           </div>
 
           <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-5 space-y-3">
@@ -1301,7 +1344,13 @@ export const ListingPage: React.FC<ListingPageProps> = ({
               </p>
 
               <div className="pt-1 flex flex-wrap items-center gap-2.5 text-sm">
-                <span className="font-semibold text-[var(--hw-ink)]">{listing.creatorName}</span>
+                <button
+                  type="button"
+                  onClick={() => onOpenCreator?.(listing.creatorId)}
+                  className="font-semibold text-[var(--hw-ink)] hover:text-[var(--hw-accent)] hover:underline cursor-pointer"
+                >
+                  {listing.creatorName}
+                </button>
                 {listing.verifiedDomain && (
                   <span
                     className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 bg-[var(--hw-verified-soft)] text-[var(--hw-verified)] text-sm font-medium"
@@ -1554,6 +1603,22 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                       <span className="h-2 w-2 rounded-full bg-[var(--hw-warning)] animate-pulse shrink-0" />
                       Listening for sealed offer…
                     </div>
+                    {notificationsSupported() && (
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleBuyerNotifications()}
+                        disabled={notifyPermission === 'denied' && notificationsEnabled()}
+                        className={`inline-flex items-center gap-2 rounded-xl px-3.5 py-2.5 text-sm font-semibold border transition-colors cursor-pointer disabled:opacity-60 ${
+                          notificationsEnabled()
+                            ? 'border-[var(--hw-verified)]/40 bg-[var(--hw-verified-soft)] text-[var(--hw-verified)]'
+                            : 'border-[var(--hw-border)] bg-[var(--hw-bg)] text-[var(--hw-ink-muted)] hover:border-[var(--hw-accent)]'
+                        }`}
+                        title="Notify this device when the seller seals your offer"
+                      >
+                        <Bell className="h-4 w-4" />
+                        {notificationsEnabled() ? 'Alerts on' : 'Notify me'}
+                      </button>
+                    )}
                     {hasDevWallet && (
                       <button
                         onClick={() => onOpenSellerDash?.()}
@@ -1994,6 +2059,62 @@ export const ListingPage: React.FC<ListingPageProps> = ({
             <p className="text-sm sm:text-[15px] leading-relaxed text-[var(--hw-ink-muted)]">
               {listing.description}
             </p>
+
+            {listing.previewMedia && listing.previewMedia.length > 0 && (
+              <div className="rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface-subtle)]/60 p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-sm font-semibold uppercase tracking-[0.08em] text-[var(--hw-ink-faint)]">
+                    Free previews
+                  </span>
+                  <span className="text-sm text-[var(--hw-ink-faint)]">
+                    Included in the signed listing · SHA-256 verified
+                  </span>
+                </div>
+                {listing.previewMedia.map((preview) => (
+                  <div
+                    key={`${preview.title}-${preview.source.sha256}`}
+                    className="rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] p-3.5 space-y-2.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-sm font-semibold text-[var(--hw-ink)]">
+                        {preview.title}
+                      </span>
+                      <span className="font-mono-code text-sm text-[var(--hw-ink-faint)]">
+                        {formatPreviewBytes(preview.source.sizeBytes)} ·{' '}
+                        {preview.source.mimeType}
+                      </span>
+                    </div>
+                    {preview.kind === 'audio' && preview.source.url && (
+                      <audio controls preload="metadata" src={preview.source.url} className="w-full">
+                        <track kind="captions" />
+                      </audio>
+                    )}
+                    {preview.kind === 'pdf' && preview.source.url && (
+                      <a
+                        href={preview.source.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-sm font-semibold border border-[var(--hw-border-strong)] bg-[var(--hw-surface)] text-[var(--hw-ink)] hover:border-[var(--hw-accent)]"
+                      >
+                        <Download className="h-4 w-4 text-[var(--hw-accent)]" />
+                        Open free PDF preview
+                      </a>
+                    )}
+                    {preview.kind === 'other' && preview.source.url && (
+                      <a
+                        href={preview.source.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-2 text-sm font-medium text-[var(--hw-accent)] hover:underline"
+                      >
+                        <Download className="h-4 w-4" />
+                        Open preview
+                      </a>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
 
             {listing.previewTracks && (
               <div className="rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface-subtle)]/60 p-4 space-y-2.5">

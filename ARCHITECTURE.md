@@ -74,6 +74,7 @@ Instant is a purchase-specific service level, not a server feature. The Seller D
   * **Automated-server sellers** serve their own `listing.json`, media, and `C` directly over HTTPS.
   * **Manual (no-server) sellers** upload to storefront HTTP/object storage (e.g., local disk in dev / Cloudflare R2 in production, covered by the listing fee) or supply their own HTTPS mirror URLs.
   * **No cross-hosting onto random sellers:** Sellers never host strangers' files. Resilience comes from independent Storefronts/Indexers syncing lightweight signed `listing.json` catalogs from BCH `OP_RETURN` + peer indexers + seller servers.
+  * **Cover art & free previews:** Sellers may attach one unencrypted cover image and up to eight unencrypted audio/PDF previews. Each is uploaded to a content-addressed blob store and referenced in the signed listing as `{ sha256, sizeBytes, mimeType, mirrors }`. The storefront serves the MIME type recorded in the listing, so signed audio plays inline and signed PDFs open without a second trust decision.
 * **On-Chain Anchor (`OP_RETURN`) & PQ Revisions:**
   * `OP_RETURN "HWK1" <creator_id_hash_20B> <listing_sha256_32B>`
   * Every `listing.json` carries `{ listingId, revision, status: "active" | "delisted" }` signed by the creator's **`ML-DSA-65`** key. Price updates and delistings simply anchor a higher revision signed by the same PQ key (no second storefront fee required), keeping update authority 100% post-quantum.
@@ -83,4 +84,12 @@ Instant is a purchase-specific service level, not a server feature. The Seller D
 * **Moderation, Approval Queue & Anti-Bait-and-Switch:**
   * Storefronts fetch, `SHA-256`-verify, and cache/re-encode cover thumbnails and previews on their own origin (preventing visitor IP leaks and post-approval image swaps), with a manual approval queue for new/untrusted sellers.
   * Negative defect reports require an on-chain **Proof-of-Purchase** (`buyerPk` signature referencing a settled escrow txid) to prevent review-bombing while avoiding easily wash-traded positive star ratings.
-* **Domain Verification:** Optional `https://<domain>/.well-known/hashwick.json` containing the creator's `hwk1...` ID and an `ML-DSA-65` signature binding the domain.
+* **Domain Verification:** Optional live check of `https://<domain>/.well-known/hashwick.json`. The seller signs the canonical payload `hashwick:domain:v1\n{creatorId, domain, version}` with their **`ML-DSA-65`** key and serves:
+  ```json
+  {
+    "body": { "version": 1, "creatorId": "hwk1...", "domain": "example.com" },
+    "creatorPublicKeyHex": "...",
+    "signatureHex": "..."
+  }
+  ```
+  Creator pages fetch this file through the indexer (avoiding browser CORS), verify the signature, confirm the domain/creator/key match the signed listing, and display the live result with a check timestamp.

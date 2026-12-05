@@ -1,6 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { lookup } from 'node:dns/promises';
+import { isIP } from 'node:net';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import {
+  canonicalDomainVerificationBytes,
   canonicalHeartbeatBytes,
   canonicalJson,
   canonicalListingBytes,
@@ -13,6 +16,7 @@ import {
   type ProofOfPurchaseReport,
   type PurchaseRequestRecord,
   type PurchaseRequestStatus,
+  type SignedDomainVerification,
   type SignedListing,
   type SignedMailboxOfferSubmission,
   type SignedSellerHeartbeat,
@@ -44,6 +48,8 @@ export interface IndexerServerOptions {
   host?: string;
   /** Heartbeat freshness TTL in ms before a seller automatically falls back to Manual (default 45000). */
   presenceTtlMs?: number;
+  /** Test/dev escape hatch: skip DNS/private-IP checks when fetching .well-known files. */
+  allowPrivateDomainVerification?: boolean;
 }
 
 export interface RunningIndexer {
@@ -64,6 +70,45 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
     'access-control-allow-headers': 'content-type, x-admin-token',
   });
   res.end(payload);
+}
+
+function isRoutableIpv4(address: string): boolean {
+  const [a, b] = address.split('.').map(Number);
+  if (a === 0 || a === 10 || a === 127) return false;
+  if (a === 100 && b >= 64 && b <= 127) return false;
+  if (a === 169 && b === 254) return false;
+  if (a === 172 && b >= 16 && b <= 31) return false;
+  if (a === 192 && b === 168) return false;
+  if (a === 198 && (b === 18 || b === 19)) return false;
+  if (a >= 224) return false;
+  return true;
+}
+
+function isRoutableIpv6(address: string): boolean {
+  const value = address.toLowerCase();
+  if (value === '::' || value === '::1') return false;
+  if (value.startsWith('fc') || value.startsWith('fd')) return false;
+  if (value.startsWith('fe8') || value.startsWith('fe9') || value.startsWith('fea') || value.startsWith('feb')) {
+    return false;
+  }
+  return true;
+}
+
+/** Prevent signed-listing domain claims from turning the indexer into an SSRF proxy. */
+async function ensurePublicHttpsTarget(domain: string): Promise<void> {
+  if (!/^[a-z0-9][a-z0-9.-]*\.[a-z]{2,}$/.test(domain) || domain.includes('..')) {
+    throw new Error('invalid domain');
+  }
+  if (domain === 'localhost' || domain.endsWith('.localhost') || domain.endsWith('.internal')) {
+    throw new Error('private hostname');
+  }
+  const addresses = await lookup(domain, { all: true });
+  if (addresses.length === 0) throw new Error('domain did not resolve');
+  for (const { address, family } of addresses) {
+    const version = family === 6 ? 6 : isIP(address);
+    const routable = version === 6 ? isRoutableIpv6(address) : isRoutableIpv4(address);
+    if (!routable) throw new Error('domain resolves to a private address');
+  }
 }
 
 async function readBody(req: IncomingMessage, maxBytes: number): Promise<Buffer> {
@@ -372,11 +417,13 @@ export async function startIndexerServer(
           sendJson(res, 404, { error: 'Blob not found' });
           return;
         }
+        const publicMimeType = store.findBlobMimeType(blobMatch[1]);
         res.writeHead(200, {
-          'content-type': 'application/octet-stream',
+          'content-type': publicMimeType ?? 'application/octet-stream',
           'content-length': String(data.length),
           'cache-control': 'public, max-age=31536000, immutable',
           'access-control-allow-origin': '*',
+          ...(publicMimeType ? { 'content-disposition': 'inline' } : {}),
         });
         res.end(data);
         return;
@@ -528,6 +575,107 @@ export async function startIndexerServer(
           return;
         }
         sendJson(res, 200, { listing: enrichListing(updated) });
+        return;
+      }
+
+      // 5b. Live `.well-known` creator domain verification
+      const creatorVerifyMatch = path.match(/^\/api\/creators\/([^/]+)\/verify-domain$/);
+      if (req.method === 'GET' && creatorVerifyMatch) {
+        const creatorId = decodeURIComponent(creatorVerifyMatch[1]);
+        const material = store.getCreatorDomainMaterial(creatorId);
+        if (!material) {
+          sendJson(res, 404, {
+            status: 'unverified',
+            domain: null,
+            creatorId,
+            creatorPublicKeyHex: null,
+            message: 'This creator has not claimed a domain in any signed listing.',
+            checkedAt: new Date().toISOString(),
+          });
+          return;
+        }
+        const wellKnownUrl = `https://${material.domain}/.well-known/hashwick.json`;
+        try {
+          if (!opts.allowPrivateDomainVerification) {
+            await ensurePublicHttpsTarget(material.domain);
+          }
+          const response = await fetch(wellKnownUrl, {
+            headers: { accept: 'application/json' },
+            redirect: 'manual',
+            signal: AbortSignal.timeout(10_000),
+          });
+          if (!response.ok) {
+            sendJson(res, 200, {
+              status: 'unreachable',
+              domain: material.domain,
+              creatorId,
+              creatorPublicKeyHex: material.creatorPublicKeyHex,
+              message: `Domain returned HTTP ${response.status} for /.well-known/hashwick.json.`,
+              checkedAt: new Date().toISOString(),
+            });
+            return;
+          }
+          const raw = await response.text();
+          if (raw.length > 256 * 1024) throw new Error('well-known file is too large');
+          const attestation = JSON.parse(raw) as SignedDomainVerification;
+          if (
+            !attestation?.body ||
+            !attestation.creatorPublicKeyHex ||
+            !attestation.signatureHex
+          ) {
+            throw new Error('well-known file is missing signed domain fields');
+          }
+          if (
+            attestation.body.version !== 1 ||
+            attestation.body.creatorId !== creatorId ||
+            attestation.body.domain?.toLowerCase() !== material.domain ||
+            attestation.creatorPublicKeyHex !== material.creatorPublicKeyHex
+          ) {
+            sendJson(res, 200, {
+              status: 'invalid',
+              domain: material.domain,
+              creatorId,
+              creatorPublicKeyHex: material.creatorPublicKeyHex,
+              message: 'well-known file does not match this creator identity and domain.',
+              checkedAt: new Date().toISOString(),
+            });
+            return;
+          }
+          const sigCheck = await pqCrypto.verifySignature(
+            attestation.creatorPublicKeyHex,
+            canonicalDomainVerificationBytes(attestation.body),
+            attestation.signatureHex,
+          );
+          if (!sigCheck.valid || sigCheck.creator_id !== creatorId) {
+            sendJson(res, 200, {
+              status: 'invalid',
+              domain: material.domain,
+              creatorId,
+              creatorPublicKeyHex: material.creatorPublicKeyHex,
+              message: 'Domain attestation signature failed ML-DSA-65 verification.',
+              checkedAt: new Date().toISOString(),
+            });
+            return;
+          }
+          sendJson(res, 200, {
+            status: 'verified',
+            domain: material.domain,
+            creatorId,
+            creatorPublicKeyHex: material.creatorPublicKeyHex,
+            message: `Verified live from https://${material.domain}/.well-known/hashwick.json`,
+            checkedAt: new Date().toISOString(),
+          });
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          sendJson(res, 200, {
+            status: 'unreachable',
+            domain: material.domain,
+            creatorId,
+            creatorPublicKeyHex: material.creatorPublicKeyHex,
+            message: `Could not verify domain live: ${message}`,
+            checkedAt: new Date().toISOString(),
+          });
+        }
         return;
       }
 

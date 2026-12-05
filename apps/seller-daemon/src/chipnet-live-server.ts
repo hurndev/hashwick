@@ -696,6 +696,12 @@ async function main() {
           refundTimeoutBlocks: number;
           fileName: string;
           fileContentBase64: string;
+          cover?: { mimeType: string; contentBase64: string };
+          previews?: Array<{
+            title: string;
+            mimeType: string;
+            contentBase64: string;
+          }>;
         }>(req);
 
         const plaintext = Buffer.from(body.fileContentBase64, 'base64');
@@ -711,6 +717,33 @@ async function main() {
         // Upload opaque encrypted ciphertext C to indexer blob store (k_master stays strictly local!)
         indexer.blobs.put(ctBytes);
         const mirrorUrl = `${indexer.baseUrl}/blobs/${enc.ciphertext_sha256}`;
+
+        const cover = body.cover
+          ? (() => {
+              const bytes = Buffer.from(body.cover.contentBase64, 'base64');
+              const stored = indexer.blobs.put(bytes);
+              return {
+                sha256: stored.sha256,
+                sizeBytes: stored.sizeBytes,
+                mimeType: body.cover.mimeType || 'image/jpeg',
+                mirrors: [`${indexer.baseUrl}/blobs/${stored.sha256}`],
+              };
+            })()
+          : null;
+
+        const previews = (body.previews ?? []).map((preview) => {
+          const bytes = Buffer.from(preview.contentBase64, 'base64');
+          const stored = indexer.blobs.put(bytes);
+          return {
+            title: preview.title || 'Free preview',
+            source: {
+              sha256: stored.sha256,
+              sizeBytes: stored.sizeBytes,
+              mimeType: preview.mimeType || 'application/octet-stream',
+              mirrors: [`${indexer.baseUrl}/blobs/${stored.sha256}`],
+            },
+          };
+        });
 
         sellerStore.upsertCatalogItem({
           listingId,
@@ -753,8 +786,8 @@ async function main() {
             mimeType: 'application/octet-stream',
             mirrors: [mirrorUrl],
           },
-          cover: null,
-          previews: [],
+          cover,
+          previews,
           publishedAt: new Date().toISOString(),
         };
 

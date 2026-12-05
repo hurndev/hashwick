@@ -4,7 +4,7 @@ import {
   derivePubkeyHex,
   type BrowserBchNetwork,
 } from '@hashwick/contracts/browser';
-import type { CoverVariant, Listing } from '../data/listings';
+import type { CoverVariant, FreePreviewKind, Listing, SignedMediaSource } from '../data/listings';
 import type { WasmSealedEnvelope } from './wasmCrypto';
 
 export const INDEXER_URL =
@@ -146,6 +146,21 @@ export interface RemoteSignedListingRow {
         sizeBytes: number;
         mirrors: string[];
       };
+      cover: {
+        sha256: string;
+        sizeBytes: number;
+        mimeType: string;
+        mirrors: string[];
+      } | null;
+      previews: Array<{
+        title: string;
+        source: {
+          sha256: string;
+          sizeBytes: number;
+          mimeType: string;
+          mirrors: string[];
+        };
+      }>;
       publishedAt: string;
     };
     creatorPublicKeyHex: string;
@@ -174,6 +189,23 @@ function blocksToHoursLabel(blocks: number): string {
   if (blocks === INSTANT_REFUND_TIMEOUT_BLOCKS) return '2 blocks (~20 min)';
   const hours = Math.max(1, Math.round(blocks / 6));
   return `${hours} hours`;
+}
+
+function remoteSourceToMedia(
+  source: { sha256: string; sizeBytes: number; mimeType: string; mirrors: string[] },
+): SignedMediaSource {
+  return {
+    url: source.mirrors[0] ?? '',
+    mimeType: source.mimeType,
+    sha256: source.sha256,
+    sizeBytes: source.sizeBytes,
+  };
+}
+
+function previewKindFor(mimeType: string): FreePreviewKind {
+  if (mimeType.startsWith('audio/')) return 'audio';
+  if (mimeType === 'application/pdf') return 'pdf';
+  return 'other';
 }
 
 export function mapRemoteRowToListing(row: RemoteSignedListingRow, index: number): Listing {
@@ -242,6 +274,13 @@ export function mapRemoteRowToListing(row: RemoteSignedListingRow, index: number
     coverVariant: knownCover[b.listingId] ?? COVER_CYCLE[index % COVER_CYCLE.length],
     description: b.description,
     contents: b.contents,
+    cover: b.cover ? remoteSourceToMedia(b.cover) : null,
+    previewMedia:
+      b.previews?.map((preview) => ({
+        title: preview.title,
+        kind: previewKindFor(preview.source.mimeType),
+        source: remoteSourceToMedia(preview.source),
+      })) ?? [],
     defectReportCount: row.defectReportCount ?? 0,
     approvalStatus: row.approvalStatus,
     protocol: {
@@ -255,6 +294,30 @@ export function mapRemoteRowToListing(row: RemoteSignedListingRow, index: number
       escrowScript: 'OP_SHA256 + CSV',
     },
   };
+}
+
+export interface CreatorDomainVerification {
+  status: 'verified' | 'unverified' | 'unreachable' | 'invalid';
+  domain: string | null;
+  creatorId: string;
+  creatorPublicKeyHex: string | null;
+  message: string;
+  checkedAt: string;
+}
+
+export async function fetchCreatorDomainVerificationLive(
+  creatorId: string,
+): Promise<CreatorDomainVerification | null> {
+  try {
+    const res = await fetch(
+      `${INDEXER_URL}/api/creators/${encodeURIComponent(creatorId)}/verify-domain`,
+      { signal: AbortSignal.timeout(15_000) },
+    );
+    if (!res.ok) return null;
+    return (await res.json()) as CreatorDomainVerification;
+  } catch {
+    return null;
+  }
 }
 
 export async function fetchLiveWalletStatus(): Promise<LiveWalletStatus | null> {
@@ -767,6 +830,8 @@ export async function publishListingLive(payload: {
   refundTimeoutBlocks: number;
   fileName: string;
   fileContentBase64: string;
+  cover?: { mimeType: string; contentBase64: string };
+  previews?: Array<{ title: string; mimeType: string; contentBase64: string }>;
 }): Promise<{
   listingId: string;
   anchorTxId: string;

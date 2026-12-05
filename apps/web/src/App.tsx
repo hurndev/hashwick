@@ -40,6 +40,7 @@ import {
   type LiveIndexerInfo,
   type LivePurchaseRequest,
   type LiveWalletStatus,
+  type RemoteSignedListingRow,
 } from './lib/liveApi';
 import {
   bchWalletConnector,
@@ -48,6 +49,7 @@ import {
 import { HashwickLogo, HashwickMark } from './components/Logo';
 import { CoverArt } from './components/CoverArt';
 import { AboutPage } from './components/AboutPage';
+import { CreatorPage } from './components/CreatorPage';
 import { HowItWorksPage } from './components/HowItWorksPage';
 import { ListingPage } from './components/ListingPage';
 import { ModerationPage } from './components/ModerationPage';
@@ -68,6 +70,7 @@ const CATEGORIES: Category[] = [
 type AppRoute =
   | { page: 'catalog' }
   | { page: 'listing'; listingId: string; swapId?: string }
+  | { page: 'creator'; creatorId: string }
   | { page: 'purchases' }
   | { page: 'seller' }
   | { page: 'moderation' }
@@ -93,6 +96,10 @@ function parseHashRoute(): AppRoute {
       return { page: 'listing', listingId, swapId: params.get('swap') ?? undefined };
     }
   }
+  if (clean.startsWith('/creator/')) {
+    const creatorId = decodeURIComponent(clean.slice('/creator/'.length));
+    if (creatorId) return { page: 'creator', creatorId };
+  }
   return { page: 'catalog' };
 }
 
@@ -116,6 +123,8 @@ function buildHashUrl(route: AppRoute): string {
       const base = `#/listing/${encodeURIComponent(route.listingId)}`;
       return route.swapId ? `${base}?swap=${encodeURIComponent(route.swapId)}` : base;
     }
+    case 'creator':
+      return `#/creator/${encodeURIComponent(route.creatorId)}`;
   }
 }
 
@@ -204,6 +213,7 @@ export const App: React.FC = () => {
   );
   const [walletModalOpen, setWalletModalOpen] = useState(false);
   const [liveListings, setLiveListings] = useState<Listing[] | null>(null);
+  const [liveListingRows, setLiveListingRows] = useState<RemoteSignedListingRow[]>([]);
   const [liveRequests, setLiveRequests] = useState<LivePurchaseRequest[]>([]);
   const [initialLoading, setInitialLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -262,6 +272,9 @@ export const App: React.FC = () => {
       );
       if (rows) {
         const nextListings = rows.map((row, index) => mapRemoteRowToListing(row, index));
+        setLiveListingRows((current) =>
+          JSON.stringify(current) === JSON.stringify(rows) ? current : rows,
+        );
         setLiveListings((current) =>
           JSON.stringify(current) === JSON.stringify(nextListings) ? current : nextListings,
         );
@@ -527,6 +540,15 @@ export const App: React.FC = () => {
 
       {/* Main Full-Page Router Content */}
       <main className="flex-1 mx-auto w-full max-w-6xl px-4 sm:px-6 py-7 sm:py-10">
+        {route.page === 'creator' && (
+          <CreatorPage
+            creatorId={route.creatorId}
+            listings={catalog}
+            onOpenListing={(listingId) => navigate({ page: 'listing', listingId })}
+            onBack={() => navigate({ page: 'catalog' })}
+          />
+        )}
+
         {route.page === 'listing' && (
           <>
             {activeListing ? (
@@ -546,6 +568,7 @@ export const App: React.FC = () => {
                   void refreshLiveState();
                   navigate({ page: 'seller' });
                 }}
+                onOpenCreator={(creatorId) => navigate({ page: 'creator', creatorId })}
                 onBack={() => navigate({ page: 'catalog' })}
               />
             ) : initialLoading ? (
@@ -600,6 +623,8 @@ export const App: React.FC = () => {
             connectedWallet={connectedWallet}
             network={activeNetwork}
             requests={liveRequests}
+            listingRows={liveListingRows}
+            onOpenListing={(listingId) => navigate({ page: 'listing', listingId })}
             onOpenWalletConnect={() => setWalletModalOpen(true)}
             onOpenPublish={() => navigate({ page: 'publish' })}
             onRefresh={refreshLiveState}
@@ -804,6 +829,8 @@ export const App: React.FC = () => {
                   <div className="md:col-span-6 aspect-[16/10] md:aspect-auto overflow-hidden">
                     <CoverArt
                       variant={featuredListing.coverVariant}
+                      imageUrl={featuredListing.cover?.url ?? null}
+                      altText={`${featuredListing.title} cover art`}
                       className="w-full h-full group-hover:scale-[1.02] transition-transform duration-500"
                     />
                   </div>
@@ -829,9 +856,16 @@ export const App: React.FC = () => {
                       </p>
 
                       <div className="flex flex-wrap items-center gap-2 pt-1 text-sm">
-                        <span className="font-medium text-[var(--hw-ink)]">
+                        <button
+                          type="button"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            navigate({ page: 'creator', creatorId: featuredListing.creatorId });
+                          }}
+                          className="font-medium text-[var(--hw-ink)] hover:text-[var(--hw-accent)] hover:underline cursor-pointer"
+                        >
                           {featuredListing.creatorName}
-                        </span>
+                        </button>
                         {featuredListing.verifiedDomain && (
                           <span className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 bg-[var(--hw-verified-soft)] text-[var(--hw-verified)] text-sm font-medium">
                             <Globe className="h-3 w-3" />
@@ -931,6 +965,8 @@ export const App: React.FC = () => {
                       <div className="relative aspect-[16/10] overflow-hidden border-b border-[var(--hw-border)]">
                         <CoverArt
                           variant={item.coverVariant}
+                          imageUrl={item.cover?.url ?? null}
+                          altText={`${item.title} cover art`}
                           className="w-full h-full group-hover:scale-[1.03] transition-transform duration-500"
                         />
                         <span className="absolute top-3 left-3 rounded-md bg-black/70 backdrop-blur-sm px-2 py-0.5 text-sm font-medium text-white">
@@ -970,9 +1006,16 @@ export const App: React.FC = () => {
                           </h3>
 
                           <div className="flex items-center gap-2 text-sm min-w-0">
-                            <span className="font-medium text-[var(--hw-ink-muted)] truncate">
+                            <button
+                              type="button"
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                navigate({ page: 'creator', creatorId: item.creatorId });
+                              }}
+                              className="min-w-0 truncate font-medium text-[var(--hw-ink-muted)] hover:text-[var(--hw-accent)] hover:underline cursor-pointer"
+                            >
                               {item.creatorName}
-                            </span>
+                            </button>
                             {item.verifiedDomain && (
                               <span
                                 className="inline-flex items-center gap-1 rounded-full p-1 bg-[var(--hw-verified-soft)] text-[var(--hw-verified)] shrink-0"

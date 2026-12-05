@@ -30,6 +30,18 @@ export interface SellerCatalogEntry {
   createdAt: string;
 }
 
+export interface BrowserContentSource {
+  sha256: string;
+  sizeBytes: number;
+  mimeType: string;
+  mirrors: string[];
+}
+
+export interface BrowserFreePreview {
+  title: string;
+  source: BrowserContentSource;
+}
+
 export interface SellerOfferSession {
   requestId: string;
   offerId: string;
@@ -97,6 +109,68 @@ export function canonicalMailboxOfferSubmissionBytesBrowser(body: unknown): Uint
 
 export function canonicalHeartbeatBytesBrowser(body: unknown): Uint8Array {
   return new TextEncoder().encode(`hashwick:heartbeat:v1\n${canonicalJson(body)}`);
+}
+
+export function canonicalDomainVerificationBytesBrowser(body: unknown): Uint8Array {
+  return new TextEncoder().encode(`hashwick:domain:v1\n${canonicalJson(body)}`);
+}
+
+/** Sign the JSON served from `https://<domain>/.well-known/hashwick.json`. */
+export async function buildSignedDomainVerification(
+  vault: SellerVault,
+  rawDomain: string,
+): Promise<{ vault: SellerVault; wellKnownJson: string }> {
+  const domain = rawDomain
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .replace(/\/.*$/, '')
+    .replace(/:\d+$/, '');
+  if (!/^[a-z0-9][a-z0-9.-]*\.[a-z]{2,}$/.test(domain)) {
+    throw new Error('Enter a valid domain such as example.com (no path or port).');
+  }
+  const body = {
+    version: 1 as const,
+    creatorId: vault.identity.creator_id,
+    domain,
+  };
+  const { signature_hex } = await wasmCrypto.sign(
+    vault.identity.public_key_hex,
+    vault.identity.secret_key_hex,
+    canonicalDomainVerificationBytesBrowser(body),
+  );
+  const signed = {
+    body,
+    creatorPublicKeyHex: vault.identity.public_key_hex,
+    signatureHex: signature_hex,
+  };
+  const updated = saveSellerVault({ ...vault, verifiedDomain: domain });
+  return { vault: updated, wellKnownJson: JSON.stringify(signed, null, 2) };
+}
+
+/** Upload an unencrypted public media blob (cover art / free preview) to the storefront. */
+export async function uploadPublicMediaBlob(
+  bytes: Uint8Array,
+  mimeType: string,
+): Promise<BrowserContentSource> {
+  const upload = new Uint8Array(bytes.byteLength);
+  upload.set(bytes);
+  const res = await fetch(`${INDEXER_URL}/api/blobs`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/octet-stream' },
+    body: upload,
+  });
+  if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(data.error ?? `Media upload failed (${res.status})`);
+  }
+  const stored = (await res.json()) as { sha256: string; sizeBytes: number };
+  return {
+    sha256: stored.sha256,
+    sizeBytes: stored.sizeBytes,
+    mimeType,
+    mirrors: [`${INDEXER_URL}/blobs/${stored.sha256}`],
+  };
 }
 
 /** Advertise the same implementation-neutral automatic fulfilment presence as any seller client. */
@@ -311,46 +385,45 @@ export function importSellerVaultJson(rawText: string): SellerVault {
   return saveSellerVault(normalized);
 }
 
+export interface BrowserListingBody {
+  version: 1;
+  listingId: string;
+  revision: number;
+  status: 'active' | 'delisted';
+  creatorId: string;
+  creatorName: string;
+  verifiedDomain: string | null;
+  sellerBchPubkeyHex: string;
+  payoutAddress: string;
+  title: string;
+  subtitle: string;
+  description: string;
+  category: string;
+  formatSummary: string;
+  contents: string[];
+  priceSats: number;
+  fulfillment: {
+    mode: 'instant' | 'next-block' | 'manual';
+    daemonEndpoint: string | null;
+    typicalWaitLabel: string;
+    refundTimeoutBlocks: number;
+  };
+  masterKeyCommitment: string;
+  archive: BrowserContentSource;
+  cover: BrowserContentSource | null;
+  previews: BrowserFreePreview[];
+  publishedAt: string;
+}
+
+export interface BrowserSignedListing {
+  body: BrowserListingBody;
+  creatorPublicKeyHex: string;
+  signatureHex: string;
+}
+
 export interface BrowserPreparedListing {
   listingId: string;
-  signedListing: {
-    body: {
-      version: 1;
-      listingId: string;
-      revision: number;
-      status: 'active';
-      creatorId: string;
-      creatorName: string;
-      verifiedDomain: string | null;
-      sellerBchPubkeyHex: string;
-      payoutAddress: string;
-      title: string;
-      subtitle: string;
-      description: string;
-      category: string;
-      formatSummary: string;
-      contents: string[];
-      priceSats: number;
-      fulfillment: {
-        mode: 'instant' | 'next-block' | 'manual';
-        daemonEndpoint: null;
-        typicalWaitLabel: string;
-        refundTimeoutBlocks: number;
-      };
-      masterKeyCommitment: string;
-      archive: {
-        sha256: string;
-        sizeBytes: number;
-        mimeType: string;
-        mirrors: string[];
-      };
-      cover: null;
-      previews: [];
-      publishedAt: string;
-    };
-    creatorPublicKeyHex: string;
-    signatureHex: string;
-  };
+  signedListing: BrowserSignedListing;
   listingSha256: string;
   creatorIdPrefixHex: string;
   catalogEntry: SellerCatalogEntry;
@@ -375,6 +448,8 @@ export async function prepareListingFromBrowserVault(params: {
   refundTimeoutBlocks: number;
   fileName: string;
   fileBytes: Uint8Array;
+  cover?: { bytes: Uint8Array; mimeType: string } | null;
+  previews?: Array<{ title: string; bytes: Uint8Array; mimeType: string }>;
   payoutAddress: string;
   creatorName: string;
 }): Promise<BrowserPreparedListing> {
@@ -398,6 +473,17 @@ export async function prepareListingFromBrowserVault(params: {
     throw new Error(`Encrypted blob upload failed (${blobRes.status})`);
   }
 
+  const coverSource = params.cover
+    ? await uploadPublicMediaBlob(params.cover.bytes, params.cover.mimeType)
+    : null;
+  const previewSources: BrowserFreePreview[] = [];
+  for (const preview of params.previews ?? []) {
+    previewSources.push({
+      title: preview.title.trim() || 'Free preview',
+      source: await uploadPublicMediaBlob(preview.bytes, preview.mimeType),
+    });
+  }
+
   // 3. Build & ML-DSA-65 sign ListingBody
   const slug =
     params.title
@@ -407,7 +493,7 @@ export async function prepareListingFromBrowserVault(params: {
       .slice(0, 36) || 'listing';
   const listingId = `${slug}-${Date.now().toString(36).slice(-4)}`;
 
-  const body: BrowserPreparedListing['signedListing']['body'] = {
+  const body: BrowserListingBody = {
     version: 1,
     listingId,
     revision: 1,
@@ -439,8 +525,8 @@ export async function prepareListingFromBrowserVault(params: {
       mimeType: 'application/octet-stream',
       mirrors: [`${INDEXER_URL}/blobs/${enc.ciphertext_sha256}`],
     },
-    cover: null,
-    previews: [],
+    cover: coverSource,
+    previews: previewSources,
     publishedAt: new Date().toISOString(),
   };
 
@@ -472,6 +558,84 @@ export async function prepareListingFromBrowserVault(params: {
 
   return {
     listingId,
+    signedListing,
+    listingSha256,
+    creatorIdPrefixHex: params.vault.identity.creator_id_prefix_hex,
+    catalogEntry,
+  };
+}
+
+/**
+ * Sign a free listing revision in the browser. The encrypted archive, master key commitment,
+ * cover, and previews remain unchanged; only mutable listing metadata is updated.
+ */
+export async function prepareListingRevisionFromBrowserVault(params: {
+  vault: SellerVault;
+  current: BrowserSignedListing;
+  status?: 'active' | 'delisted';
+  updates?: {
+    title?: string;
+    subtitle?: string;
+    description?: string;
+    priceSats?: number;
+    autoSpeed?: 'instant' | 'next-block';
+    typicalWaitLabel?: string;
+    refundTimeoutBlocks?: number;
+  };
+}): Promise<BrowserPreparedListing> {
+  if (params.current.creatorPublicKeyHex !== params.vault.identity.public_key_hex) {
+    throw new Error('This listing was signed by a different seller identity.');
+  }
+  const current = params.current.body;
+  const nextBody: BrowserListingBody = {
+    ...current,
+    revision: current.revision + 1,
+    status: params.status ?? current.status,
+    verifiedDomain: params.vault.verifiedDomain || null,
+    title: params.updates?.title?.trim() || current.title,
+    subtitle: params.updates?.subtitle?.trim() || current.subtitle,
+    description: params.updates?.description?.trim() || current.description,
+    priceSats: params.updates?.priceSats ?? current.priceSats,
+    fulfillment: {
+      ...current.fulfillment,
+      ...(params.updates?.autoSpeed ? { mode: params.updates.autoSpeed } : {}),
+      ...(params.updates?.typicalWaitLabel
+        ? { typicalWaitLabel: params.updates.typicalWaitLabel }
+        : {}),
+      ...(params.updates?.refundTimeoutBlocks
+        ? { refundTimeoutBlocks: params.updates.refundTimeoutBlocks }
+        : {}),
+    },
+  };
+
+  const { signature_hex } = await wasmCrypto.sign(
+    params.vault.identity.public_key_hex,
+    params.vault.identity.secret_key_hex,
+    canonicalListingBytesBrowser(nextBody),
+  );
+  const signedListing: BrowserSignedListing = {
+    body: nextBody,
+    creatorPublicKeyHex: params.vault.identity.public_key_hex,
+    signatureHex: signature_hex,
+  };
+  const listingSha256 = await sha256HexBrowser(canonicalJson(signedListing));
+
+  const existingCatalogEntry = params.vault.catalog[nextBody.listingId];
+  if (!existingCatalogEntry) {
+    throw new Error(
+      `Master key (K_master) for "${nextBody.listingId}" is not in this browser's Seller Vault.`,
+    );
+  }
+  const catalogEntry: SellerCatalogEntry = {
+    ...existingCatalogEntry,
+    title: nextBody.title,
+    revision: nextBody.revision,
+    priceSats: nextBody.priceSats,
+    refundTimeoutBlocks: nextBody.fulfillment.refundTimeoutBlocks,
+  };
+
+  return {
+    listingId: nextBody.listingId,
     signedListing,
     listingSha256,
     creatorIdPrefixHex: params.vault.identity.creator_id_prefix_hex,
