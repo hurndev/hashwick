@@ -1,0 +1,12 @@
+[package]
+name = "hashwick-zk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+hashwick-crypto = { path = "../hashwick-crypto" }
+rand_core.workspace = true
+serde.workspace = true
+sha2.workspace = true
+thiserror.workspace = true

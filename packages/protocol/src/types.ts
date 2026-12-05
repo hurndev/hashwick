@@ -1,0 +1,120 @@
+/** Content-addressed off-chain blob (HTTPS mirrors, optional ipfs:// / ar:// later). */
+export interface ContentSource {
+  sha256: string; // 64-char lowercase hex
+  sizeBytes: number;
+  mimeType: string;
+  mirrors: string[];
+}
+
+export type FulfillmentMode = 'instant' | 'next-block' | 'manual';
+
+export interface FulfillmentSpec {
+  mode: FulfillmentMode;
+  /** Seller's automated daemon base URL (required for 'instant' and 'next-block', null for 'manual'). */
+  daemonEndpoint: string | null;
+  /** Human-readable expected wait for manual sellers (e.g. "~2 hours", "~6 hours"). */
+  typicalWaitLabel: string;
+  /** Relative CSV timelock in BCH blocks after which buyer unilaterally reclaims 100% of BCH. */
+  refundTimeoutBlocks: number;
+}
+
+export type ListingCategory =
+  | 'Music'
+  | 'Books & Zines'
+  | 'Software'
+  | 'Datasets'
+  | 'Audio & Samples'
+  | 'Other';
+
+export type ListingStatus = 'active' | 'delisted';
+
+/** Unsigned canonical listing body signed by the creator's ML-DSA-65 identity key. */
+export interface ListingBody {
+  version: 1;
+  listingId: string;
+  revision: number;
+  status: ListingStatus;
+  creatorId: string; // hwk1... Bech32m hash of ML-DSA-65 public key
+  creatorName: string;
+  verifiedDomain: string | null;
+  /** Seller's 33-byte compressed BCH secp256k1 pubkey used in HashLockEscrow. */
+  sellerBchPubkeyHex: string;
+  /** Seller's cold BCH payout address where claimed escrow funds are sent. */
+  payoutAddress: string;
+  title: string;
+  subtitle: string;
+  description: string;
+  category: ListingCategory;
+  formatSummary: string;
+  contents: string[];
+  priceSats: number;
+  fulfillment: FulfillmentSpec;
+  /** SHA-256 commitment to the master symmetric encryption key K_master (`h_master`). */
+  masterKeyCommitment: string;
+  /** Content-addressed encrypted digital good `C`. */
+  archive: ContentSource;
+  /** Optional unencrypted cover image (SHA-256 verified & cached by storefronts). */
+  cover: ContentSource | null;
+  /** Optional unencrypted preview tracks / sample files. */
+  previews: Array<{ title: string; source: ContentSource }>;
+  publishedAt: string; // ISO-8601
+}
+
+export interface SignedListing {
+  body: ListingBody;
+  /** Raw ML-DSA-65 public key hex (1952 bytes -> 3904 hex chars). */
+  creatorPublicKeyHex: string;
+  /** ML-DSA-65 signature hex over canonicalListingPayload(body). */
+  signatureHex: string;
+}
+
+/** Per-buyer (or pre-generated manual pool) wrapped key offer with PQ ZK proof `pi_wrap`. */
+export interface WrappedOfferBody {
+  version: 1;
+  offerId: string;
+  listingId: string;
+  revision: number;
+  /** On-chain BCH OP_SHA256 hash lock `h_t = SHA256(t)`. */
+  hashLockHex: string;
+  /** Wrapped key `e = K_master XOR SHA256("hashwick:wrap:v1" || t)`. */
+  wrappedKeyHex: string;
+  /** Binary KKW PQ ZK proof `pi_wrap` (hex-encoded). */
+  piWrapHex: string;
+  sellerBchPubkeyHex: string;
+  priceSats: number;
+  refundTimeoutBlocks: number;
+  expiresAt: string;
+}
+
+export interface SignedWrappedOffer {
+  body: WrappedOfferBody;
+  creatorPublicKeyHex: string;
+  signatureHex: string;
+}
+
+/** Storefront indexer discovery policy returned by `GET /api/indexer-info`. */
+export interface IndexerInfo {
+  name: string;
+  network: 'chipnet' | 'mainnet';
+  policy: 'fee' | 'free' | 'burn';
+  feeAddress: string | null;
+  minFeeSats: number;
+  salesCutPercent: 0;
+  approvalRequired: boolean;
+  nonRefundableIfModerated: boolean;
+  maxUploadBytes: number;
+}
+
+/** Proof-of-Purchase gated negative defect report (anti-review-bombing). */
+export interface ProofOfPurchaseReport {
+  version: 1;
+  listingId: string;
+  escrowTxId: string;
+  escrowVout: number;
+  buyerBchPubkeyHex: string;
+  reason: 'corrupted_archive' | 'wrong_content' | 'seller_unresponsive' | 'other';
+  details: string;
+  createdAt: string;
+  /** secp256k1 Schnorr signature by buyerBchPubkeyHex over canonical report payload. */
+  buyerSignatureHex: string;
+}

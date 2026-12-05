@@ -1,0 +1,29 @@
+{
+  "name": "@hashwick/contracts",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "compile:contract": "cashc contracts/HashLockEscrow.cash --output src/artifacts/HashLockEscrow.json",
+    "build": "npm run compile:contract && tsc -p tsconfig.json",
+    "test": "npm run build && node --test dist/**/*.test.js"
+  },
+  "dependencies": {
+    "@bitauth/libauth": "^3.1.0-next.8",
+    "@hashwick/protocol": "0.1.0",
+    "cashscript": "^0.14.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "cashc": "^0.14.0",
+    "typescript": "^5.8.3"
+  }
+}

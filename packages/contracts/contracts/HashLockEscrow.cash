@@ -1,0 +1,24 @@
+pragma cashscript ^0.14.0;
+
+// Hashwick post-quantum-compatible atomic payment-for-key escrow on Bitcoin Cash.
+//
+// - claim(): Seller reveals the 32-byte preimage `t` whose SHA-256 matches `hashLock`
+//   (verified off-chain via PQ ZK proof `pi_wrap` to unwrap `K_master`) and signs to claim BCH.
+// - refund(): If the seller does not claim within `refundTimeout` blocks (BIP68 relative CSV),
+//   the buyer unilaterally reclaims 100% of the escrowed BCH.
+contract HashLockEscrow(
+    pubkey buyerPk,
+    pubkey sellerPk,
+    bytes32 hashLock,
+    int refundTimeout
+) {
+    function claim(sig sellerSig, bytes32 preimage) {
+        require(sha256(preimage) == hashLock);
+        require(checkSig(sellerSig, sellerPk));
+    }
+
+    function refund(sig buyerSig) {
+        require(this.age >= refundTimeout);
+        require(checkSig(buyerSig, buyerPk));
+    }
+}

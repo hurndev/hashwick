@@ -5,3 +5,8 @@ dist/
 .env.local
 *.log
 .DS_Store
+target/
+pkg/
+*.db
+*.sqlite
+

@@ -1,0 +1,107 @@
+import { createHash } from 'node:crypto';
+import type { ListingBody, WrappedOfferBody } from './types.js';
+
+/** Stable deterministic JSON serialization (recursively sorted object keys). */
+export function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== 'object') {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((v) => canonicalJson(v)).join(',')}]`;
+  }
+  const obj = value as Record<string, unknown>;
+  const keys = Object.keys(obj).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(obj[k])}`).join(',')}}`;
+}
+
+export function canonicalListingBytes(body: ListingBody): Uint8Array {
+  return new TextEncoder().encode(`hashwick:listing:v1\n${canonicalJson(body)}`);
+}
+
+export function canonicalOfferBytes(body: WrappedOfferBody): Uint8Array {
+  return new TextEncoder().encode(`hashwick:offer:v1\n${canonicalJson(body)}`);
+}
+
+export function sha256Hex(data: Uint8Array | string): string {
+  const h = createHash('sha256');
+  h.update(typeof data === 'string' ? Buffer.from(data, 'utf8') : data);
+  return h.digest('hex');
+}
+
+/** Anchor protocol magic prefix in BCH OP_RETURN (`HWK1`). */
+export const ANCHOR_MAGIC = 'HWK1';
+export const ANCHOR_MAGIC_BYTES = new Uint8Array([0x48, 0x57, 0x4b, 0x31]);
+
+export interface AnchorData {
+  /** First 20 bytes of creator's 32-byte ML-DSA-65 ID hash (40 hex chars). */
+  creatorIdPrefixHex: string;
+  /** Full 32-byte SHA-256 of canonical SignedListing JSON (64 hex chars). */
+  listingSha256Hex: string;
+}
+
+function hexToBytes(hex: string): Uint8Array {
+  if (hex.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(hex)) {
+    throw new Error(`Invalid hex string: ${hex}`);
+  }
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+function bytesToHex(bytes: Uint8Array): string {
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+/**
+ * Encode `HWK1` anchor pushes for a BCH `OP_RETURN` output:
+ *   `OP_RETURN <4B "HWK1"> <20B creatorIdPrefix> <32B listingSha256>`
+ * Total OP_RETURN locking script size = 60 bytes (well within BCH's 223-byte limit).
+ */
+export function encodeAnchorOpReturnChunks(data: AnchorData): Uint8Array[] {
+  const creatorPrefix = hexToBytes(data.creatorIdPrefixHex);
+  const listingHash = hexToBytes(data.listingSha256Hex);
+  if (creatorPrefix.length !== 20) {
+    throw new Error(`creatorIdPrefixHex must be 20 bytes, got ${creatorPrefix.length}`);
+  }
+  if (listingHash.length !== 32) {
+    throw new Error(`listingSha256Hex must be 32 bytes, got ${listingHash.length}`);
+  }
+  return [ANCHOR_MAGIC_BYTES, creatorPrefix, listingHash];
+}
+
+/** Encode raw BCH OP_RETURN locking bytecode for a `HWK1` listing anchor. */
+export function encodeAnchorLockingBytecode(data: AnchorData): Uint8Array {
+  const [magic, creatorPrefix, listingHash] = encodeAnchorOpReturnChunks(data);
+  const out = new Uint8Array(1 + 1 + 4 + 1 + 20 + 1 + 32);
+  let p = 0;
+  out[p++] = 0x6a; // OP_RETURN
+  out[p++] = 4;
+  out.set(magic, p);
+  p += 4;
+  out[p++] = 20;
+  out.set(creatorPrefix, p);
+  p += 20;
+  out[p++] = 32;
+  out.set(listingHash, p);
+  return out;
+}
+
+/** Decode a BCH OP_RETURN locking bytecode if it is a valid `HWK1` listing anchor; else `null`. */
+export function decodeAnchorLockingBytecode(script: Uint8Array): AnchorData | null {
+  if (script.length !== 60) return null;
+  if (script[0] !== 0x6a) return null; // OP_RETURN
+  if (script[1] !== 4) return null;
+  for (let i = 0; i < 4; i++) {
+    if (script[2 + i] !== ANCHOR_MAGIC_BYTES[i]) return null;
+  }
+  if (script[6] !== 20) return null;
+  if (script[27] !== 32) return null;
+  return {
+    creatorIdPrefixHex: bytesToHex(script.slice(7, 27)),
+    listingSha256Hex: bytesToHex(script.slice(28, 60)),
+  };
+}

@@ -2,12 +2,13 @@
   "name": "hashwick",
   "private": true,
   "workspaces": [
+    "packages/*",
     "apps/*"
   ],
   "scripts": {
     "dev": "npm run dev --workspace=apps/web",
-    "build": "npm run build --workspace=apps/web",
-    "preview": "npm run preview --workspace=apps/web",
+    "build": "npm run build --workspace=packages/protocol && npm run build --workspace=packages/contracts && npm run build --workspace=apps/web",
+    "test": "npm run test --workspace=packages/protocol && npm run test --workspace=packages/contracts",
     "typecheck": "npm run typecheck --workspace=apps/web"
   }
 }
