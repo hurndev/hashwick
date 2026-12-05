@@ -183,7 +183,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
       setPayoutDraft(imported.payoutAddress);
       setCreatorNameDraft(imported.creatorName);
       setStatusMessage(
-        `Imported Browser Seller Vault (${imported.identity.creator_id}) with ${Object.keys(imported.catalog).length} release(s).`,
+        `Imported Browser Seller Vault (${imported.identity.creator_id}) with ${Object.keys(imported.catalog).length} listing(s).`,
       );
       await onRefresh();
     } catch (err) {
@@ -229,7 +229,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
               Seller Dashboard
             </h1>
             <p className="mt-1 text-sm sm:text-base text-[var(--hw-ink-muted)]">
-              Manage orders, releases, and your seller profile.
+              Manage orders, listings, and your seller profile.
             </p>
           </div>
         </div>
@@ -251,7 +251,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
             className="inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] transition-colors cursor-pointer"
           >
             <Plus className="h-4 w-4" />
-            Publish release
+            Add listing
           </button>
         </div>
       </div>
@@ -268,7 +268,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                     {browserVault.creatorName}
                   </span>
                   <span className="rounded-full px-2.5 py-0.5 font-mono-code text-sm font-medium bg-[var(--hw-surface-subtle)] text-[var(--hw-ink-muted)]">
-                    {Object.keys(browserVault.catalog).length} release
+                    {Object.keys(browserVault.catalog).length} listing
                     {Object.keys(browserVault.catalog).length === 1 ? '' : 's'}
                   </span>
                 </div>

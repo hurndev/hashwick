@@ -302,7 +302,7 @@ export const WalletConnectModal: React.FC<WalletConnectModalProps> = ({
             )}
 
             <p className="text-sm text-[var(--hw-ink-faint)] leading-relaxed">
-              No connection needed for QR checkout. Connect to publish listings or enable 1-tap
+              No connection needed for QR checkout. Connect to add listings or enable 1-tap
               payments.
             </p>
           </div>

@@ -167,7 +167,7 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
       {/* PHASE 1: PUBLISH */}
       <section className="space-y-4">
         <div className="text-sm font-mono-code font-semibold uppercase tracking-[0.1em] text-[var(--hw-ink-faint)]">
-          Phase 1 · Publish Once (No Server Required)
+          Phase 1 · Add a Listing (No Server Required)
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-11 gap-3 items-center">
@@ -354,7 +354,7 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
             actor="bch"
             icon={KeyRound}
             title="On-Chain claim(sellerSig, t)"
-            body="The contract checks SHA256(t) == h_t and pays BCH straight to the seller's cold wallet. Publishing this tx reveals secret t on the blockchain."
+            body="The contract checks SHA256(t) == h_t and pays BCH straight to the seller's cold wallet. Broadcasting this tx reveals secret t on the blockchain."
             formula="require(sha256(preimage) == hashLock)"
           />
 

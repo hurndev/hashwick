@@ -1077,7 +1077,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
               <span className="font-mono-code text-[var(--hw-ink)]">{listing.fileSize}</span>
             </div>
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[var(--hw-ink-muted)]">Published</span>
+              <span className="text-[var(--hw-ink-muted)]">Added</span>
               <span className="font-mono-code text-[var(--hw-ink)]">{listing.publishedAt}</span>
             </div>
           </div>

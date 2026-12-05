@@ -779,7 +779,7 @@ export async function publishListingLive(payload: {
     error?: string;
   };
   if (!res.ok || !json.anchorTxId) {
-    throw new Error(json.error ?? `Publish failed (${res.status})`);
+    throw new Error(json.error ?? `Adding listing failed (${res.status})`);
   }
   return json as {
     listingId: string;

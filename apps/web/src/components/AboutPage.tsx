@@ -97,7 +97,7 @@ export const AboutPage: React.FC<AboutPageProps> = ({
             {
               icon: Upload,
               step: '1',
-              title: 'Creator encrypts & publishes',
+              title: 'Creator encrypts & adds a listing',
               body: 'The file is encrypted locally on the creator’s device, signed with their post-quantum identity, and anchored on Bitcoin Cash. The decryption key never leaves the creator’s device.',
             },
             {
@@ -177,7 +177,7 @@ export const AboutPage: React.FC<AboutPageProps> = ({
           onClick={onOpenPublish}
           className="rounded-xl px-5 py-2.5 text-sm font-semibold text-[var(--hw-accent)] hover:underline cursor-pointer"
         >
-          Publish a release →
+          Add listing →
         </button>
       </div>
     </div>

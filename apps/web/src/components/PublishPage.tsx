@@ -59,7 +59,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
     () => connectedWallet?.address ?? loadSellerVault()?.payoutAddress ?? '',
   );
   const [category, setCategory] = useState<Exclude<Category, 'All'>>('Music');
-  const [subtitle, setSubtitle] = useState('Direct DRM-free master release.');
+  const [subtitle, setSubtitle] = useState('Direct DRM-free master listing.');
   const [description, setDescription] = useState('');
   const [priceBch, setPriceBch] = useState('0.00005');
   const [autoSpeed, setAutoSpeed] = useState<'instant' | 'next-block'>('instant');
@@ -68,7 +68,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [submitted, setSubmitted] = useState(false);
   const [working, setWorking] = useState(false);
-  const [workingLabel, setWorkingLabel] = useState('Publishing…');
+  const [workingLabel, setWorkingLabel] = useState('Adding listing…');
   const [publishError, setPublishError] = useState<string | null>(null);
   const [livePublish, setLivePublish] = useState<{
     listingId?: string;
@@ -99,8 +99,8 @@ export const PublishPage: React.FC<PublishPageProps> = ({
     try {
       const fileBytes = selectedFile
         ? new Uint8Array(await selectedFile.arrayBuffer())
-        : new TextEncoder().encode(`Hashwick release package: ${title} (${priceBch} BCH)\n`);
-      const fileName = selectedFile?.name ?? 'release-master.txt';
+        : new TextEncoder().encode(`Hashwick listing package: ${title} (${priceBch} BCH)\n`);
+      const fileName = selectedFile?.name ?? 'listing-master.txt';
       const priceSats = Math.max(2000, Math.round(Number(priceBch || '0.00005') * 1e8));
 
       // Path 1: Browser Seller Vault + Connected BCH Wallet (WizardConnect / WalletConnect — zero :4789 bridge!)
@@ -114,9 +114,9 @@ export const PublishPage: React.FC<PublishPageProps> = ({
         const prepared = await prepareListingFromBrowserVault({
           vault,
           title,
-          subtitle: subtitle.trim() || `DRM-free direct release (${fileName})`,
+          subtitle: subtitle.trim() || `DRM-free direct listing (${fileName})`,
           description:
-            description.trim() || `Direct DRM-free digital release anchored on Bitcoin Cash.`,
+            description.trim() || `Direct DRM-free digital listing anchored on Bitcoin Cash.`,
           category,
           priceSats,
           autoSpeed,
@@ -162,16 +162,16 @@ export const PublishPage: React.FC<PublishPageProps> = ({
 
       // Path 2: Local Dev Wallet Bridge fallback (when running `npm run dev:chipnet`)
       if (liveMode && hasDevWallet) {
-        setWorkingLabel('Publishing via local Chipnet dev wallet…');
+        setWorkingLabel('Adding listing via local Chipnet dev wallet…');
         let bin = '';
         for (let i = 0; i < fileBytes.length; i++) {
           bin += String.fromCharCode(fileBytes[i]);
         }
         const res = await publishListingLive({
           title,
-          subtitle: subtitle.trim() || `DRM-free direct release (${fileName})`,
+          subtitle: subtitle.trim() || `DRM-free direct listing (${fileName})`,
           description:
-            description.trim() || `Direct DRM-free digital release anchored on Bitcoin Cash.`,
+            description.trim() || `Direct DRM-free digital listing anchored on Bitcoin Cash.`,
           category,
           priceSats,
           autoSpeed,
@@ -236,7 +236,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
         </button>
         <div>
           <h1 className="font-wordmark text-2xl sm:text-3xl font-bold tracking-[-0.025em] text-[var(--hw-ink)]">
-            Publish a Release
+            Add listing
           </h1>
           <p className="mt-1 text-sm sm:text-base text-[var(--hw-ink-muted)]">
             Encrypt locally, sign with your creator key, and anchor on Bitcoin Cash.
@@ -248,7 +248,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
         <div className="max-w-2xl rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-6 sm:p-8 space-y-5">
           <div className="flex items-center gap-2.5 text-[var(--hw-verified)] font-bold text-lg">
             <CheckCircle2 className="h-5 w-5 shrink-0" />
-            {livePublish?.anchorTxId ? 'Published on Bitcoin Cash' : 'Preview Anchor Built'}
+            {livePublish?.anchorTxId ? 'Listing added to Bitcoin Cash' : 'Preview Anchor Built'}
           </div>
 
           {livePublish?.anchorTxId && (
@@ -313,7 +313,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
               onClick={() => setSubmitted(false)}
               className="rounded-xl px-4 py-2.5 text-sm font-medium border border-[var(--hw-border)] text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)] cursor-pointer"
             >
-              Publish Another
+              Add another listing
             </button>
           </div>
         </div>
@@ -325,7 +325,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
           {/* Left Form Column */}
           <div className="lg:col-span-7 space-y-6">
             <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-6 space-y-5">
-              <h2 className="text-sm font-semibold text-[var(--hw-ink)]">Release Details</h2>
+              <h2 className="text-sm font-semibold text-[var(--hw-ink)]">Listing Details</h2>
 
               <div className="grid grid-cols-1 sm:grid-cols-12 gap-4">
                 <div className="sm:col-span-8">
@@ -379,7 +379,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                   rows={3}
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
-                  placeholder="Optional release notes, tracklist, or license details…"
+                  placeholder="Optional listing notes, tracklist, or license details…"
                   className="w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-4 py-2.5 text-sm text-[var(--hw-ink)] placeholder:text-[var(--hw-ink-faint)] focus:outline-none focus:border-[var(--hw-accent)] resize-y"
                 />
               </div>
@@ -602,8 +602,8 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                     ? connectedWallet
                       ? 'Encrypt & Anchor via Wallet'
                       : hasDevWallet
-                        ? 'Encrypt & Publish Live'
-                        : 'Connect Wallet & Publish'
+                        ? 'Encrypt & Add Listing'
+                        : 'Connect Wallet & Add Listing'
                     : 'Encrypt & Preview'}
               </button>
             </div>

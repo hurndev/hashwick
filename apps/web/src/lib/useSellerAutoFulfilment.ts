@@ -192,7 +192,7 @@ export function useSellerAutoFulfilment({
           blocked.push({
             request,
             action: 'seal-offer',
-            message: `Master key (K_master) for "${request.listingId}" is not in this browser's Seller Vault. Import the keyfile used to publish it, then this request will be sealed automatically.`,
+            message: `Master key (K_master) for "${request.listingId}" is not in this browser's Seller Vault. Import the keyfile used to add it, then this request will be sealed automatically.`,
           });
         }
       } else if (request.status === 'funded' || request.status === 'waiting_confirm') {

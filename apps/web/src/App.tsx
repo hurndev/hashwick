@@ -86,7 +86,7 @@ function parseHashRoute(): AppRoute {
   if (clean === '/purchases') return { page: 'purchases' };
   if (clean === '/seller') return { page: 'seller' };
   if (clean === '/moderation') return { page: 'moderation' };
-  if (clean === '/publish') return { page: 'publish' };
+  if (clean === '/add-listing' || clean === '/publish') return { page: 'publish' };
   if (clean.startsWith('/listing/')) {
     const listingId = decodeURIComponent(clean.slice('/listing/'.length));
     if (listingId) {
@@ -111,7 +111,7 @@ function buildHashUrl(route: AppRoute): string {
     case 'moderation':
       return '#/moderation';
     case 'publish':
-      return '#/publish';
+      return '#/add-listing';
     case 'listing': {
       const base = `#/listing/${encodeURIComponent(route.listingId)}`;
       return route.swapId ? `${base}?swap=${encodeURIComponent(route.swapId)}` : base;
@@ -434,8 +434,8 @@ export const App: React.FC = () => {
               type="search"
               value={searchQuery}
               onChange={(e) => handleSearchChange(e.target.value)}
-              placeholder="Search releases and creators…"
-              aria-label="Search releases and creators"
+              placeholder="Search listings and creators…"
+              aria-label="Search listings and creators"
               className="hw-input w-full rounded-xl py-2 pl-10 pr-4 text-sm"
             />
           </div>
@@ -548,11 +548,11 @@ export const App: React.FC = () => {
             ) : initialLoading ? (
               <div className="py-20 flex flex-col items-center justify-center gap-3 text-sm text-[var(--hw-ink-muted)]">
                 <Loader2 className="h-6 w-6 animate-spin text-[var(--hw-accent)]" />
-                <span>Loading release from BCH indexer…</span>
+                <span>Loading listing from BCH indexer…</span>
               </div>
             ) : (
               <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-12 text-center space-y-4">
-                <h1 className="text-lg font-bold text-[var(--hw-ink)]">Release not found</h1>
+                <h1 className="text-lg font-bold text-[var(--hw-ink)]">Listing not found</h1>
                 <p className="text-sm text-[var(--hw-ink-muted)]">
                   The listing <code className="font-mono-code">{route.listingId}</code> is not in
                   the active catalog. If you already paid for it, check{' '}
@@ -680,7 +680,7 @@ export const App: React.FC = () => {
                 type="search"
                 value={searchQuery}
                 onChange={(e) => handleSearchChange(e.target.value)}
-                placeholder="Search releases, creators, domains…"
+                placeholder="Search listings, creators, domains…"
                 className="w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface)] pl-10 pr-4 py-2.5 text-sm text-[var(--hw-ink)] placeholder:text-[var(--hw-ink-faint)] focus:outline-none focus:border-[var(--hw-border-strong)]"
               />
             </div>
@@ -875,32 +875,31 @@ export const App: React.FC = () => {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-sm font-semibold uppercase tracking-[0.09em] text-[var(--hw-ink-faint)]">
                   {showSpotlight
-                    ? 'Recent Releases'
-                    : `Matching Releases (${filteredListings.length})`}
+                    ? 'Recent Listings'
+                    : `Matching Listings (${filteredListings.length})`}
                 </h2>
               </div>
 
               {catalog.length === 0 ? (
                 <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-10 sm:p-12 text-center space-y-3">
                   <p className="text-base font-semibold text-[var(--hw-ink)]">
-                    No releases published yet
+                    No listings yet
                   </p>
                   <p className="text-sm text-[var(--hw-ink-muted)] max-w-md mx-auto">
-                    This storefront indexer is live and empty. Connect a BCH wallet and publish the
-                    first release.
+                    This storefront is empty. Connect a BCH wallet and add the first listing.
                   </p>
                   <button
                     onClick={() => navigate({ page: 'publish' })}
                     className="mt-1 inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] transition-colors cursor-pointer"
                   >
                     <Plus className="h-4 w-4" />
-                    Publish a Release
+                    Add listing
                   </button>
                 </div>
               ) : gridListings.length === 0 ? (
                 <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-10 sm:p-12 text-center space-y-2">
                   <p className="text-sm font-medium text-[var(--hw-ink)]">
-                    No releases match those filters.
+                    No listings match those filters.
                   </p>
                   <button
                     onClick={() => {

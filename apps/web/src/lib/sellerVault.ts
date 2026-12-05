@@ -1,5 +1,5 @@
 // Browser-native self-custodial Seller Vault (zero BCH stored in browser).
-// Holds ML-DSA-65 creator identity, 0-balance BCH escrow claim keypair, per-release K_master,
+// Holds ML-DSA-65 creator identity, 0-balance BCH escrow claim keypair, per-listing K_master,
 // and active swap preimages `t` — enabling manual publishing, offer sealing, and escrow claiming
 // directly in the browser without any local Node.js bridge.
 
@@ -207,7 +207,7 @@ export function exportSellerVaultJson(vault: SellerVault): string {
       schema: 'hashwick.seller-vault.v1',
       exportedAt: new Date().toISOString(),
       warning:
-        'Keep this file private: it contains your ML-DSA-65 creator signing key, release master keys (K_master), and active swap preimages. No BCH wallet seed is stored here.',
+        'Keep this file private: it contains your ML-DSA-65 creator signing key, listing master keys (K_master), and active swap preimages. No BCH wallet seed is stored here.',
       vault,
     },
     null,
@@ -334,7 +334,7 @@ export async function prepareListingFromBrowserVault(params: {
   creatorName: string;
 }): Promise<BrowserPreparedListing> {
   if (!params.payoutAddress.trim()) {
-    throw new Error('Connect a BCH wallet or enter a payout address before publishing.');
+    throw new Error('Connect a BCH wallet or enter a payout address before adding a listing.');
   }
 
   // 1. Encrypt locally in WASM — K_master never leaves browser
@@ -359,7 +359,7 @@ export async function prepareListingFromBrowserVault(params: {
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-+|-+$/g, '')
-      .slice(0, 36) || 'release';
+      .slice(0, 36) || 'listing';
   const listingId = `${slug}-${Date.now().toString(36).slice(-4)}`;
 
   const body: BrowserPreparedListing['signedListing']['body'] = {
@@ -373,10 +373,10 @@ export async function prepareListingFromBrowserVault(params: {
     sellerBchPubkeyHex: params.vault.escrowClaimKey.publicKeyHex,
     payoutAddress: params.payoutAddress.trim(),
     title: params.title.trim(),
-    subtitle: params.subtitle.trim() || `DRM-free direct release (${params.fileName})`,
+    subtitle: params.subtitle.trim() || `DRM-free direct listing (${params.fileName})`,
     description:
       params.description.trim() ||
-      `Direct DRM-free digital release anchored on Bitcoin Cash.`,
+      `Direct DRM-free digital listing anchored on Bitcoin Cash.`,
     category: params.category,
     formatSummary: params.fileName.split('.').pop()?.toUpperCase() || 'ARCHIVE',
     contents: [params.fileName],
