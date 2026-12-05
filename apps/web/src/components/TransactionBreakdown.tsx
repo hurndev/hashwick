@@ -36,11 +36,26 @@ export const TransactionBreakdown: React.FC<TransactionBreakdownProps> = ({
   review,
   onClose,
 }) => {
+  React.useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [onClose]);
+
   return (
-    <section
-      className="overflow-hidden rounded-2xl border border-[var(--hw-border-strong)] bg-[var(--hw-surface)]"
-      aria-label="Transaction breakdown"
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm sm:p-6"
+      onClick={onClose}
     >
+      <section
+        role="dialog"
+        aria-modal="true"
+        className="max-h-[90vh] w-full max-w-5xl overflow-y-auto rounded-2xl border border-[var(--hw-border-strong)] bg-[var(--hw-surface)] shadow-2xl"
+        aria-label="Transaction breakdown"
+        onClick={(event) => event.stopPropagation()}
+      >
       <div className="flex items-start justify-between gap-4 border-b border-[var(--hw-border)] px-4 py-4 sm:px-5">
         <div>
           <div className="flex flex-wrap items-center gap-2">
@@ -180,6 +195,7 @@ export const TransactionBreakdown: React.FC<TransactionBreakdownProps> = ({
           final approval before signing.
         </p>
       </div>
-    </section>
+      </section>
+    </div>
   );
 };
