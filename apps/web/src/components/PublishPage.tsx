@@ -158,26 +158,36 @@ export const PublishPage: React.FC<PublishPageProps> = ({
           {livePublish?.anchorTxId && (
             <CopyableHash
               variant="box"
-              label="Anchor tx:"
+              label="Anchor tx"
               value={livePublish.anchorTxId}
+              defaultExpanded
+              expandable={false}
               valueClassName="text-[var(--hw-verified)]"
             />
           )}
 
-          <div className="rounded-xl bg-[var(--hw-bg)] border border-[var(--hw-border)] p-4 space-y-2.5 text-xs text-[var(--hw-ink-muted)]">
+          <div className="rounded-xl bg-[var(--hw-bg)] border border-[var(--hw-border)] p-4 space-y-3 text-xs text-[var(--hw-ink-muted)]">
             {livePublish && (
-              <CopyableHash
-                label="Archive SHA-256:"
-                value={livePublish.ciphertextSha256}
-                valueClassName="text-[var(--hw-ink)]"
-              />
+              <div className="space-y-1">
+                <div className="text-[var(--hw-ink-faint)]">Archive SHA-256</div>
+                <CopyableHash
+                  value={livePublish.ciphertextSha256}
+                  defaultExpanded
+                  expandable={false}
+                  valueClassName="text-[var(--hw-ink)]"
+                />
+              </div>
             )}
             {livePublish && (
-              <CopyableHash
-                label="Creator ID:"
-                value={livePublish.creatorId}
-                valueClassName="text-[var(--hw-verified)]"
-              />
+              <div className="space-y-1">
+                <div className="text-[var(--hw-ink-faint)]">Creator ID</div>
+                <CopyableHash
+                  value={livePublish.creatorId}
+                  defaultExpanded
+                  expandable={false}
+                  valueClassName="text-[var(--hw-verified)]"
+                />
+              </div>
             )}
             <div className="font-mono-code">
               <span className="text-[var(--hw-ink-faint)]">Delivery: </span>

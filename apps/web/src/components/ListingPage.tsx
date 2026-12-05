@@ -1017,11 +1017,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-sm font-semibold text-[var(--hw-ink)]">
                   <ShieldCheck className="h-4 w-4 text-[var(--hw-accent)] shrink-0" />
-                  <span>
-                    {liveSwap?.isOnChainChipnet
-                      ? 'Live BCH Atomic Escrow'
-                      : 'Atomic Escrow Checkout (Browser WASM Preview)'}
-                  </span>
+                  <span>{liveSwap?.isOnChainChipnet ? 'Checkout' : 'Checkout (Preview)'}</span>
                 </div>
                 <div className="flex items-center gap-3">
                   {liveSwap?.isOnChainChipnet && liveSwap.buyerPrivkeyHex && (
@@ -1165,6 +1161,8 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                     <CopyableHash
                       variant="box"
                       value={escrowAddressDisplay}
+                      defaultExpanded
+                      expandable={false}
                       valueClassName="text-[var(--hw-ink)]"
                     />
                     <div className="flex flex-wrap items-center gap-3 pt-0.5">
