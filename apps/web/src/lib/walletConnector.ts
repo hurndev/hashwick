@@ -28,6 +28,34 @@ export interface ConnectedWalletState {
   walletName: string;
 }
 
+export interface WalletTransactionReview {
+  inputs: Array<{
+    txid: string;
+    vout: number;
+    satoshis: number;
+    address: string;
+  }>;
+  outputs: Array<{
+    kind: 'escrow' | 'change' | 'fee' | 'data';
+    label: string;
+    description: string;
+    satoshis: number;
+    address?: string;
+  }>;
+  feeSats: number;
+  contract?: {
+    name: string;
+    summary: string;
+    rules: string[];
+  };
+}
+
+export interface PreparedWalletTransaction {
+  wcTx: ReturnType<typeof buildUnsignedFundWcTx>;
+  inputPaths: [number, PathName, number][];
+  review: WalletTransactionReview;
+}
+
 const WC_PROJECT_ID_STORAGE_KEY = 'hashwick.wc.projectId';
 
 export function getSavedWcProjectId(): string {
@@ -481,12 +509,12 @@ class BchWalletConnector {
   }
 
   /** 1-tap Buyer Checkout: fund a HashLockEscrow P2SH32 address from the connected BCH wallet. */
-  async fundEscrowWithConnectedWallet(params: {
+  async prepareEscrowFundingWithConnectedWallet(params: {
     escrowAddress: string;
     amountSats: number;
     listingTitle: string;
-    onSigned?: () => void;
-  }): Promise<{ txid: string; signedTransaction: string }> {
+    refundTimeoutBlocks: number;
+  }): Promise<PreparedWalletTransaction> {
     const { utxos, changeAddress } = await this.resolveWalletUtxos();
     const wcTx = buildUnsignedFundWcTx({
       walletAddress: changeAddress,
@@ -496,14 +524,78 @@ class BchWalletConnector {
       listingTitle: params.listingTitle,
     });
 
-    // Map each selected input back to its HD path (for WizardConnect)
     const inputPaths: [number, PathName, number][] = wcTx.transaction.inputs.map((inp, i) => {
       const txidHex = binToHex(inp.outpointTransactionHash);
       const match = utxos.find((u) => u.txid === txidHex && u.vout === inp.outpointIndex);
       return [i, match?.pathName ?? 'receive', match?.pathIndex ?? 0];
     });
 
-    return this.signAndBroadcastWcTx(wcTx, inputPaths, params.onSigned);
+    const inputs = wcTx.sourceOutputs.map((source, index) => {
+      const txid = binToHex(wcTx.transaction.inputs[index].outpointTransactionHash);
+      const match = utxos.find(
+        (utxo) => utxo.txid === txid && utxo.vout === source.outpointIndex,
+      );
+      return {
+        txid,
+        vout: source.outpointIndex,
+        satoshis: Number(source.valueSatoshis),
+        address: match?.address ?? changeAddress,
+      };
+    });
+    const totalOutputSats = wcTx.transaction.outputs.reduce(
+      (total, output) => total + Number(output.valueSatoshis),
+      0,
+    );
+    const totalInputSats = inputs.reduce((total, input) => total + input.satoshis, 0);
+    const review: WalletTransactionReview = {
+      inputs,
+      outputs: wcTx.transaction.outputs.map((output, index) =>
+        index === 0
+          ? {
+              kind: 'escrow',
+              label: 'HashLockEscrow',
+              description: 'Locked until the seller claims it or your refund becomes available',
+              satoshis: Number(output.valueSatoshis),
+              address: params.escrowAddress,
+            }
+          : {
+              kind: 'change',
+              label: 'Change back to you',
+              description: 'Unspent BCH returned to your wallet',
+              satoshis: Number(output.valueSatoshis),
+              address: changeAddress,
+            },
+      ),
+      feeSats: totalInputSats - totalOutputSats,
+      contract: {
+        name: 'HashLockEscrow',
+        summary: `This locks ${(params.amountSats / 1e8).toFixed(8).replace(/\.?0+$/, '')} BCH for “${params.listingTitle}”; it is not sent directly to the seller.`,
+        rules: [
+          'The seller can claim the BCH only by revealing the secret that unlocks your download.',
+          `If the seller does not claim it, you can recover your BCH after ${params.refundTimeoutBlocks} blocks.`,
+        ],
+      },
+    };
+    return { wcTx, inputPaths, review };
+  }
+
+  async signPreparedWalletTransaction(
+    prepared: PreparedWalletTransaction,
+    onSigned?: () => void,
+  ): Promise<{ txid: string; signedTransaction: string }> {
+    return this.signAndBroadcastWcTx(prepared.wcTx, prepared.inputPaths, onSigned);
+  }
+
+  /** 1-tap Buyer Checkout: fund a HashLockEscrow P2SH32 address from a connected BCH wallet. */
+  async fundEscrowWithConnectedWallet(params: {
+    escrowAddress: string;
+    amountSats: number;
+    listingTitle: string;
+    refundTimeoutBlocks: number;
+    onSigned?: () => void;
+  }): Promise<{ txid: string; signedTransaction: string }> {
+    const prepared = await this.prepareEscrowFundingWithConnectedWallet(params);
+    return this.signPreparedWalletTransaction(prepared, params.onSigned);
   }
 
   /** Seller Publish: sign & broadcast `OP_RETURN "HWK1"` anchor + storefront fee from connected BCH wallet. */

@@ -8,6 +8,7 @@ import {
   Clock,
   Download,
   FileKey2,
+  FileSearch,
   Flag,
   Globe,
   Hourglass,
@@ -49,10 +50,16 @@ import {
   type LivePurchaseRequest,
 } from '../lib/liveApi';
 import { bytesToHex, wasmCrypto } from '../lib/wasmCrypto';
-import { bchWalletConnector, type ConnectedWalletState } from '../lib/walletConnector';
+import {
+  bchWalletConnector,
+  type ConnectedWalletState,
+  type PreparedWalletTransaction,
+  type WalletTransactionReview,
+} from '../lib/walletConnector';
 import { CoverArt } from './CoverArt';
 import { CopyableHash } from './CopyableHash';
 import { QrCodeSvg } from './QrCodeSvg';
+import { TransactionBreakdown } from './TransactionBreakdown';
 
 interface ListingPageProps {
   listing: Listing;
@@ -125,6 +132,8 @@ export const ListingPage: React.FC<ListingPageProps> = ({
   const [wasmError, setWasmError] = useState<string | null>(null);
   const [payingBusy, setPayingBusy] = useState(false);
   const [paymentPhase, setPaymentPhase] = useState<'idle' | 'confirm' | 'submitting'>('idle');
+  const [transactionReview, setTransactionReview] = useState<WalletTransactionReview | null>(null);
+  const [reviewBusy, setReviewBusy] = useState(false);
   const [waitingConfirmReason, setWaitingConfirmReason] = useState<string | null>(
     resumeSwap?.lastNote ?? null,
   );
@@ -143,6 +152,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
 
   const unsealInFlightRef = useRef(false);
   const checkoutActiveRef = useRef(true);
+  const preparedFundingRef = useRef<PreparedWalletTransaction | null>(null);
 
   const { fulfillment } = listing;
   const escrowAddressDisplay = liveSwap?.escrowAddress ?? resumeSwap?.escrowAddress ?? '';
@@ -841,19 +851,53 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     }
   };
 
+  const handleReviewTransaction = async () => {
+    if (transactionReview) {
+      setTransactionReview(null);
+      return;
+    }
+    if (!liveSwap?.isOnChainChipnet || !connectedWallet) return;
+    setReviewBusy(true);
+    setWasmError(null);
+    try {
+      const prepared = await bchWalletConnector.prepareEscrowFundingWithConnectedWallet({
+        escrowAddress: liveSwap.escrowAddress,
+        amountSats: Math.round(listing.priceBch * 1e8),
+        listingTitle: listing.title,
+        refundTimeoutBlocks: fulfillment.refundTimeoutBlocks,
+      });
+      preparedFundingRef.current = prepared;
+      setTransactionReview(prepared.review);
+    } catch (err) {
+      setWasmError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setReviewBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    preparedFundingRef.current = null;
+    setTransactionReview(null);
+  }, [connectedWallet?.address, liveSwap?.escrowAddress]);
+
   const handleFundWithConnectedWallet = async () => {
     if (!liveSwap?.isOnChainChipnet || !connectedWallet) return;
     setPayingBusy(true);
     setPaymentPhase('confirm');
     setWasmError(null);
     try {
-      const amountSats = Math.round(listing.priceBch * 1e8);
-      const res = await bchWalletConnector.fundEscrowWithConnectedWallet({
-        escrowAddress: liveSwap.escrowAddress,
-        amountSats,
-        listingTitle: listing.title,
-        onSigned: () => setPaymentPhase('submitting'),
-      });
+      const prepared =
+        preparedFundingRef.current ??
+        (await bchWalletConnector.prepareEscrowFundingWithConnectedWallet({
+          escrowAddress: liveSwap.escrowAddress,
+          amountSats: Math.round(listing.priceBch * 1e8),
+          listingTitle: listing.title,
+          refundTimeoutBlocks: fulfillment.refundTimeoutBlocks,
+        }));
+      preparedFundingRef.current = prepared;
+      const res = await bchWalletConnector.signPreparedWalletTransaction(prepared, () =>
+        setPaymentPhase('submitting'),
+      );
       await completeAfterFunding(res.txid, 0);
     } catch (err) {
       setWasmError(err instanceof Error ? err.message : String(err));
@@ -989,6 +1033,8 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     setWaitingConfirmReason(null);
     setPayingBusy(false);
     setPaymentPhase('idle');
+    preparedFundingRef.current = null;
+    setTransactionReview(null);
   };
 
   const handleDownloadDecrypted = () => {
@@ -1328,7 +1374,8 @@ export const ListingPage: React.FC<ListingPageProps> = ({
               )}
 
               {stage === 'funding' && (
-                <div className="grid grid-cols-1 sm:grid-cols-12 gap-6 items-center pt-1">
+                <div className="space-y-4 pt-1">
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-6 items-center">
                   <div className="sm:col-span-4 flex justify-center">
                     <QrCodeSvg
                       value={
@@ -1374,9 +1421,27 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                             Waiting for your payment…
                           </div>
                           {connectedWallet && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => void handleReviewTransaction()}
+                                disabled={payingBusy || reviewBusy}
+                                className="inline-flex items-center gap-2 rounded-xl border border-[var(--hw-border-strong)] bg-[var(--hw-surface)] px-4 py-2.5 text-sm font-semibold text-[var(--hw-ink)] hover:border-[var(--hw-accent)] disabled:opacity-60 transition-colors cursor-pointer"
+                              >
+                                {reviewBusy ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : (
+                                  <FileSearch className="h-3.5 w-3.5" />
+                                )}
+                                {reviewBusy
+                                  ? 'Building review…'
+                                  : transactionReview
+                                    ? 'Hide review'
+                                    : 'Review transaction'}
+                              </button>
                             <button
                               onClick={() => void handleFundWithConnectedWallet()}
-                              disabled={payingBusy}
+                              disabled={payingBusy || reviewBusy}
                               className="inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-60 transition-colors cursor-pointer"
                             >
                               <Wallet className="h-3.5 w-3.5" />
@@ -1386,6 +1451,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                                   : `Confirm in ${connectedWallet.walletName}…`
                                 : `Pay with ${connectedWallet.walletName}`}
                             </button>
+                            </>
                           )}
                           {hasDevWallet && (
                             <button
@@ -1424,6 +1490,13 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                       </div>
                     )}
                   </div>
+                  </div>
+                  {transactionReview && (
+                    <TransactionBreakdown
+                      review={transactionReview}
+                      onClose={() => setTransactionReview(null)}
+                    />
+                  )}
                 </div>
               )}
 
