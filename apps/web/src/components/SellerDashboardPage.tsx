@@ -3,6 +3,8 @@ import {
   AlertTriangle,
   ArrowLeft,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Download,
   Flag,
   Hourglass,
@@ -11,7 +13,7 @@ import {
   Power,
   RefreshCw,
   Send,
-  Server,
+  Settings,
   ShieldAlert,
   ShieldCheck,
   Upload,
@@ -35,7 +37,6 @@ import {
   approveRequestFromBrowserVault,
   claimRequestFromBrowserVault,
   ensureSellerVault,
-  exportOutboundServerBundleJson,
   exportSellerVaultJson,
   importSellerVaultJson,
   loadSellerVault,
@@ -68,6 +69,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<DashTab>('orders');
   const [browserVault, setBrowserVault] = useState<SellerVault | null>(() => loadSellerVault());
+  const [vaultSettingsOpen, setVaultSettingsOpen] = useState(false);
   const [vaultInitBusy, setVaultInitBusy] = useState(false);
   const [payoutDraft, setPayoutDraft] = useState(
     () => loadSellerVault()?.payoutAddress || connectedWallet?.address || '',
@@ -137,7 +139,8 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
       payoutAddress: payoutDraft,
     });
     setBrowserVault(updated);
-    setStatusMessage('Seller Vault profile & payout address saved.');
+    setVaultSettingsOpen(false);
+    setStatusMessage('Seller profile & payout address saved.');
   };
 
   const downloadJsonFile = (filename: string, content: string) => {
@@ -310,7 +313,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
               Seller Dashboard
             </h1>
             <p className="mt-1 text-sm sm:text-base text-[var(--hw-ink-muted)]">
-              Toggle automatic instant delivery, seal manual offers, claim escrows, and moderate.
+              Approve purchase requests, claim funded escrows, and manage your seller profile.
             </p>
           </div>
         </div>
@@ -327,158 +330,189 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
         </button>
       </div>
 
-      {/* Browser Seller Vault Card (zero BCH stored in browser; zero CLI needed) */}
-      <div className="rounded-2xl border border-[var(--hw-border-strong)] bg-[var(--hw-surface)] p-5 space-y-4">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="space-y-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <ShieldCheck className="h-4 w-4 text-[var(--hw-verified)]" />
-              <span className="text-base font-bold text-[var(--hw-ink)]">
-                Browser Seller Vault
-              </span>
-              <span className="rounded-full px-2.5 py-0.5 font-mono-code text-xs font-semibold bg-[var(--hw-accent-soft)] text-[var(--hw-accent)]">
-                {browserVault
-                  ? `${Object.keys(browserVault.catalog).length} release${Object.keys(browserVault.catalog).length === 1 ? '' : 's'}`
-                  : 'Not initialized'}
-              </span>
-            </div>
-            <p className="text-sm text-[var(--hw-ink-muted)]">
-              Stores your creator identity, file encryption keys, and swap preimages locally in this
-              browser—zero BCH balance is held here.
-            </p>
-          </div>
+      {/* Compact Seller Identity Strip + Collapsible Settings */}
+      <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] overflow-hidden">
+        <div className="px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          {browserVault ? (
+            <>
+              <div className="min-w-0 space-y-1">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <ShieldCheck className="h-4 w-4 text-[var(--hw-verified)] shrink-0" />
+                  <span className="text-base font-bold text-[var(--hw-ink)] truncate">
+                    {browserVault.creatorName}
+                  </span>
+                  <span className="rounded-full px-2.5 py-0.5 font-mono-code text-xs font-medium bg-[var(--hw-surface-subtle)] text-[var(--hw-ink-muted)]">
+                    {Object.keys(browserVault.catalog).length} release
+                    {Object.keys(browserVault.catalog).length === 1 ? '' : 's'}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                  <CopyableHash
+                    label="ID:"
+                    value={browserVault.identity.creator_id}
+                    head={10}
+                    tail={6}
+                  />
+                  {browserVault.payoutAddress && (
+                    <CopyableHash
+                      label="Payout:"
+                      value={browserVault.payoutAddress}
+                      head={14}
+                      tail={6}
+                    />
+                  )}
+                </div>
+              </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {browserVault ? (
-              <>
-                <button
-                  onClick={() =>
-                    downloadJsonFile(
-                      `hashwick-seller-vault-${browserVault.identity.creator_id.slice(0, 10)}.json`,
-                      exportSellerVaultJson(browserVault),
-                    )
-                  }
-                  className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold border border-[var(--hw-border)] bg-[var(--hw-bg)] text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)] cursor-pointer"
-                >
-                  <Download className="h-3.5 w-3.5" />
-                  Backup Vault
-                </button>
-                <button
-                  onClick={() =>
-                    downloadJsonFile(
-                      `hashwick-instant-server-${browserVault.identity.creator_id.slice(0, 10)}.json`,
-                      exportOutboundServerBundleJson(browserVault),
-                    )
-                  }
-                  className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold border border-[var(--hw-border)] bg-[var(--hw-bg)] text-[var(--hw-ink)] hover:border-[var(--hw-accent)] cursor-pointer"
-                  title="Export keys & catalog bundle to run the optional lightweight 24/7 Instant server"
-                >
-                  <Server className="h-3.5 w-3.5 text-[var(--hw-accent)]" />
-                  Export for Instant Server
-                </button>
-              </>
-            ) : (
               <button
-                onClick={() => void handleCreateBrowserVault()}
-                disabled={vaultInitBusy}
-                className="inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-60 cursor-pointer"
+                type="button"
+                onClick={() => setVaultSettingsOpen((o) => !o)}
+                className={`inline-flex items-center justify-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold border transition-colors shrink-0 cursor-pointer ${
+                  vaultSettingsOpen
+                    ? 'border-[var(--hw-accent)] bg-[var(--hw-accent-soft)] text-[var(--hw-accent)]'
+                    : 'border-[var(--hw-border)] bg-[var(--hw-bg)] text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)]'
+                }`}
               >
-                {vaultInitBusy ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                <Settings className="h-3.5 w-3.5" />
+                Settings &amp; Backup
+                {vaultSettingsOpen ? (
+                  <ChevronUp className="h-3.5 w-3.5" />
                 ) : (
-                  <KeyRound className="h-3.5 w-3.5" />
+                  <ChevronDown className="h-3.5 w-3.5" />
                 )}
-                Create Browser Seller Vault
               </button>
-            )}
-
-            <label className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold border border-[var(--hw-border)] bg-[var(--hw-bg)] text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)] cursor-pointer">
-              <Upload className="h-3.5 w-3.5" />
-              Import Vault
-              <input
-                type="file"
-                accept="application/json,.json"
-                className="hidden"
-                onChange={(e) => {
-                  void handleImportVault(e.target.files?.[0] ?? null);
-                  e.target.value = '';
-                }}
-              />
-            </label>
-          </div>
+            </>
+          ) : (
+            <>
+              <div className="space-y-0.5">
+                <div className="text-sm font-bold text-[var(--hw-ink)]">
+                  No seller identity in this browser yet
+                </div>
+                <p className="text-sm text-[var(--hw-ink-muted)]">
+                  Create one to publish releases and approve orders, or import an existing keyfile.
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  onClick={() => void handleCreateBrowserVault()}
+                  disabled={vaultInitBusy}
+                  className="inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-60 cursor-pointer"
+                >
+                  {vaultInitBusy ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <KeyRound className="h-3.5 w-3.5" />
+                  )}
+                  Create Identity
+                </button>
+                <label className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold border border-[var(--hw-border)] bg-[var(--hw-bg)] text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)] cursor-pointer">
+                  <Upload className="h-3.5 w-3.5" />
+                  Import
+                  <input
+                    type="file"
+                    accept="application/json,.json"
+                    className="hidden"
+                    onChange={(e) => {
+                      void handleImportVault(e.target.files?.[0] ?? null);
+                      e.target.value = '';
+                    }}
+                  />
+                </label>
+              </div>
+            </>
+          )}
         </div>
 
-        {browserVault && (
-          <form
-            onSubmit={handleSaveVaultProfile}
-            className="grid grid-cols-1 md:grid-cols-12 gap-3 pt-2 border-t border-[var(--hw-border)] items-end"
-          >
-            <div className="md:col-span-4 space-y-1">
-              <div className="text-xs font-mono-code text-[var(--hw-ink-faint)] uppercase">
-                Creator ID
+        {browserVault && vaultSettingsOpen && (
+          <div className="border-t border-[var(--hw-border)] bg-[var(--hw-bg)]/50 px-5 py-5 space-y-5">
+            <form onSubmit={handleSaveVaultProfile} className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-medium text-[var(--hw-ink-muted)]">
+                    Creator Name
+                  </label>
+                  <input
+                    type="text"
+                    value={creatorNameDraft}
+                    onChange={(e) => setCreatorNameDraft(e.target.value)}
+                    className="w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface)] px-3.5 py-2.5 text-sm text-[var(--hw-ink)] focus:outline-none focus:border-[var(--hw-accent)]"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="block text-xs font-medium text-[var(--hw-ink-muted)]">
+                      BCH Payout Address
+                    </label>
+                    {connectedWallet && payoutDraft !== connectedWallet.address && (
+                      <button
+                        type="button"
+                        onClick={() => setPayoutDraft(connectedWallet.address)}
+                        className="text-xs text-[var(--hw-accent)] hover:underline cursor-pointer"
+                      >
+                        Use connected wallet
+                      </button>
+                    )}
+                    {!connectedWallet && onOpenWalletConnect && (
+                      <button
+                        type="button"
+                        onClick={onOpenWalletConnect}
+                        className="text-xs text-[var(--hw-accent)] hover:underline cursor-pointer"
+                      >
+                        Connect wallet
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="text"
+                    value={payoutDraft}
+                    onChange={(e) => setPayoutDraft(e.target.value)}
+                    placeholder="bchtest:q... or bitcoincash:q..."
+                    className="w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface)] px-3.5 py-2.5 font-mono-code text-xs text-[var(--hw-ink)] focus:outline-none focus:border-[var(--hw-accent)]"
+                  />
+                </div>
               </div>
-              <CopyableHash
-                value={browserVault.identity.creator_id}
-                head={12}
-                tail={8}
-                valueClassName="text-[var(--hw-ink)] font-semibold"
-              />
-            </div>
 
-            <div className="md:col-span-3 space-y-1">
-              <label className="block text-xs font-medium text-[var(--hw-ink-muted)]">
-                Creator Name
-              </label>
-              <input
-                type="text"
-                value={creatorNameDraft}
-                onChange={(e) => setCreatorNameDraft(e.target.value)}
-                className="w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-3 py-2 text-xs text-[var(--hw-ink)] focus:outline-none focus:border-[var(--hw-accent)]"
-              />
-            </div>
-
-            <div className="md:col-span-3 space-y-1">
-              <div className="flex items-center justify-between gap-2">
-                <label className="block text-xs font-medium text-[var(--hw-ink-muted)]">
-                  BCH Payout Address
-                </label>
-                {connectedWallet && payoutDraft !== connectedWallet.address && (
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[var(--hw-border)]">
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => setPayoutDraft(connectedWallet.address)}
-                    className="text-xs text-[var(--hw-accent)] hover:underline cursor-pointer"
+                    onClick={() =>
+                      downloadJsonFile(
+                        `hashwick-seller-keyfile-${browserVault.identity.creator_id.slice(0, 10)}.json`,
+                        exportSellerVaultJson(browserVault),
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold border border-[var(--hw-border)] bg-[var(--hw-surface)] text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)] cursor-pointer"
+                    title="Download your seller keyfile for backup or running an Instant server"
                   >
-                    Use wallet
+                    <Download className="h-3.5 w-3.5" />
+                    Export Keyfile
                   </button>
-                )}
-                {!connectedWallet && onOpenWalletConnect && (
-                  <button
-                    type="button"
-                    onClick={onOpenWalletConnect}
-                    className="text-xs text-[var(--hw-accent)] hover:underline cursor-pointer"
-                  >
-                    Connect wallet
-                  </button>
-                )}
-              </div>
-              <input
-                type="text"
-                value={payoutDraft}
-                onChange={(e) => setPayoutDraft(e.target.value)}
-                placeholder="bchtest:q... or bitcoincash:q..."
-                className="w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-3 py-2 font-mono-code text-xs text-[var(--hw-ink)] focus:outline-none focus:border-[var(--hw-accent)]"
-              />
-            </div>
+                  <label className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold border border-[var(--hw-border)] bg-[var(--hw-surface)] text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)] cursor-pointer">
+                    <Upload className="h-3.5 w-3.5" />
+                    Import Keyfile
+                    <input
+                      type="file"
+                      accept="application/json,.json"
+                      className="hidden"
+                      onChange={(e) => {
+                        void handleImportVault(e.target.files?.[0] ?? null);
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+                </div>
 
-            <div className="md:col-span-2">
-              <button
-                type="submit"
-                className="w-full rounded-xl px-3.5 py-2 text-xs font-bold bg-[var(--hw-ink)] text-[var(--hw-surface)] hover:opacity-90 cursor-pointer"
-              >
-                Save Profile
-              </button>
-            </div>
-          </form>
+                <button
+                  type="submit"
+                  className="rounded-xl px-4 py-2 text-xs font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] cursor-pointer"
+                >
+                  Save Changes
+                </button>
+              </div>
+            </form>
+          </div>
         )}
       </div>
 
