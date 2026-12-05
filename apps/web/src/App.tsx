@@ -1,11 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeft,
   ArrowUpRight,
   Clock,
   Globe,
   Hourglass,
   LayoutDashboard,
+  Loader2,
   Moon,
   Plus,
   RefreshCw,
@@ -29,10 +31,10 @@ import {
 } from './lib/liveApi';
 import { HashwickLogo, HashwickMark } from './components/Logo';
 import { CoverArt } from './components/CoverArt';
-import { ListingModal } from './components/ListingModal';
-import { PublishModal } from './components/PublishModal';
-import { PurchasesModal } from './components/PurchasesModal';
-import { SellerDashboardModal } from './components/SellerDashboardModal';
+import { ListingPage } from './components/ListingPage';
+import { PublishPage } from './components/PublishPage';
+import { PurchasesPage } from './components/PurchasesPage';
+import { SellerDashboardPage } from './components/SellerDashboardPage';
 
 const CATEGORIES: Category[] = [
   'All',
@@ -42,6 +44,48 @@ const CATEGORIES: Category[] = [
   'Datasets',
   'Audio & Samples',
 ];
+
+type AppRoute =
+  | { page: 'catalog' }
+  | { page: 'listing'; listingId: string; swapId?: string }
+  | { page: 'purchases' }
+  | { page: 'seller' }
+  | { page: 'publish' };
+
+function parseHashRoute(): AppRoute {
+  const raw = window.location.hash.replace(/^#/, '') || '/';
+  const [pathPart, queryPart] = raw.split('?');
+  const params = new URLSearchParams(queryPart ?? '');
+  const clean = pathPart.replace(/\/+$/, '') || '/';
+
+  if (clean === '/purchases') return { page: 'purchases' };
+  if (clean === '/seller') return { page: 'seller' };
+  if (clean === '/publish') return { page: 'publish' };
+  if (clean.startsWith('/listing/')) {
+    const listingId = decodeURIComponent(clean.slice('/listing/'.length));
+    if (listingId) {
+      return { page: 'listing', listingId, swapId: params.get('swap') ?? undefined };
+    }
+  }
+  return { page: 'catalog' };
+}
+
+function buildHashUrl(route: AppRoute): string {
+  switch (route.page) {
+    case 'catalog':
+      return '#/';
+    case 'purchases':
+      return '#/purchases';
+    case 'seller':
+      return '#/seller';
+    case 'publish':
+      return '#/publish';
+    case 'listing': {
+      const base = `#/listing/${encodeURIComponent(route.listingId)}`;
+      return route.swapId ? `${base}?swap=${encodeURIComponent(route.swapId)}` : base;
+    }
+  }
+}
 
 function buildFallbackListingFromSwap(swap: StoredBuyerSwap): Listing {
   const refundHours = Math.max(1, Math.round(swap.refundTimeoutBlocks / 6));
@@ -95,16 +139,11 @@ function buildFallbackListingFromSwap(swap: StoredBuyerSwap): Listing {
 
 export const App: React.FC = () => {
   const [darkMode, setDarkMode] = useState(true);
+  const [route, setRoute] = useState<AppRoute>(() => parseHashRoute());
   const [activeCategory, setActiveCategory] = useState<Category>('All');
   const [searchQuery, setSearchQuery] = useState('');
   const [onlyInstant, setOnlyInstant] = useState(false);
   const [onlyVerifiedDomain, setOnlyVerifiedDomain] = useState(false);
-
-  const [selectedListing, setSelectedListing] = useState<Listing | null>(null);
-  const [resumeSwap, setResumeSwap] = useState<StoredBuyerSwap | null>(null);
-  const [showPublish, setShowPublish] = useState(false);
-  const [showSellerDash, setShowSellerDash] = useState(false);
-  const [showPurchases, setShowPurchases] = useState(false);
 
   const [walletStatus, setWalletStatus] = useState<LiveWalletStatus | null>(null);
   const [chainStatus, setChainStatus] = useState<LiveChainStatus | null>(null);
@@ -118,6 +157,25 @@ export const App: React.FC = () => {
     void vaultVersion;
     return loadBuyerVault();
   }, [vaultVersion]);
+
+  const navigate = useCallback((next: AppRoute) => {
+    const nextHash = buildHashUrl(next);
+    if (window.location.hash !== nextHash) {
+      window.location.hash = nextHash;
+    } else {
+      setRoute(next);
+    }
+    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+  }, []);
+
+  useEffect(() => {
+    const onHashChange = () => {
+      setRoute(parseHashRoute());
+      window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
 
   const refreshLiveState = useCallback(async () => {
     setRefreshing(true);
@@ -199,11 +257,25 @@ export const App: React.FC = () => {
       ? filteredListings.filter((item) => item.id !== featuredListing.id)
       : filteredListings;
 
-  const handleResumeSwap = (swap: StoredBuyerSwap) => {
-    const matching = catalog.find((item) => item.id === swap.listingId);
-    setShowPurchases(false);
-    setResumeSwap(swap);
-    setSelectedListing(matching ?? buildFallbackListingFromSwap(swap));
+  // Resolve current listing & optional resumed swap for #/listing/<id>
+  const activeResumeSwap = useMemo(() => {
+    if (route.page !== 'listing' || !route.swapId) return null;
+    return buyerVault.swaps.find((s) => s.id === route.swapId) ?? null;
+  }, [route, buyerVault.swaps]);
+
+  const activeListing = useMemo(() => {
+    if (route.page !== 'listing') return null;
+    const found = catalog.find((item) => item.id === route.listingId);
+    if (found) return found;
+    if (activeResumeSwap) return buildFallbackListingFromSwap(activeResumeSwap);
+    return null;
+  }, [route, catalog, activeResumeSwap]);
+
+  const handleSearchChange = (value: string) => {
+    setSearchQuery(value);
+    if (route.page !== 'catalog' && value.trim()) {
+      navigate({ page: 'catalog' });
+    }
   };
 
   return (
@@ -267,7 +339,7 @@ export const App: React.FC = () => {
         </div>
       </div>
 
-      {/* Top Navigation */}
+      {/* Persistent Top Navigation */}
       <header className="sticky top-0 z-30 border-b border-[var(--hw-border)] bg-[var(--hw-bg)]/90 backdrop-blur-md">
         <div className="mx-auto max-w-6xl px-4 sm:px-6 h-16 flex items-center justify-between gap-2 sm:gap-4">
           <button
@@ -276,6 +348,7 @@ export const App: React.FC = () => {
               setSearchQuery('');
               setOnlyInstant(false);
               setOnlyVerifiedDomain(false);
+              navigate({ page: 'catalog' });
             }}
             className="cursor-pointer focus:outline-none shrink-0"
             aria-label="Hashwick home"
@@ -289,17 +362,21 @@ export const App: React.FC = () => {
             <input
               type="search"
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              onChange={(e) => handleSearchChange(e.target.value)}
               placeholder="Search releases, creators, domains…"
               className="w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface)] pl-10 pr-4 py-2 text-sm text-[var(--hw-ink)] placeholder:text-[var(--hw-ink-faint)] focus:outline-none focus:border-[var(--hw-border-strong)] transition-colors"
             />
           </div>
 
-          {/* Right actions */}
+          {/* Right page links */}
           <div className="flex items-center gap-1.5 sm:gap-2">
             <button
-              onClick={() => setShowPurchases(true)}
-              className="relative inline-flex items-center gap-1.5 rounded-xl px-2.5 sm:px-3 py-2 text-xs font-semibold border border-[var(--hw-border)] bg-[var(--hw-surface)] text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)] transition-colors cursor-pointer"
+              onClick={() => navigate({ page: 'purchases' })}
+              className={`relative inline-flex items-center gap-1.5 rounded-xl px-2.5 sm:px-3 py-2 text-xs font-semibold border transition-colors cursor-pointer ${
+                route.page === 'purchases'
+                  ? 'border-[var(--hw-verified)] bg-[var(--hw-verified-soft)] text-[var(--hw-verified)]'
+                  : 'border-[var(--hw-border)] bg-[var(--hw-surface)] text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)]'
+              }`}
               title="My Purchases, browser refund keys & recovery receipts"
             >
               <ShoppingBag className="h-3.5 w-3.5 text-[var(--hw-verified)]" />
@@ -320,9 +397,13 @@ export const App: React.FC = () => {
             <button
               onClick={() => {
                 void refreshLiveState();
-                setShowSellerDash(true);
+                navigate({ page: 'seller' });
               }}
-              className="relative inline-flex items-center gap-1.5 rounded-xl px-2.5 sm:px-3 py-2 text-xs font-semibold border border-[var(--hw-border)] bg-[var(--hw-surface)] text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)] transition-colors cursor-pointer"
+              className={`relative inline-flex items-center gap-1.5 rounded-xl px-2.5 sm:px-3 py-2 text-xs font-semibold border transition-colors cursor-pointer ${
+                route.page === 'seller'
+                  ? 'border-[var(--hw-accent)] bg-[var(--hw-accent-soft)] text-[var(--hw-accent)]'
+                  : 'border-[var(--hw-border)] bg-[var(--hw-surface)] text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)]'
+              }`}
               title="Seller Dashboard, Moderation Queue & PoP Reports"
             >
               <LayoutDashboard className="h-3.5 w-3.5 text-[var(--hw-accent)]" />
@@ -335,11 +416,15 @@ export const App: React.FC = () => {
             </button>
 
             <button
-              onClick={() => setShowPublish(true)}
-              className="inline-flex items-center gap-1.5 rounded-xl px-3 sm:px-3.5 py-2 text-xs font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] transition-colors cursor-pointer"
+              onClick={() => navigate({ page: 'publish' })}
+              className={`inline-flex items-center gap-1.5 rounded-xl px-3 sm:px-3.5 py-2 text-xs font-bold transition-colors cursor-pointer ${
+                route.page === 'publish'
+                  ? 'bg-[var(--hw-lime)] text-[var(--hw-lime-fg)]'
+                  : 'bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)]'
+              }`}
             >
               <Plus className="h-3.5 w-3.5" />
-              <span className="hidden xs:inline sm:inline">Publish</span>
+              <span>Publish</span>
             </button>
 
             <button
@@ -354,309 +439,391 @@ export const App: React.FC = () => {
         </div>
       </header>
 
-      <main className="flex-1 mx-auto w-full max-w-6xl px-4 sm:px-6 py-7 sm:py-10 space-y-8 sm:space-y-10">
-        {/* Clean Geometric Intro Strip */}
-        <section className="flex flex-col md:flex-row md:items-end justify-between gap-5 sm:gap-6 pb-7 sm:pb-8 border-b border-[var(--hw-border)]">
-          <div className="max-w-2xl space-y-2.5">
-            <h1 className="font-wordmark text-2xl sm:text-[2.15rem] font-bold leading-[1.15] tracking-[-0.03em] text-[var(--hw-ink)]">
-              The digital goods marketplace.
-            </h1>
-            <p className="text-sm sm:text-[15px] leading-relaxed text-[var(--hw-ink-muted)]">
-              Buy and sell DRM-free music, books, software, and datasets directly—settled atomically
-              on Bitcoin Cash with post-quantum proofs, browser-held refund keys, and a 0% sales
-              cut.
-            </p>
-          </div>
-
-          <div className="flex flex-wrap gap-2 text-[11px] font-mono-code text-[var(--hw-ink-muted)]">
-            <span className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--hw-border)] bg-[var(--hw-surface)] px-2.5 py-1.5">
-              <ShieldCheck className="h-3.5 w-3.5 text-[var(--hw-verified)]" />
-              PQ Sealed (ML-DSA + KKW ZK)
-            </span>
-            <span className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 font-semibold bg-[var(--hw-lime)] text-[var(--hw-lime-fg)]">
-              <Zap className="h-3.5 w-3.5" />
-              0% Sales Cut
-            </span>
-          </div>
-        </section>
-
-        {/* Mobile Search */}
-        <div className="md:hidden relative">
-          <Search className="h-4 w-4 text-[var(--hw-ink-faint)] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <input
-            type="search"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search releases, creators, domains…"
-            className="w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface)] pl-10 pr-4 py-2.5 text-sm text-[var(--hw-ink)] placeholder:text-[var(--hw-ink-faint)] focus:outline-none focus:border-[var(--hw-border-strong)]"
-          />
-        </div>
-
-        {/* Category & Filter Bar */}
-        <section className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0">
-            {CATEGORIES.map((cat) => {
-              const active = activeCategory === cat;
-              return (
-                <button
-                  key={cat}
-                  onClick={() => setActiveCategory(cat)}
-                  className={`whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-[var(--hw-ink)] text-[var(--hw-surface)]'
-                      : 'text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)] hover:bg-[var(--hw-surface-subtle)]'
-                  }`}
-                >
-                  {cat}
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <button
-              onClick={() => setOnlyInstant(!onlyInstant)}
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
-                onlyInstant
-                  ? 'border-[var(--hw-verified)] bg-[var(--hw-verified-soft)] text-[var(--hw-verified)]'
-                  : 'border-[var(--hw-border)] bg-[var(--hw-surface)] text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)]'
-              }`}
-              title="Only show sellers running an automated instant-delivery server"
-            >
-              <Zap className="h-3.5 w-3.5" />
-              Instant delivery
-            </button>
-            <button
-              onClick={() => setOnlyVerifiedDomain(!onlyVerifiedDomain)}
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
-                onlyVerifiedDomain
-                  ? 'border-[var(--hw-accent)] bg-[var(--hw-accent-soft)] text-[var(--hw-accent)]'
-                  : 'border-[var(--hw-border)] bg-[var(--hw-surface)] text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)]'
-              }`}
-            >
-              <Globe className="h-3.5 w-3.5" />
-              Verified domain
-            </button>
-          </div>
-        </section>
-
-        {/* Featured Spotlight */}
-        {showSpotlight && featuredListing && (
-          <section>
-            <article
-              onClick={() => {
-                setResumeSwap(null);
-                setSelectedListing(featuredListing);
-              }}
-              className="group grid grid-cols-1 md:grid-cols-12 rounded-2xl overflow-hidden border border-[var(--hw-border)] bg-[var(--hw-surface)] hover:border-[var(--hw-border-strong)] transition-all cursor-pointer"
-            >
-              <div className="md:col-span-6 aspect-[16/10] md:aspect-auto overflow-hidden">
-                <CoverArt
-                  variant={featuredListing.coverVariant}
-                  className="w-full h-full group-hover:scale-[1.02] transition-transform duration-500"
-                />
+      {/* Main Full-Page Router Content */}
+      <main className="flex-1 mx-auto w-full max-w-6xl px-4 sm:px-6 py-7 sm:py-10">
+        {route.page === 'listing' && (
+          <>
+            {activeListing ? (
+              <ListingPage
+                key={`${activeListing.id}:${activeResumeSwap?.id ?? 'fresh'}`}
+                listing={activeListing}
+                liveMode={isLiveBackend}
+                hasDevWallet={hasDevWallet}
+                defaultRefundAddress={buyerVault.defaultRefundAddress}
+                resumeSwap={activeResumeSwap}
+                onRefreshLive={refreshLiveState}
+                onVaultChange={() => setVaultVersion((v) => v + 1)}
+                onOpenSellerDash={() => {
+                  void refreshLiveState();
+                  navigate({ page: 'seller' });
+                }}
+                onBack={() => navigate({ page: 'catalog' })}
+              />
+            ) : initialLoading ? (
+              <div className="py-20 flex flex-col items-center justify-center gap-3 text-sm text-[var(--hw-ink-muted)]">
+                <Loader2 className="h-6 w-6 animate-spin text-[var(--hw-accent)]" />
+                <span>Loading release from BCH indexer…</span>
               </div>
-
-              <div className="md:col-span-6 p-5 sm:p-8 flex flex-col justify-between space-y-6">
-                <div className="space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <span className="font-mono-code uppercase tracking-[0.09em] text-[var(--hw-accent)] font-medium">
-                      Featured · {featuredListing.category}
-                    </span>
-                    <span
-                      className="inline-flex items-center gap-1 text-[var(--hw-verified)] font-medium"
-                      title={featuredListing.fulfillment.explanation}
-                    >
-                      <Zap className="h-3.5 w-3.5" />
-                      {featuredListing.fulfillment.badgeLabel} · auto-refund{' '}
-                      {featuredListing.fulfillment.refundAfterLabel}
-                    </span>
-                  </div>
-
-                  <h2 className="text-xl sm:text-[1.75rem] font-bold tracking-[-0.025em] leading-tight text-[var(--hw-ink)] group-hover:text-[var(--hw-accent)] transition-colors">
-                    {featuredListing.title}
-                  </h2>
-
-                  <p className="text-sm leading-relaxed text-[var(--hw-ink-muted)]">
-                    {featuredListing.subtitle}
-                  </p>
-
-                  <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
-                    <span className="font-medium text-[var(--hw-ink)]">
-                      {featuredListing.creatorName}
-                    </span>
-                    {featuredListing.verifiedDomain && (
-                      <span className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 bg-[var(--hw-verified-soft)] text-[var(--hw-verified)] text-[11px] font-medium">
-                        <Globe className="h-3 w-3" />
-                        {featuredListing.verifiedDomain}
-                      </span>
-                    )}
-                    {(featuredListing.defectReportCount ?? 0) > 0 && (
-                      <span className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 bg-[var(--hw-warning-soft)] text-[var(--hw-warning)] text-[11px] font-mono-code">
-                        <AlertTriangle className="h-3 w-3" />
-                        {featuredListing.defectReportCount} PoP report
-                      </span>
-                    )}
-                  </div>
-                </div>
-
-                <div className="space-y-3">
-                  <div className="font-mono-code text-[11px] text-[var(--hw-ink-faint)]">
-                    {featuredListing.fileSize} · {featuredListing.formatSummary}
-                  </div>
-                  <div className="pt-4 border-t border-[var(--hw-border)] flex flex-wrap items-center justify-between gap-4">
-                    <div className="flex items-center gap-2.5">
-                      <span className="inline-flex items-center rounded-full px-3 py-1 font-mono-code text-xs font-bold leading-none bg-[var(--hw-lime)] text-[var(--hw-lime-fg)]">
-                        {featuredListing.priceBch} BCH
-                      </span>
-                      <span className="font-mono-code text-xs text-[var(--hw-ink-muted)]">
-                        ≈ ${featuredListing.priceUsd.toFixed(2)}
-                      </span>
-                    </div>
-
-                    <span className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] group-hover:bg-[var(--hw-accent-hover)] transition-colors">
-                      Inspect &amp; Preview
-                      <ArrowUpRight className="h-3.5 w-3.5" />
-                    </span>
-                  </div>
+            ) : (
+              <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-12 text-center space-y-4">
+                <h1 className="text-lg font-bold text-[var(--hw-ink)]">Release not found</h1>
+                <p className="text-sm text-[var(--hw-ink-muted)]">
+                  The listing <code className="font-mono-code">{route.listingId}</code> is not in
+                  the active catalog. If you already paid for it, check{' '}
+                  <strong>Purchases</strong> to recover your download or refund.
+                </p>
+                <div className="flex items-center justify-center gap-3 pt-1">
+                  <button
+                    onClick={() => navigate({ page: 'catalog' })}
+                    className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] cursor-pointer"
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5" />
+                    Back to Marketplace
+                  </button>
+                  <button
+                    onClick={() => navigate({ page: 'purchases' })}
+                    className="rounded-xl px-4 py-2 text-xs font-semibold border border-[var(--hw-border)] bg-[var(--hw-bg)] text-[var(--hw-ink)] cursor-pointer"
+                  >
+                    Open Purchases
+                  </button>
                 </div>
               </div>
-            </article>
-          </section>
+            )}
+          </>
         )}
 
-        {/* Catalog Grid */}
-        <section className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-xs font-semibold uppercase tracking-[0.09em] text-[var(--hw-ink-faint)]">
-              {showSpotlight ? 'Recent Releases' : `Matching Releases (${filteredListings.length})`}
-            </h2>
-            <span className="font-mono-code text-[11px] text-[var(--hw-ink-faint)]">
-              Anchored on BCH · Indexed by {STOREFRONT_INFO.name}
-            </span>
-          </div>
+        {route.page === 'purchases' && (
+          <PurchasesPage
+            hasDevWallet={hasDevWallet}
+            onResumeSwap={(swap) =>
+              navigate({ page: 'listing', listingId: swap.listingId, swapId: swap.id })
+            }
+            onVaultChange={() => setVaultVersion((v) => v + 1)}
+            onRefreshLive={refreshLiveState}
+            onBack={() => navigate({ page: 'catalog' })}
+          />
+        )}
 
-          {gridListings.length === 0 ? (
-            <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-10 sm:p-12 text-center space-y-2">
-              <p className="text-sm font-medium text-[var(--hw-ink)]">
-                No releases match those filters.
-              </p>
-              <button
-                onClick={() => {
-                  setActiveCategory('All');
-                  setSearchQuery('');
-                  setOnlyInstant(false);
-                  setOnlyVerifiedDomain(false);
-                }}
-                className="text-xs font-medium text-[var(--hw-accent)] hover:underline cursor-pointer"
-              >
-                Clear filters
-              </button>
+        {route.page === 'seller' && (
+          <SellerDashboardPage
+            walletStatus={walletStatus}
+            orders={liveOrders}
+            onRefresh={refreshLiveState}
+            onBack={() => navigate({ page: 'catalog' })}
+          />
+        )}
+
+        {route.page === 'publish' && (
+          <PublishPage
+            liveMode={hasDevWallet}
+            onPublished={refreshLiveState}
+            onOpenListing={(listingId) => navigate({ page: 'listing', listingId })}
+            onBack={() => navigate({ page: 'catalog' })}
+          />
+        )}
+
+        {route.page === 'catalog' && (
+          <div className="space-y-8 sm:space-y-10">
+            {/* Clean Geometric Intro Strip */}
+            <section className="flex flex-col md:flex-row md:items-end justify-between gap-5 sm:gap-6 pb-7 sm:pb-8 border-b border-[var(--hw-border)]">
+              <div className="max-w-2xl space-y-2.5">
+                <h1 className="font-wordmark text-2xl sm:text-[2.15rem] font-bold leading-[1.15] tracking-[-0.03em] text-[var(--hw-ink)]">
+                  The digital goods marketplace.
+                </h1>
+                <p className="text-sm sm:text-[15px] leading-relaxed text-[var(--hw-ink-muted)]">
+                  Buy and sell DRM-free music, books, software, and datasets directly—settled
+                  atomically on Bitcoin Cash with post-quantum proofs, browser-held refund keys, and
+                  a 0% sales cut.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap gap-2 text-[11px] font-mono-code text-[var(--hw-ink-muted)]">
+                <span className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--hw-border)] bg-[var(--hw-surface)] px-2.5 py-1.5">
+                  <ShieldCheck className="h-3.5 w-3.5 text-[var(--hw-verified)]" />
+                  PQ Sealed (ML-DSA + KKW ZK)
+                </span>
+                <span className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 font-semibold bg-[var(--hw-lime)] text-[var(--hw-lime-fg)]">
+                  <Zap className="h-3.5 w-3.5" />
+                  0% Sales Cut
+                </span>
+              </div>
+            </section>
+
+            {/* Mobile Search */}
+            <div className="md:hidden relative">
+              <Search className="h-4 w-4 text-[var(--hw-ink-faint)] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => handleSearchChange(e.target.value)}
+                placeholder="Search releases, creators, domains…"
+                className="w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface)] pl-10 pr-4 py-2.5 text-sm text-[var(--hw-ink)] placeholder:text-[var(--hw-ink-faint)] focus:outline-none focus:border-[var(--hw-border-strong)]"
+              />
             </div>
-          ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5 sm:gap-6">
-              {gridListings.map((item) => (
-                <article
-                  key={item.id}
-                  onClick={() => {
-                    setResumeSwap(null);
-                    setSelectedListing(item);
-                  }}
-                  className="group flex flex-col rounded-2xl overflow-hidden border border-[var(--hw-border)] bg-[var(--hw-surface)] hover:border-[var(--hw-border-strong)] hover:-translate-y-0.5 transition-all cursor-pointer"
+
+            {/* Category & Filter Bar */}
+            <section className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0">
+                {CATEGORIES.map((cat) => {
+                  const active = activeCategory === cat;
+                  return (
+                    <button
+                      key={cat}
+                      onClick={() => setActiveCategory(cat)}
+                      className={`whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-[var(--hw-ink)] text-[var(--hw-surface)]'
+                          : 'text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)] hover:bg-[var(--hw-surface-subtle)]'
+                      }`}
+                    >
+                      {cat}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  onClick={() => setOnlyInstant(!onlyInstant)}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                    onlyInstant
+                      ? 'border-[var(--hw-verified)] bg-[var(--hw-verified-soft)] text-[var(--hw-verified)]'
+                      : 'border-[var(--hw-border)] bg-[var(--hw-surface)] text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)]'
+                  }`}
+                  title="Only show sellers running an automated instant-delivery server"
                 >
-                  <div className="relative aspect-[4/3] overflow-hidden border-b border-[var(--hw-border)]">
+                  <Zap className="h-3.5 w-3.5" />
+                  Instant delivery
+                </button>
+                <button
+                  onClick={() => setOnlyVerifiedDomain(!onlyVerifiedDomain)}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                    onlyVerifiedDomain
+                      ? 'border-[var(--hw-accent)] bg-[var(--hw-accent-soft)] text-[var(--hw-accent)]'
+                      : 'border-[var(--hw-border)] bg-[var(--hw-surface)] text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)]'
+                  }`}
+                >
+                  <Globe className="h-3.5 w-3.5" />
+                  Verified domain
+                </button>
+              </div>
+            </section>
+
+            {/* Featured Spotlight */}
+            {showSpotlight && featuredListing && (
+              <section>
+                <article
+                  onClick={() => navigate({ page: 'listing', listingId: featuredListing.id })}
+                  className="group grid grid-cols-1 md:grid-cols-12 rounded-2xl overflow-hidden border border-[var(--hw-border)] bg-[var(--hw-surface)] hover:border-[var(--hw-border-strong)] transition-all cursor-pointer"
+                >
+                  <div className="md:col-span-6 aspect-[16/10] md:aspect-auto overflow-hidden">
                     <CoverArt
-                      variant={item.coverVariant}
-                      className="w-full h-full group-hover:scale-[1.03] transition-transform duration-500"
+                      variant={featuredListing.coverVariant}
+                      className="w-full h-full group-hover:scale-[1.02] transition-transform duration-500"
                     />
-                    <span className="absolute top-3 left-3 rounded-md bg-black/70 backdrop-blur-sm px-2 py-0.5 text-[10px] font-medium text-white">
-                      {item.category}
-                    </span>
-                    {(item.defectReportCount ?? 0) > 0 && (
-                      <span className="absolute top-3 right-3 inline-flex items-center gap-1 rounded-md bg-black/80 backdrop-blur-sm px-2 py-0.5 text-[10px] font-mono-code font-semibold text-[var(--hw-warning)]">
-                        <AlertTriangle className="h-3 w-3" />
-                        {item.defectReportCount}
-                      </span>
-                    )}
                   </div>
 
-                  <div className="p-5 flex-1 flex flex-col justify-between gap-4">
-                    <div className="space-y-2">
-                      <h3 className="font-semibold text-[15px] leading-snug text-[var(--hw-ink)] group-hover:text-[var(--hw-accent)] transition-colors">
-                        {item.title}
-                      </h3>
-
-                      <div className="flex items-center gap-2 text-xs min-w-0">
-                        <span className="font-medium text-[var(--hw-ink-muted)] truncate">
-                          {item.creatorName}
+                  <div className="md:col-span-6 p-5 sm:p-8 flex flex-col justify-between space-y-6">
+                    <div className="space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span className="font-mono-code uppercase tracking-[0.09em] text-[var(--hw-accent)] font-medium">
+                          Featured · {featuredListing.category}
                         </span>
-                        {item.verifiedDomain ? (
-                          <span className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 bg-[var(--hw-verified-soft)] text-[var(--hw-verified)] text-[11px] font-medium shrink-0">
-                            <Globe className="h-2.5 w-2.5" />
-                            {item.verifiedDomain}
+                        <span
+                          className="inline-flex items-center gap-1 text-[var(--hw-verified)] font-medium"
+                          title={featuredListing.fulfillment.explanation}
+                        >
+                          <Zap className="h-3.5 w-3.5" />
+                          {featuredListing.fulfillment.badgeLabel} · auto-refund{' '}
+                          {featuredListing.fulfillment.refundAfterLabel}
+                        </span>
+                      </div>
+
+                      <h2 className="text-xl sm:text-[1.75rem] font-bold tracking-[-0.025em] leading-tight text-[var(--hw-ink)] group-hover:text-[var(--hw-accent)] transition-colors">
+                        {featuredListing.title}
+                      </h2>
+
+                      <p className="text-sm leading-relaxed text-[var(--hw-ink-muted)]">
+                        {featuredListing.subtitle}
+                      </p>
+
+                      <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
+                        <span className="font-medium text-[var(--hw-ink)]">
+                          {featuredListing.creatorName}
+                        </span>
+                        {featuredListing.verifiedDomain && (
+                          <span className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 bg-[var(--hw-verified-soft)] text-[var(--hw-verified)] text-[11px] font-medium">
+                            <Globe className="h-3 w-3" />
+                            {featuredListing.verifiedDomain}
                           </span>
-                        ) : (
-                          <span className="font-mono-code text-[10px] text-[var(--hw-ink-faint)] shrink-0">
-                            {item.creatorId.slice(0, 10)}…
+                        )}
+                        {(featuredListing.defectReportCount ?? 0) > 0 && (
+                          <span className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 bg-[var(--hw-warning-soft)] text-[var(--hw-warning)] text-[11px] font-mono-code">
+                            <AlertTriangle className="h-3 w-3" />
+                            {featuredListing.defectReportCount} PoP report
                           </span>
                         )}
                       </div>
-
-                      <p className="text-xs leading-relaxed text-[var(--hw-ink-muted)] line-clamp-2 pt-0.5">
-                        {item.subtitle}
-                      </p>
                     </div>
 
                     <div className="space-y-3">
-                      <div className="font-mono-code text-[11px] text-[var(--hw-ink-faint)] truncate">
-                        {item.fileSize} · {item.formatSummary}
+                      <div className="font-mono-code text-[11px] text-[var(--hw-ink-faint)]">
+                        {featuredListing.fileSize} · {featuredListing.formatSummary}
                       </div>
-
-                      <div className="pt-3 border-t border-[var(--hw-border)] flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <span className="inline-flex items-center rounded-full px-2.5 py-1 font-mono-code text-xs font-bold leading-none bg-[var(--hw-lime)] text-[var(--hw-lime-fg)]">
-                            {item.priceBch} BCH
+                      <div className="pt-4 border-t border-[var(--hw-border)] flex flex-wrap items-center justify-between gap-4">
+                        <div className="flex items-center gap-2.5">
+                          <span className="inline-flex items-center rounded-full px-3 py-1 font-mono-code text-xs font-bold leading-none bg-[var(--hw-lime)] text-[var(--hw-lime-fg)]">
+                            {featuredListing.priceBch} BCH
                           </span>
-                          <span className="font-mono-code text-[11px] text-[var(--hw-ink-muted)]">
-                            ${item.priceUsd.toFixed(2)}
+                          <span className="font-mono-code text-xs text-[var(--hw-ink-muted)]">
+                            ≈ ${featuredListing.priceUsd.toFixed(2)}
                           </span>
                         </div>
 
-                        {item.fulfillment.kind === 'instant' && (
-                          <span
-                            className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 bg-[var(--hw-verified-soft)] text-[var(--hw-verified)] font-mono-code text-[11px] font-semibold leading-none shrink-0"
-                            title={item.fulfillment.explanation}
-                          >
-                            <Zap className="h-3 w-3" />
-                            {item.fulfillment.badgeLabel}
-                          </span>
-                        )}
-                        {item.fulfillment.kind === 'next-block' && (
-                          <span
-                            className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 bg-[var(--hw-accent-soft)] text-[var(--hw-accent)] font-mono-code text-[11px] font-semibold leading-none shrink-0"
-                            title={item.fulfillment.explanation}
-                          >
-                            <Clock className="h-3 w-3" />
-                            {item.fulfillment.badgeLabel}
-                          </span>
-                        )}
-                        {item.fulfillment.kind === 'manual' && (
-                          <span
-                            className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 bg-[var(--hw-warning-soft)] text-[var(--hw-warning)] font-mono-code text-[11px] font-semibold leading-none shrink-0"
-                            title={item.fulfillment.explanation}
-                          >
-                            <Hourglass className="h-3 w-3" />
-                            {item.fulfillment.badgeLabel}
-                          </span>
-                        )}
+                        <span className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] group-hover:bg-[var(--hw-accent-hover)] transition-colors">
+                          Inspect &amp; Preview
+                          <ArrowUpRight className="h-3.5 w-3.5" />
+                        </span>
                       </div>
                     </div>
                   </div>
                 </article>
-              ))}
-            </div>
-          )}
-        </section>
+              </section>
+            )}
+
+            {/* Catalog Grid */}
+            <section className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-xs font-semibold uppercase tracking-[0.09em] text-[var(--hw-ink-faint)]">
+                  {showSpotlight
+                    ? 'Recent Releases'
+                    : `Matching Releases (${filteredListings.length})`}
+                </h2>
+                <span className="font-mono-code text-[11px] text-[var(--hw-ink-faint)]">
+                  Anchored on BCH · Indexed by {STOREFRONT_INFO.name}
+                </span>
+              </div>
+
+              {gridListings.length === 0 ? (
+                <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-10 sm:p-12 text-center space-y-2">
+                  <p className="text-sm font-medium text-[var(--hw-ink)]">
+                    No releases match those filters.
+                  </p>
+                  <button
+                    onClick={() => {
+                      setActiveCategory('All');
+                      setSearchQuery('');
+                      setOnlyInstant(false);
+                      setOnlyVerifiedDomain(false);
+                    }}
+                    className="text-xs font-medium text-[var(--hw-accent)] hover:underline cursor-pointer"
+                  >
+                    Clear filters
+                  </button>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5 sm:gap-6">
+                  {gridListings.map((item) => (
+                    <article
+                      key={item.id}
+                      onClick={() => navigate({ page: 'listing', listingId: item.id })}
+                      className="group flex flex-col rounded-2xl overflow-hidden border border-[var(--hw-border)] bg-[var(--hw-surface)] hover:border-[var(--hw-border-strong)] hover:-translate-y-0.5 transition-all cursor-pointer"
+                    >
+                      <div className="relative aspect-[4/3] overflow-hidden border-b border-[var(--hw-border)]">
+                        <CoverArt
+                          variant={item.coverVariant}
+                          className="w-full h-full group-hover:scale-[1.03] transition-transform duration-500"
+                        />
+                        <span className="absolute top-3 left-3 rounded-md bg-black/70 backdrop-blur-sm px-2 py-0.5 text-[10px] font-medium text-white">
+                          {item.category}
+                        </span>
+                        {(item.defectReportCount ?? 0) > 0 && (
+                          <span className="absolute top-3 right-3 inline-flex items-center gap-1 rounded-md bg-black/80 backdrop-blur-sm px-2 py-0.5 text-[10px] font-mono-code font-semibold text-[var(--hw-warning)]">
+                            <AlertTriangle className="h-3 w-3" />
+                            {item.defectReportCount}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="p-5 flex-1 flex flex-col justify-between gap-4">
+                        <div className="space-y-2">
+                          <h3 className="font-semibold text-[15px] leading-snug text-[var(--hw-ink)] group-hover:text-[var(--hw-accent)] transition-colors">
+                            {item.title}
+                          </h3>
+
+                          <div className="flex items-center gap-2 text-xs min-w-0">
+                            <span className="font-medium text-[var(--hw-ink-muted)] truncate">
+                              {item.creatorName}
+                            </span>
+                            {item.verifiedDomain ? (
+                              <span className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 bg-[var(--hw-verified-soft)] text-[var(--hw-verified)] text-[11px] font-medium shrink-0">
+                                <Globe className="h-2.5 w-2.5" />
+                                {item.verifiedDomain}
+                              </span>
+                            ) : (
+                              <span className="font-mono-code text-[10px] text-[var(--hw-ink-faint)] shrink-0">
+                                {item.creatorId.slice(0, 10)}…
+                              </span>
+                            )}
+                          </div>
+
+                          <p className="text-xs leading-relaxed text-[var(--hw-ink-muted)] line-clamp-2 pt-0.5">
+                            {item.subtitle}
+                          </p>
+                        </div>
+
+                        <div className="space-y-3">
+                          <div className="font-mono-code text-[11px] text-[var(--hw-ink-faint)] truncate">
+                            {item.fileSize} · {item.formatSummary}
+                          </div>
+
+                          <div className="pt-3 border-t border-[var(--hw-border)] flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <span className="inline-flex items-center rounded-full px-2.5 py-1 font-mono-code text-xs font-bold leading-none bg-[var(--hw-lime)] text-[var(--hw-lime-fg)]">
+                                {item.priceBch} BCH
+                              </span>
+                              <span className="font-mono-code text-[11px] text-[var(--hw-ink-muted)]">
+                                ${item.priceUsd.toFixed(2)}
+                              </span>
+                            </div>
+
+                            {item.fulfillment.kind === 'instant' && (
+                              <span
+                                className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 bg-[var(--hw-verified-soft)] text-[var(--hw-verified)] font-mono-code text-[11px] font-semibold leading-none shrink-0"
+                                title={item.fulfillment.explanation}
+                              >
+                                <Zap className="h-3 w-3" />
+                                {item.fulfillment.badgeLabel}
+                              </span>
+                            )}
+                            {item.fulfillment.kind === 'next-block' && (
+                              <span
+                                className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 bg-[var(--hw-accent-soft)] text-[var(--hw-accent)] font-mono-code text-[11px] font-semibold leading-none shrink-0"
+                                title={item.fulfillment.explanation}
+                              >
+                                <Clock className="h-3 w-3" />
+                                {item.fulfillment.badgeLabel}
+                              </span>
+                            )}
+                            {item.fulfillment.kind === 'manual' && (
+                              <span
+                                className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 bg-[var(--hw-warning-soft)] text-[var(--hw-warning)] font-mono-code text-[11px] font-semibold leading-none shrink-0"
+                                title={item.fulfillment.explanation}
+                              >
+                                <Hourglass className="h-3 w-3" />
+                                {item.fulfillment.badgeLabel}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              )}
+            </section>
+          </div>
+        )}
       </main>
 
       {/* Understated Storefront Indexer Footer */}
@@ -682,52 +849,6 @@ export const App: React.FC = () => {
           </div>
         </div>
       </footer>
-
-      {selectedListing && (
-        <ListingModal
-          listing={selectedListing}
-          liveMode={isLiveBackend}
-          hasDevWallet={hasDevWallet}
-          defaultRefundAddress={buyerVault.defaultRefundAddress}
-          resumeSwap={resumeSwap}
-          onRefreshLive={refreshLiveState}
-          onVaultChange={() => setVaultVersion((v) => v + 1)}
-          onOpenSellerDash={() => {
-            setSelectedListing(null);
-            setResumeSwap(null);
-            void refreshLiveState();
-            setShowSellerDash(true);
-          }}
-          onClose={() => {
-            setSelectedListing(null);
-            setResumeSwap(null);
-          }}
-        />
-      )}
-      {showPublish && (
-        <PublishModal
-          liveMode={hasDevWallet}
-          onPublished={refreshLiveState}
-          onClose={() => setShowPublish(false)}
-        />
-      )}
-      {showSellerDash && (
-        <SellerDashboardModal
-          walletStatus={walletStatus}
-          orders={liveOrders}
-          onRefresh={refreshLiveState}
-          onClose={() => setShowSellerDash(false)}
-        />
-      )}
-      {showPurchases && (
-        <PurchasesModal
-          hasDevWallet={hasDevWallet}
-          onResumeSwap={handleResumeSwap}
-          onVaultChange={() => setVaultVersion((v) => v + 1)}
-          onRefreshLive={refreshLiveState}
-          onClose={() => setShowPurchases(false)}
-        />
-      )}
     </div>
   );
 };

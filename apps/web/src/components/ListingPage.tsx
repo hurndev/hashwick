@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeft,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -49,7 +50,7 @@ import { bytesToHex, wasmCrypto, type WasmSealedEnvelope } from '../lib/wasmCryp
 import { CoverArt } from './CoverArt';
 import { QrCodeSvg } from './QrCodeSvg';
 
-interface ListingModalProps {
+interface ListingPageProps {
   listing: Listing;
   liveMode?: boolean;
   hasDevWallet?: boolean;
@@ -58,7 +59,7 @@ interface ListingModalProps {
   onRefreshLive?: () => Promise<void>;
   onVaultChange?: () => void;
   onOpenSellerDash?: () => void;
-  onClose: () => void;
+  onBack: () => void;
 }
 
 type CheckoutStage =
@@ -94,7 +95,7 @@ interface LiveSwapArtifacts {
   decryptedText?: string;
 }
 
-export const ListingModal: React.FC<ListingModalProps> = ({
+export const ListingPage: React.FC<ListingPageProps> = ({
   listing,
   liveMode = false,
   hasDevWallet = false,
@@ -103,7 +104,7 @@ export const ListingModal: React.FC<ListingModalProps> = ({
   onRefreshLive,
   onVaultChange,
   onOpenSellerDash,
-  onClose,
+  onBack,
 }) => {
   const [stage, setStage] = useState<CheckoutStage>(resumeSwap ? resumeSwap.status : 'browse');
   const [showProofs, setShowProofs] = useState(false);
@@ -184,7 +185,7 @@ export const ListingModal: React.FC<ListingModalProps> = ({
     [fulfillment.kind, fulfillment.refundTimeoutBlocks, listing, onVaultChange],
   );
 
-  // Hydrate resumed swap from browser vault (including downloading ciphertext if needed)
+  // Hydrate resumed swap from browser vault
   useEffect(() => {
     if (!resumeSwap) return;
     let cancelled = false;
@@ -230,14 +231,6 @@ export const ListingModal: React.FC<ListingModalProps> = ({
       cancelled = true;
     };
   }, [resumeSwap]);
-
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose]);
 
   useEffect(() => {
     if (playingTrack === null) return;
@@ -299,7 +292,6 @@ export const ListingModal: React.FC<ListingModalProps> = ({
             signedOffer = data.offer;
           }
 
-          // Verify real 128-bit PQ KKW pi_wrap proof locally in browser WASM!
           const t0 = performance.now();
           const verified = await wasmCrypto.verifyWrap({
             hTHex: signedOffer.body.hashLockHex,
@@ -312,11 +304,9 @@ export const ListingModal: React.FC<ListingModalProps> = ({
             throw new Error('Seller PQ pi_wrap proof failed verification!');
           }
 
-          // Derive self-custodial per-swap buyer keypair directly in the browser!
           const vault = loadBuyerVault();
           const buyerKp = await deriveBuyerSwapKeypair(vault.seedHex, signedOffer.body.offerId);
 
-          // Compute exact deterministic P2SH32 HashLockEscrow address using browser buyer pubkey
           const addrJson = await computeEscrowAddressLive({
             buyerPubkeyHex: buyerKp.publicKeyHex,
             sellerPubkeyHex: signedOffer.body.sellerBchPubkeyHex,
@@ -324,7 +314,6 @@ export const ListingModal: React.FC<ListingModalProps> = ({
             refundTimeoutBlocks: signedOffer.body.refundTimeoutBlocks,
           });
 
-          // Download real encrypted ciphertext C from mirror
           const ctResp = await fetch(listing.protocol.ipfsCid);
           if (!ctResp.ok) {
             throw new Error(`Could not download encrypted archive from mirror (${ctResp.status})`);
@@ -354,7 +343,7 @@ export const ListingModal: React.FC<ListingModalProps> = ({
           return;
         }
 
-        // Standalone browser-WASM preview mode (when backend isn't running)
+        // Standalone browser-WASM preview mode
         const samplePayload = new TextEncoder().encode(
           [
             `Hashwick Verified Digital Good — ${listing.title}`,
@@ -423,7 +412,6 @@ export const ListingModal: React.FC<ListingModalProps> = ({
     };
   }, [stage, listing, liveMode, fulfillment.usesServer, persistSwap]);
 
-  // Attempt automated seller daemon claim (handles HTTP 202 unconfirmed-parent / 1-conf waiting cleanly!)
   const requestAutomatedClaim = useCallback(
     async (swap: LiveSwapArtifacts, fundTxId: string, fundVout = 0) => {
       if (!swap.isOnChainChipnet || !listing.protocol.daemonEndpoint) return;
@@ -546,7 +534,6 @@ export const ListingModal: React.FC<ListingModalProps> = ({
     ],
   );
 
-  // Auto-retry daemon claim every 10s when waiting for 1 block confirmation (e.g. unconfirmed parent input!)
   useEffect(() => {
     if (
       stage !== 'waiting_confirm' ||
@@ -562,7 +549,6 @@ export const ListingModal: React.FC<ListingModalProps> = ({
     return () => window.clearInterval(timer);
   }, [stage, liveSwap, fulfillment.usesServer, requestAutomatedClaim]);
 
-  // Poll escrow confirmation depth & refund eligibility during waiting_confirm / settling
   useEffect(() => {
     if (
       (stage !== 'settling' && stage !== 'waiting_confirm') ||
@@ -586,9 +572,14 @@ export const ListingModal: React.FC<ListingModalProps> = ({
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [stage, liveSwap?.isOnChainChipnet, liveSwap?.escrowAddress, liveSwap?.fundTxId, fulfillment.refundTimeoutBlocks]);
+  }, [
+    stage,
+    liveSwap?.isOnChainChipnet,
+    liveSwap?.escrowAddress,
+    liveSwap?.fundTxId,
+    fulfillment.refundTimeoutBlocks,
+  ]);
 
-  // Poll indexer for manual order claim when in live manual waiting stage
   useEffect(() => {
     if (stage !== 'settling' || !liveSwap?.isOnChainChipnet || !liveSwap.orderId) return;
     let cancelled = false;
@@ -625,7 +616,6 @@ export const ListingModal: React.FC<ListingModalProps> = ({
     };
   }, [stage, liveSwap, listing.id, onRefreshLive, persistSwap]);
 
-  // Unwrap K_master & decrypt archive via WASM as soon as we enter `unlocked`
   useEffect(() => {
     if (
       stage !== 'unlocked' ||
@@ -673,7 +663,6 @@ export const ListingModal: React.FC<ListingModalProps> = ({
     };
   }, [stage, liveSwap]);
 
-  // Auto-advance settling ONLY in standalone preview mode for automated servers
   useEffect(() => {
     if (stage !== 'settling' || liveSwap?.isOnChainChipnet || !fulfillment.usesServer) return;
     const delay = fulfillment.kind === 'instant' ? 1600 : 2200;
@@ -699,7 +688,6 @@ export const ListingModal: React.FC<ListingModalProps> = ({
     }
   }, [completeAfterFunding, listing.priceBch, liveSwap]);
 
-  // Automatically watch BCH network every 2.5s for external wallet payments sent to the escrow address!
   useEffect(() => {
     if (stage !== 'funding' || !liveSwap?.isOnChainChipnet || liveSwap.fundTxId) return;
     let active = true;
@@ -801,7 +789,12 @@ export const ListingModal: React.FC<ListingModalProps> = ({
 
   const handleSubmitDefectReport = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!liveSwap?.isOnChainChipnet || !liveSwap.fundTxId || !liveSwap.buyerPrivkeyHex || !liveSwap.buyerPubkeyHex) {
+    if (
+      !liveSwap?.isOnChainChipnet ||
+      !liveSwap.fundTxId ||
+      !liveSwap.buyerPrivkeyHex ||
+      !liveSwap.buyerPubkeyHex
+    ) {
       setReportNote(
         'Offline preview mode: Proof-of-Purchase report simulated (complete a live purchase to submit to the storefront indexer).',
       );
@@ -877,163 +870,164 @@ export const ListingModal: React.FC<ListingModalProps> = ({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/65 backdrop-blur-[2px] p-0 sm:p-6"
-      onClick={onClose}
-    >
-      <div
-        className="relative w-full max-w-3xl max-h-[94vh] sm:max-h-[90vh] overflow-y-auto rounded-t-2xl sm:rounded-2xl bg-[var(--hw-surface)] border border-[var(--hw-border)] shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* Top bar */}
-        <div className="sticky top-0 z-10 flex items-center justify-between gap-2 px-4 sm:px-6 py-3.5 sm:py-4 bg-[var(--hw-surface)]/95 backdrop-blur border-b border-[var(--hw-border)]">
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[var(--hw-ink-muted)] min-w-0">
-            <span className="font-medium text-[var(--hw-ink)]">{listing.category}</span>
-            <span>·</span>
-            <span className="font-mono-code">{listing.fileSize}</span>
-            <span>·</span>
-            {fulfillment.kind === 'instant' && (
-              <span className="inline-flex items-center gap-1 text-[var(--hw-verified)] font-semibold">
-                <Zap className="h-3.5 w-3.5" />
-                {fulfillment.badgeLabel} (~5s)
-              </span>
-            )}
-            {fulfillment.kind === 'next-block' && (
-              <span className="inline-flex items-center gap-1 text-[var(--hw-accent)] font-semibold">
-                <Clock className="h-3.5 w-3.5" />
-                Automated ({fulfillment.badgeLabel})
-              </span>
-            )}
-            {fulfillment.kind === 'manual' && (
-              <span className="inline-flex items-center gap-1 text-[var(--hw-warning)] font-semibold">
-                <Hourglass className="h-3.5 w-3.5" />
-                Manual · {fulfillment.badgeLabel}
-              </span>
-            )}
-            {(listing.defectReportCount ?? 0) > 0 && (
-              <span
-                className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 bg-[var(--hw-warning-soft)] text-[var(--hw-warning)] font-mono-code text-[10px] font-semibold"
-                title="Verified Proof-of-Purchase defect reports filed by buyers"
-              >
-                <AlertTriangle className="h-3 w-3" />
-                {listing.defectReportCount} PoP report{listing.defectReportCount === 1 ? '' : 's'}
-              </span>
-            )}
+    <div className="space-y-8">
+      {/* Breadcrumb & Quick Meta Strip */}
+      <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[var(--hw-border)]">
+        <button
+          onClick={onBack}
+          className="inline-flex items-center gap-2 rounded-xl px-3 py-1.5 text-xs font-semibold border border-[var(--hw-border)] bg-[var(--hw-surface)] text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)] transition-colors cursor-pointer"
+        >
+          <ArrowLeft className="h-3.5 w-3.5" />
+          Back to Marketplace
+        </button>
+
+        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-[var(--hw-ink-muted)]">
+          <span className="font-medium text-[var(--hw-ink)]">{listing.category}</span>
+          <span>·</span>
+          <span className="font-mono-code">{listing.fileSize}</span>
+          <span>·</span>
+          {fulfillment.kind === 'instant' && (
+            <span className="inline-flex items-center gap-1 text-[var(--hw-verified)] font-semibold">
+              <Zap className="h-3.5 w-3.5" />
+              {fulfillment.badgeLabel} (~5s)
+            </span>
+          )}
+          {fulfillment.kind === 'next-block' && (
+            <span className="inline-flex items-center gap-1 text-[var(--hw-accent)] font-semibold">
+              <Clock className="h-3.5 w-3.5" />
+              Automated ({fulfillment.badgeLabel})
+            </span>
+          )}
+          {fulfillment.kind === 'manual' && (
+            <span className="inline-flex items-center gap-1 text-[var(--hw-warning)] font-semibold">
+              <Hourglass className="h-3.5 w-3.5" />
+              Manual · {fulfillment.badgeLabel}
+            </span>
+          )}
+          {(listing.defectReportCount ?? 0) > 0 && (
+            <span
+              className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 bg-[var(--hw-warning-soft)] text-[var(--hw-warning)] font-mono-code text-[10px] font-semibold"
+              title="Verified Proof-of-Purchase defect reports filed by buyers"
+            >
+              <AlertTriangle className="h-3 w-3" />
+              {listing.defectReportCount} PoP report{listing.defectReportCount === 1 ? '' : 's'}
+            </span>
+          )}
+        </div>
+      </div>
+
+      {/* Main 2-Column Full Page Layout */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+        {/* Left Column: Artwork + Contents + Specs */}
+        <div className="lg:col-span-5 space-y-5 lg:sticky lg:top-24">
+          <div className="overflow-hidden rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] aspect-[4/3] shadow-sm">
+            <CoverArt variant={listing.coverVariant} />
           </div>
-          <button
-            onClick={onClose}
-            className="rounded-lg p-1.5 text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)] hover:bg-[var(--hw-surface-subtle)] transition-colors cursor-pointer shrink-0"
-            aria-label="Close modal"
-          >
-            <X className="h-5 w-5" />
-          </button>
+
+          <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-5 space-y-3">
+            <h3 className="text-xs font-semibold uppercase tracking-[0.08em] text-[var(--hw-ink-faint)]">
+              What&apos;s inside
+            </h3>
+            <ul className="space-y-2.5 text-sm text-[var(--hw-ink-muted)]">
+              {listing.contents.map((item) => (
+                <li key={item} className="flex items-start gap-2.5">
+                  <span className="mt-1.5 h-1.5 w-1.5 rounded-full bg-[var(--hw-accent)] shrink-0" />
+                  <span>{item}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+
+          <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-5 space-y-2.5 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[var(--hw-ink-faint)]">Fulfillment</span>
+              <span className="font-medium text-[var(--hw-ink)] text-right">
+                {fulfillment.usesServer ? 'Automated server' : 'Manual (when online)'}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[var(--hw-ink-faint)]">Typical wait</span>
+              <span className="font-mono-code text-[var(--hw-ink)]">{fulfillment.typicalWait}</span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[var(--hw-ink-faint)]">Auto-refund max</span>
+              <span className="font-mono-code text-[var(--hw-verified)]">
+                {fulfillment.refundAfterLabel} ({fulfillment.refundTimeoutBlocks} blks)
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[var(--hw-ink-faint)]">Published</span>
+              <span className="font-mono-code text-[var(--hw-ink)]">{listing.publishedAt}</span>
+            </div>
+          </div>
         </div>
 
-        <div className="p-4 sm:p-7 space-y-6">
-          {/* Header Grid */}
-          <div className="grid grid-cols-1 sm:grid-cols-12 gap-5 sm:gap-6 items-start">
-            <div className="sm:col-span-5 overflow-hidden rounded-xl border border-[var(--hw-border)] aspect-[4/3]">
-              <CoverArt variant={listing.coverVariant} />
-            </div>
+        {/* Right Column: Title, Price/CTA, Atomic Checkout, Description, Previews, Proofs */}
+        <div className="lg:col-span-7 space-y-6">
+          {/* Header & Price Card */}
+          <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-6 sm:p-7 space-y-5">
+            <div className="space-y-2.5">
+              <h1 className="font-wordmark text-2xl sm:text-3xl font-bold tracking-[-0.025em] leading-tight text-[var(--hw-ink)]">
+                {listing.title}
+              </h1>
+              <p className="text-sm sm:text-base leading-relaxed text-[var(--hw-ink-muted)]">
+                {listing.subtitle}
+              </p>
 
-            <div className="sm:col-span-7 flex flex-col justify-between space-y-4">
-              <div>
-                <h2 className="text-xl sm:text-2xl font-bold tracking-[-0.02em] text-[var(--hw-ink)]">
-                  {listing.title}
-                </h2>
-                <p className="mt-1.5 text-sm leading-relaxed text-[var(--hw-ink-muted)]">
-                  {listing.subtitle}
-                </p>
-
-                {/* Creator Identity Row */}
-                <div className="mt-3.5 flex flex-wrap items-center gap-2 text-xs">
-                  <span className="font-semibold text-[var(--hw-ink)]">{listing.creatorName}</span>
-                  {listing.verifiedDomain ? (
-                    <span
-                      className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 bg-[var(--hw-verified-soft)] text-[var(--hw-verified)] font-medium"
-                      title="Verified via /.well-known/hashwick.json signed by ML-DSA-65"
-                    >
-                      <Globe className="h-3 w-3" />
-                      {listing.verifiedDomain}
-                    </span>
-                  ) : (
-                    <span
-                      className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 bg-[var(--hw-surface-subtle)] text-[var(--hw-ink-muted)]"
-                      title="No external domain linked — native post-quantum key only"
-                    >
-                      PQ Key Only
-                    </span>
-                  )}
-                  <span className="font-mono-code text-[11px] text-[var(--hw-ink-faint)]">
-                    {listing.creatorId.slice(0, 14)}…{listing.creatorId.slice(-6)}
-                  </span>
-                </div>
-              </div>
-
-              {/* Price + Primary CTA */}
-              <div className="pt-3 border-t border-[var(--hw-border)] flex flex-wrap items-center justify-between gap-4">
-                <div>
-                  <div className="flex items-center gap-2">
-                    <span className="inline-flex items-center rounded-full px-3 py-1 font-mono-code text-sm font-bold leading-none bg-[var(--hw-lime)] text-[var(--hw-lime-fg)]">
-                      {listing.priceBch} BCH
-                    </span>
-                    <span className="text-sm text-[var(--hw-ink-muted)]">
-                      ≈ ${listing.priceUsd.toFixed(2)}
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-[var(--hw-ink-faint)] mt-1.5">
-                    100% goes to creator · 0% platform cut · {listing.formatSummary}
-                  </p>
-                </div>
-
-                {stage === 'browse' && (
-                  <button
-                    onClick={() => setStage('negotiating')}
-                    className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-xl px-5 py-2.5 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] transition-colors cursor-pointer"
+              <div className="pt-1 flex flex-wrap items-center gap-2 text-xs">
+                <span className="font-semibold text-[var(--hw-ink)]">{listing.creatorName}</span>
+                {listing.verifiedDomain ? (
+                  <span
+                    className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 bg-[var(--hw-verified-soft)] text-[var(--hw-verified)] font-medium"
+                    title="Verified via /.well-known/hashwick.json signed by ML-DSA-65"
                   >
-                    <Lock className="h-4 w-4" />
-                    Buy with BCH
-                  </button>
+                    <Globe className="h-3 w-3" />
+                    {listing.verifiedDomain}
+                  </span>
+                ) : (
+                  <span
+                    className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 bg-[var(--hw-surface-subtle)] text-[var(--hw-ink-muted)]"
+                    title="No external domain linked — native post-quantum key only"
+                  >
+                    PQ Key Only
+                  </span>
                 )}
-              </div>
-            </div>
-          </div>
-
-          {/* Plain-English Delivery & Auto-Refund Explainer Banner */}
-          <div className="rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface-subtle)]/70 p-4 flex items-start gap-3.5">
-            <div
-              className={`mt-0.5 h-8 w-8 rounded-lg flex items-center justify-center shrink-0 ${
-                fulfillment.kind === 'instant'
-                  ? 'bg-[var(--hw-verified-soft)] text-[var(--hw-verified)]'
-                  : fulfillment.kind === 'next-block'
-                    ? 'bg-[var(--hw-accent-soft)] text-[var(--hw-accent)]'
-                    : 'bg-[var(--hw-warning-soft)] text-[var(--hw-warning)]'
-              }`}
-            >
-              {fulfillment.usesServer ? (
-                <Server className="h-4 w-4" />
-              ) : (
-                <UserCheck className="h-4 w-4" />
-              )}
-            </div>
-            <div className="space-y-1 text-xs min-w-0">
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                <span className="font-semibold text-[var(--hw-ink)]">{fulfillment.headline}</span>
-                <span className="text-[var(--hw-ink-faint)] hidden sm:inline">·</span>
-                <span className="inline-flex items-center gap-1 font-mono-code text-[11px] text-[var(--hw-verified)]">
-                  <RotateCcw className="h-3 w-3" />
-                  Auto-refund if unfilled after {fulfillment.refundAfterLabel}
+                <span className="font-mono-code text-[11px] text-[var(--hw-ink-faint)]">
+                  {listing.creatorId.slice(0, 16)}…{listing.creatorId.slice(-6)}
                 </span>
               </div>
-              <p className="text-[var(--hw-ink-muted)] leading-relaxed">
-                {fulfillment.explanation}
-              </p>
+            </div>
+
+            <div className="pt-5 border-t border-[var(--hw-border)] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <div className="flex items-center gap-2.5">
+                  <span className="inline-flex items-center rounded-full px-3.5 py-1.5 font-mono-code text-base font-bold leading-none bg-[var(--hw-lime)] text-[var(--hw-lime-fg)]">
+                    {listing.priceBch} BCH
+                  </span>
+                  <span className="text-sm text-[var(--hw-ink-muted)]">
+                    ≈ ${listing.priceUsd.toFixed(2)}
+                  </span>
+                </div>
+                <p className="text-xs text-[var(--hw-ink-faint)] mt-2">
+                  100% goes to creator · 0% platform cut · {listing.formatSummary}
+                </p>
+              </div>
+
+              {stage === 'browse' && (
+                <button
+                  onClick={() => setStage('negotiating')}
+                  className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-xl px-6 py-3 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] transition-colors cursor-pointer"
+                >
+                  <Lock className="h-4 w-4" />
+                  Buy with BCH
+                </button>
+              )}
             </div>
           </div>
 
           {/* Interactive Atomic Checkout Box */}
           {stage !== 'browse' && (
-            <div className="rounded-xl border border-[var(--hw-border-strong)] bg-[var(--hw-surface-subtle)] p-4 sm:p-5 space-y-4">
+            <div className="rounded-2xl border border-[var(--hw-border-strong)] bg-[var(--hw-surface)] p-5 sm:p-6 space-y-5 shadow-sm">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-sm font-semibold text-[var(--hw-ink)]">
                   <ShieldCheck className="h-4 w-4 text-[var(--hw-accent)] shrink-0" />
@@ -1047,7 +1041,7 @@ export const ListingModal: React.FC<ListingModalProps> = ({
                   {liveSwap?.isOnChainChipnet && liveSwap.buyerPrivkeyHex && (
                     <button
                       onClick={handleDownloadRecoveryReceipt}
-                      className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)] cursor-pointer"
+                      className="inline-flex items-center gap-1 text-xs font-medium text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)] cursor-pointer"
                       title="Save a JSON backup containing your ephemeral buyer refund key and swap parameters"
                     >
                       <FileKey2 className="h-3.5 w-3.5 text-[var(--hw-accent)]" />
@@ -1068,7 +1062,7 @@ export const ListingModal: React.FC<ListingModalProps> = ({
               </div>
 
               {/* Step progress bar */}
-              <div className="grid grid-cols-3 gap-1.5 sm:gap-2 text-[10px] sm:text-[11px] font-mono-code">
+              <div className="grid grid-cols-3 gap-2 text-[11px] font-mono-code">
                 {[
                   { id: 'negotiating', label: '1. Verify Proof' },
                   { id: 'funding', label: '2. Lock Escrow' },
@@ -1100,14 +1094,14 @@ export const ListingModal: React.FC<ListingModalProps> = ({
                   return (
                     <div
                       key={step.id}
-                      className={`rounded-lg px-2 sm:px-2.5 py-1.5 border truncate ${
+                      className={`rounded-xl px-3 py-2 border truncate ${
                         isRefund
                           ? 'border-[var(--hw-warning)]/50 bg-[var(--hw-warning-soft)] text-[var(--hw-warning)]'
                           : isDone
                             ? 'border-[var(--hw-verified)]/40 bg-[var(--hw-verified-soft)] text-[var(--hw-verified)]'
                             : isActive
                               ? 'border-[var(--hw-accent)]/50 bg-[var(--hw-accent-soft)] text-[var(--hw-accent)]'
-                              : 'border-[var(--hw-border)] bg-[var(--hw-surface)] text-[var(--hw-ink-faint)]'
+                              : 'border-[var(--hw-border)] bg-[var(--hw-surface-subtle)] text-[var(--hw-ink-faint)]'
                       }`}
                     >
                       {isDone ? '✓ ' : ''}
@@ -1118,14 +1112,14 @@ export const ListingModal: React.FC<ListingModalProps> = ({
               </div>
 
               {stage === 'negotiating' && (
-                <div className="py-3 text-sm text-[var(--hw-ink-muted)] space-y-2">
+                <div className="py-3 text-sm text-[var(--hw-ink-muted)] space-y-2.5">
                   {wasmError ? (
-                    <div className="rounded-lg bg-[var(--hw-warning-soft)] border border-[var(--hw-warning)]/30 p-3 text-xs text-[var(--hw-warning)] space-y-2">
+                    <div className="rounded-xl bg-[var(--hw-warning-soft)] border border-[var(--hw-warning)]/30 p-4 text-xs text-[var(--hw-warning)] space-y-2.5">
                       <div className="font-semibold">Checkout negotiation failed:</div>
                       <div>{wasmError}</div>
                       <button
                         onClick={() => setStage('browse')}
-                        className="rounded-md px-3 py-1 bg-[var(--hw-surface)] border border-[var(--hw-border)] text-[var(--hw-ink)] font-semibold cursor-pointer"
+                        className="rounded-lg px-3.5 py-1.5 bg-[var(--hw-surface)] border border-[var(--hw-border)] text-[var(--hw-ink)] font-semibold cursor-pointer"
                       >
                         Try Again
                       </button>
@@ -1138,7 +1132,7 @@ export const ListingModal: React.FC<ListingModalProps> = ({
                           ? 'Connecting to seller server & verifying post-quantum proof…'
                           : 'Loading seller’s pre-signed key offer & verifying post-quantum proof…'}
                       </p>
-                      <ul className="font-mono-code text-xs space-y-1 text-[var(--hw-ink-muted)] pl-6">
+                      <ul className="font-mono-code text-xs space-y-1.5 text-[var(--hw-ink-muted)] pl-6">
                         <li>• Deriving browser-only ephemeral buyer refund key</li>
                         <li>• Verifying 128-bit PQ KKW proof (pi_wrap) locally in WASM…</li>
                         <li>• Downloading encrypted archive H(C) ({listing.fileSize})</li>
@@ -1149,26 +1143,26 @@ export const ListingModal: React.FC<ListingModalProps> = ({
               )}
 
               {stage === 'funding' && (
-                <div className="grid grid-cols-1 sm:grid-cols-12 gap-5 items-center pt-1">
-                  <div className="sm:col-span-4 flex flex-col items-center gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-6 items-center pt-1">
+                  <div className="sm:col-span-4 flex flex-col items-center gap-2.5">
                     <QrCodeSvg
                       value={
                         liveSwap?.isOnChainChipnet
                           ? `${escrowAddressDisplay}?amount=${listing.priceBch}`
                           : escrowAddressDisplay
                       }
-                      size={160}
+                      size={172}
                     />
                     {liveSwap?.isOnChainChipnet && (
-                      <span className="inline-flex items-center gap-1.5 font-mono-code text-[10px] text-[var(--hw-verified)]">
+                      <span className="inline-flex items-center gap-1.5 font-mono-code text-[11px] text-[var(--hw-verified)]">
                         <span className="h-1.5 w-1.5 rounded-full bg-[var(--hw-verified)] animate-pulse" />
                         Auto-watching BCH mempool
                       </span>
                     )}
                   </div>
-                  <div className="sm:col-span-8 space-y-3">
+                  <div className="sm:col-span-8 space-y-3.5">
                     <div className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--hw-verified)]">
-                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                      <CheckCircle2 className="h-4 w-4 shrink-0" />
                       <span>
                         {liveSwap
                           ? `Real PQ pi_wrap (${liveSwap.proofBytesKb} KB) verified in browser WASM (${liveSwap.verifyMs} ms)`
@@ -1176,11 +1170,11 @@ export const ListingModal: React.FC<ListingModalProps> = ({
                       </span>
                     </div>
                     {wasmError && (
-                      <div className="rounded-lg bg-[var(--hw-warning-soft)] border border-[var(--hw-warning)]/30 px-3 py-2 text-[11px] text-[var(--hw-warning)]">
+                      <div className="rounded-lg bg-[var(--hw-warning-soft)] border border-[var(--hw-warning)]/30 px-3 py-2 text-xs text-[var(--hw-warning)]">
                         {wasmError}
                       </div>
                     )}
-                    <p className="text-xs text-[var(--hw-ink-muted)] leading-relaxed">
+                    <p className="text-xs sm:text-sm text-[var(--hw-ink-muted)] leading-relaxed">
                       Send <strong className="text-[var(--hw-ink)]">{listing.priceBch} BCH</strong>{' '}
                       from any BCH wallet to this temporary P2SH32 escrow. Your refund key is saved
                       locally in your browser vault—if {listing.creatorName} does not claim within{' '}
@@ -1189,8 +1183,8 @@ export const ListingModal: React.FC<ListingModalProps> = ({
                       </strong>
                       , you can reclaim 100% unilaterally.
                     </p>
-                    <div className="flex items-center gap-2 rounded-lg bg-[var(--hw-surface)] border border-[var(--hw-border)] px-3 py-2">
-                      <code className="font-mono-code text-[11px] text-[var(--hw-ink)] truncate flex-1">
+                    <div className="flex items-center gap-2 rounded-xl bg-[var(--hw-bg)] border border-[var(--hw-border)] px-3.5 py-2.5">
+                      <code className="font-mono-code text-xs text-[var(--hw-ink)] truncate flex-1">
                         {escrowAddressDisplay}
                       </code>
                       <button
@@ -1199,9 +1193,9 @@ export const ListingModal: React.FC<ListingModalProps> = ({
                         title="Copy escrow address"
                       >
                         {copiedKey === 'escrow' ? (
-                          <Check className="h-3.5 w-3.5 text-[var(--hw-verified)]" />
+                          <Check className="h-4 w-4 text-[var(--hw-verified)]" />
                         ) : (
-                          <Copy className="h-3.5 w-3.5" />
+                          <Copy className="h-4 w-4" />
                         )}
                       </button>
                     </div>
@@ -1211,7 +1205,7 @@ export const ListingModal: React.FC<ListingModalProps> = ({
                           <button
                             onClick={() => void checkExternalEscrowFunding()}
                             disabled={checkingPayment || payingBusy}
-                            className="inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-bold bg-[var(--hw-verified)] text-[#09090d] hover:opacity-90 disabled:opacity-60 transition-opacity cursor-pointer"
+                            className="inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold bg-[var(--hw-verified)] text-[#09090d] hover:opacity-90 disabled:opacity-60 transition-opacity cursor-pointer"
                           >
                             {checkingPayment ? (
                               <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1224,7 +1218,7 @@ export const ListingModal: React.FC<ListingModalProps> = ({
                             <button
                               onClick={() => void handleFundOnChainOrSimulate()}
                               disabled={payingBusy}
-                              className="inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold border border-[var(--hw-border-strong)] bg-[var(--hw-surface)] text-[var(--hw-ink)] hover:border-[var(--hw-accent)] disabled:opacity-60 transition-colors cursor-pointer"
+                              className="inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-semibold border border-[var(--hw-border-strong)] bg-[var(--hw-surface-subtle)] text-[var(--hw-ink)] hover:border-[var(--hw-accent)] disabled:opacity-60 transition-colors cursor-pointer"
                             >
                               {payingBusy
                                 ? 'Sending from Dev Wallet…'
@@ -1236,7 +1230,7 @@ export const ListingModal: React.FC<ListingModalProps> = ({
                         <button
                           onClick={() => void handleFundOnChainOrSimulate()}
                           disabled={payingBusy}
-                          className="inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-60 transition-colors cursor-pointer"
+                          className="inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-60 transition-colors cursor-pointer"
                         >
                           Simulate BCH Payment
                         </button>
@@ -1247,17 +1241,17 @@ export const ListingModal: React.FC<ListingModalProps> = ({
               )}
 
               {stage === 'waiting_confirm' && (
-                <div className="py-2 space-y-3">
+                <div className="py-2 space-y-3.5">
                   <div className="flex items-center gap-2 text-sm font-semibold text-[var(--hw-accent)]">
                     <Clock className="h-4 w-4 shrink-0" />
                     Escrow funded — waiting for 1 BCH confirmation (auto-retrying every 10s)
                   </div>
-                  <p className="text-xs text-[var(--hw-ink-muted)] leading-relaxed">
+                  <p className="text-xs sm:text-sm text-[var(--hw-ink-muted)] leading-relaxed">
                     {waitingConfirmReason ??
                       'Your wallet spent an unconfirmed input or this listing requires 1 confirmation. Your funds are safely locked in the P2SH32 escrow—as soon as the next block mines (~10 min), Hashwick will automatically claim the key and unlock your download.'}
                   </p>
                   {liveSwap?.fundTxId && (
-                    <div className="rounded-lg bg-[var(--hw-surface)] border border-[var(--hw-border)] px-3 py-2 font-mono-code text-[11px] text-[var(--hw-ink-muted)] space-y-1">
+                    <div className="rounded-xl bg-[var(--hw-bg)] border border-[var(--hw-border)] px-3.5 py-2.5 font-mono-code text-xs text-[var(--hw-ink-muted)] space-y-1.5">
                       <div className="truncate">
                         <span className="text-[var(--hw-ink-faint)]">Funding tx: </span>
                         <span className="text-[var(--hw-ink)]">{liveSwap.fundTxId}</span>
@@ -1277,7 +1271,7 @@ export const ListingModal: React.FC<ListingModalProps> = ({
                         void requestAutomatedClaim(liveSwap, liveSwap.fundTxId, liveSwap.fundVout ?? 0)
                       }
                       disabled={retryingClaim}
-                      className="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-60 cursor-pointer"
+                      className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-60 cursor-pointer"
                     >
                       {retryingClaim ? (
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1288,22 +1282,22 @@ export const ListingModal: React.FC<ListingModalProps> = ({
                     </button>
                     <button
                       onClick={handleDownloadRecoveryReceipt}
-                      className="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold border border-[var(--hw-border-strong)] bg-[var(--hw-surface)] text-[var(--hw-ink)] hover:border-[var(--hw-accent)] cursor-pointer"
+                      className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold border border-[var(--hw-border-strong)] bg-[var(--hw-surface-subtle)] text-[var(--hw-ink)] hover:border-[var(--hw-accent)] cursor-pointer"
                     >
                       <FileKey2 className="h-3.5 w-3.5 text-[var(--hw-accent)]" />
                       Save Recovery Receipt
                     </button>
                   </div>
-                  <p className="text-[11px] text-[var(--hw-ink-faint)]">
-                    You can safely close this modal—this swap is saved under{' '}
-                    <strong className="text-[var(--hw-ink-muted)]">My Purchases</strong> in the top
-                    bar.
+                  <p className="text-xs text-[var(--hw-ink-faint)]">
+                    You can safely leave this page—this swap is saved under{' '}
+                    <strong className="text-[var(--hw-ink-muted)]">Purchases</strong> in the top
+                    navigation bar.
                   </p>
                 </div>
               )}
 
               {stage === 'settling' && (
-                <div className="py-2 space-y-3">
+                <div className="py-2 space-y-3.5">
                   {fulfillment.usesServer ? (
                     <>
                       <p className="text-sm font-medium text-[var(--hw-ink)] flex items-center gap-2">
@@ -1316,7 +1310,7 @@ export const ListingModal: React.FC<ListingModalProps> = ({
                         Watching BCH network for claim transaction revealing preimage t…
                       </p>
                       {wasmError && (
-                        <div className="rounded-lg bg-[var(--hw-warning-soft)] border border-[var(--hw-warning)]/30 p-3 text-xs text-[var(--hw-warning)] space-y-2">
+                        <div className="rounded-xl bg-[var(--hw-warning-soft)] border border-[var(--hw-warning)]/30 p-3.5 text-xs text-[var(--hw-warning)] space-y-2">
                           <div>{wasmError}</div>
                           {liveSwap?.fundTxId && (
                             <button
@@ -1327,7 +1321,7 @@ export const ListingModal: React.FC<ListingModalProps> = ({
                                   liveSwap.fundVout ?? 0,
                                 )
                               }
-                              className="rounded-md px-3 py-1 bg-[var(--hw-surface)] border border-[var(--hw-border)] text-[var(--hw-ink)] font-semibold cursor-pointer"
+                              className="rounded-lg px-3 py-1.5 bg-[var(--hw-surface)] border border-[var(--hw-border)] text-[var(--hw-ink)] font-semibold cursor-pointer"
                             >
                               Retry Seller Claim
                             </button>
@@ -1341,11 +1335,11 @@ export const ListingModal: React.FC<ListingModalProps> = ({
                         <Hourglass className="h-4 w-4 shrink-0" />
                         Payment safely locked in escrow — waiting for {listing.creatorName}
                       </div>
-                      <p className="text-xs text-[var(--hw-ink-muted)] leading-relaxed">
+                      <p className="text-xs sm:text-sm text-[var(--hw-ink-muted)] leading-relaxed">
                         {listing.creatorName} fills orders manually when they open Hashwick (usually{' '}
                         <strong className="text-[var(--hw-ink)]">{fulfillment.typicalWait}</strong>
                         ). This swap is saved in{' '}
-                        <strong className="text-[var(--hw-ink)]">My Purchases</strong>—your file
+                        <strong className="text-[var(--hw-ink)]">Purchases</strong>—your file
                         unlocks automatically the moment they claim, or you can claim a unilateral
                         refund after{' '}
                         <strong className="text-[var(--hw-ink)]">
@@ -1355,7 +1349,7 @@ export const ListingModal: React.FC<ListingModalProps> = ({
                       </p>
 
                       {liveSwap?.isOnChainChipnet && escrowStatus && (
-                        <div className="rounded-lg bg-[var(--hw-surface)] border border-[var(--hw-border)] px-3 py-2 font-mono-code text-[11px] flex flex-wrap items-center justify-between gap-2 text-[var(--hw-ink-muted)]">
+                        <div className="rounded-xl bg-[var(--hw-bg)] border border-[var(--hw-border)] px-3.5 py-2.5 font-mono-code text-xs flex flex-wrap items-center justify-between gap-2 text-[var(--hw-ink-muted)]">
                           <span>
                             CSV Refund Timelock: {escrowStatus.confirmations} /{' '}
                             {fulfillment.refundTimeoutBlocks} blocks
@@ -1375,7 +1369,7 @@ export const ListingModal: React.FC<ListingModalProps> = ({
                       )}
 
                       {wasmError && (
-                        <div className="rounded-lg bg-[var(--hw-warning-soft)] border border-[var(--hw-warning)]/30 px-3 py-2 text-xs text-[var(--hw-warning)]">
+                        <div className="rounded-xl bg-[var(--hw-warning-soft)] border border-[var(--hw-warning)]/30 px-3.5 py-2.5 text-xs text-[var(--hw-warning)]">
                           {wasmError}
                         </div>
                       )}
@@ -1386,7 +1380,7 @@ export const ListingModal: React.FC<ListingModalProps> = ({
                             {hasDevWallet && (
                               <button
                                 onClick={() => onOpenSellerDash?.()}
-                                className="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-bold bg-[var(--hw-verified)] text-[#09090d] hover:opacity-90 cursor-pointer"
+                                className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold bg-[var(--hw-verified)] text-[#09090d] hover:opacity-90 cursor-pointer"
                               >
                                 <CheckCircle2 className="h-3.5 w-3.5" />
                                 Open Seller Dashboard to Claim
@@ -1395,13 +1389,10 @@ export const ListingModal: React.FC<ListingModalProps> = ({
                             {hasDevWallet && (
                               <button
                                 onClick={() => void handleClaimRefund()}
-                                disabled={refundBusy || (escrowStatus ? !escrowStatus.canRefund : false)}
-                                className="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold border border-[var(--hw-border-strong)] bg-[var(--hw-surface)] text-[var(--hw-ink)] hover:border-[var(--hw-warning)] disabled:opacity-50 cursor-pointer"
-                                title={
-                                  escrowStatus && !escrowStatus.canRefund
-                                    ? `Refund unlocks in ${escrowStatus.blocksRemaining} blocks`
-                                    : 'Broadcast unilateral BIP68 CSV refund transaction'
+                                disabled={
+                                  refundBusy || (escrowStatus ? !escrowStatus.canRefund : false)
                                 }
+                                className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold border border-[var(--hw-border-strong)] bg-[var(--hw-surface-subtle)] text-[var(--hw-ink)] hover:border-[var(--hw-warning)] disabled:opacity-50 cursor-pointer"
                               >
                                 <RotateCcw className="h-3.5 w-3.5 text-[var(--hw-warning)]" />
                                 {refundBusy
@@ -1416,14 +1407,14 @@ export const ListingModal: React.FC<ListingModalProps> = ({
                           <>
                             <button
                               onClick={() => setStage('unlocked')}
-                              className="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-bold bg-[var(--hw-verified)] text-[#09090d] hover:opacity-90 cursor-pointer"
+                              className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold bg-[var(--hw-verified)] text-[#09090d] hover:opacity-90 cursor-pointer"
                             >
                               <CheckCircle2 className="h-3.5 w-3.5" />
                               Simulate Seller Filling Order
                             </button>
                             <button
                               onClick={() => setStage('refunded')}
-                              className="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold border border-[var(--hw-border-strong)] bg-[var(--hw-surface)] text-[var(--hw-ink)] hover:border-[var(--hw-warning)] cursor-pointer"
+                              className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold border border-[var(--hw-border-strong)] bg-[var(--hw-surface-subtle)] text-[var(--hw-ink)] hover:border-[var(--hw-warning)] cursor-pointer"
                             >
                               <RotateCcw className="h-3.5 w-3.5 text-[var(--hw-warning)]" />
                               Simulate {fulfillment.refundAfterLabel} Timeout Refund
@@ -1434,7 +1425,7 @@ export const ListingModal: React.FC<ListingModalProps> = ({
 
                       {liveSwap?.isOnChainChipnet && escrowStatus?.canRefund && hasDevWallet && (
                         <div className="pt-1">
-                          <label className="block text-[11px] text-[var(--hw-ink-muted)] mb-1">
+                          <label className="block text-xs text-[var(--hw-ink-muted)] mb-1">
                             Refund destination address (optional — defaults to local wallet)
                           </label>
                           <input
@@ -1442,13 +1433,13 @@ export const ListingModal: React.FC<ListingModalProps> = ({
                             value={refundAddressInput}
                             onChange={(e) => setRefundAddressInput(e.target.value)}
                             placeholder="bchtest:q... or bitcoincash:q..."
-                            className="w-full rounded-lg border border-[var(--hw-border)] bg-[var(--hw-surface)] px-3 py-1.5 font-mono-code text-xs text-[var(--hw-ink)]"
+                            className="w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-3.5 py-2 font-mono-code text-xs text-[var(--hw-ink)]"
                           />
                         </div>
                       )}
 
                       {liveSwap?.fundTxId && (
-                        <div className="font-mono-code text-[10px] text-[var(--hw-ink-faint)] break-all">
+                        <div className="font-mono-code text-[11px] text-[var(--hw-ink-faint)] break-all">
                           Funding Tx: {liveSwap.fundTxId}
                         </div>
                       )}
@@ -1463,7 +1454,7 @@ export const ListingModal: React.FC<ListingModalProps> = ({
                     <RotateCcw className="h-4 w-4 shrink-0" />
                     Escrow refunded — 100% of your BCH returned unilaterally
                   </div>
-                  <p className="text-xs text-[var(--hw-ink-muted)] leading-relaxed">
+                  <p className="text-xs sm:text-sm text-[var(--hw-ink-muted)] leading-relaxed">
                     Because {listing.creatorName} did not claim the escrow before the{' '}
                     <code className="font-mono-code">
                       {fulfillment.refundTimeoutBlocks}-block
@@ -1473,7 +1464,7 @@ export const ListingModal: React.FC<ListingModalProps> = ({
                     <strong className="text-[var(--hw-ink)]">{listing.priceBch} BCH</strong>.
                   </p>
                   {liveSwap?.refundTxId && (
-                    <div className="rounded-lg bg-[var(--hw-surface)] border border-[var(--hw-border)] px-3 py-2 font-mono-code text-[11px] text-[var(--hw-warning)] break-all">
+                    <div className="rounded-xl bg-[var(--hw-bg)] border border-[var(--hw-border)] px-3.5 py-2.5 font-mono-code text-xs text-[var(--hw-warning)] break-all">
                       Refund tx: {liveSwap.refundTxId}
                     </div>
                   )}
@@ -1481,12 +1472,12 @@ export const ListingModal: React.FC<ListingModalProps> = ({
               )}
 
               {stage === 'unlocked' && (
-                <div className="space-y-3 pt-1">
+                <div className="space-y-4 pt-1">
                   <div className="flex items-center gap-2 text-sm font-semibold text-[var(--hw-verified)]">
                     <KeyRound className="h-4 w-4 shrink-0" />
                     Order fulfilled — archive decrypted &amp; verified locally
                   </div>
-                  <div className="rounded-lg bg-[var(--hw-surface)] border border-[var(--hw-border)] p-3 font-mono-code text-[11px] text-[var(--hw-ink-muted)] space-y-1">
+                  <div className="rounded-xl bg-[var(--hw-bg)] border border-[var(--hw-border)] p-3.5 font-mono-code text-xs text-[var(--hw-ink-muted)] space-y-1.5">
                     {liveSwap?.claimTxId && (
                       <div className="truncate">
                         <span className="text-[var(--hw-ink-faint)]">Claim tx:   </span>
@@ -1503,32 +1494,31 @@ export const ListingModal: React.FC<ListingModalProps> = ({
                     </div>
                   </div>
                   {wasmError && (
-                    <div className="rounded-lg bg-[var(--hw-warning-soft)] border border-[var(--hw-warning)]/30 px-3 py-2 text-xs text-[var(--hw-warning)]">
+                    <div className="rounded-xl bg-[var(--hw-warning-soft)] border border-[var(--hw-warning)]/30 px-3.5 py-2.5 text-xs text-[var(--hw-warning)]">
                       {wasmError}
                     </div>
                   )}
                   <div className="flex flex-wrap items-center gap-2.5">
                     <button
                       onClick={handleDownloadDecrypted}
-                      className="inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-bold bg-[var(--hw-verified)] text-[#09090d] hover:opacity-90 transition-opacity cursor-pointer"
+                      className="inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-xs font-bold bg-[var(--hw-verified)] text-[#09090d] hover:opacity-90 transition-opacity cursor-pointer"
                     >
-                      <Download className="h-3.5 w-3.5" />
+                      <Download className="h-4 w-4" />
                       Download Decrypted File ({listing.fileSize})
                     </button>
                     <button
                       onClick={() => setShowReportForm(!showReportForm)}
-                      className="inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium text-[var(--hw-ink-muted)] border border-[var(--hw-border)] hover:text-[var(--hw-ink)] bg-[var(--hw-surface)] cursor-pointer"
+                      className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2.5 text-xs font-medium text-[var(--hw-ink-muted)] border border-[var(--hw-border)] hover:text-[var(--hw-ink)] bg-[var(--hw-surface-subtle)] cursor-pointer"
                     >
                       <Flag className="h-3.5 w-3.5" />
                       Report Defect (PoP Verified)
                     </button>
                   </div>
 
-                  {/* Real Proof-of-Purchase Defect Report Form */}
                   {showReportForm && (
                     <form
                       onSubmit={(e) => void handleSubmitDefectReport(e)}
-                      className="rounded-xl border border-[var(--hw-border-strong)] bg-[var(--hw-surface)] p-4 space-y-3"
+                      className="rounded-xl border border-[var(--hw-border-strong)] bg-[var(--hw-bg)] p-4 space-y-3"
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-xs font-semibold text-[var(--hw-ink)]">
@@ -1538,7 +1528,7 @@ export const ListingModal: React.FC<ListingModalProps> = ({
                           1 report per funded escrow
                         </span>
                       </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div>
                           <label className="block text-[11px] text-[var(--hw-ink-muted)] mb-1">
                             Defect type
@@ -1550,7 +1540,7 @@ export const ListingModal: React.FC<ListingModalProps> = ({
                                 e.target.value as 'corrupted' | 'misrepresented' | 'empty' | 'other',
                               )
                             }
-                            className="w-full rounded-lg border border-[var(--hw-border)] bg-[var(--hw-bg)] px-2.5 py-1.5 text-xs text-[var(--hw-ink)]"
+                            className="w-full rounded-lg border border-[var(--hw-border)] bg-[var(--hw-surface)] px-3 py-2 text-xs text-[var(--hw-ink)]"
                           >
                             <option value="corrupted">Corrupted / unreadable file</option>
                             <option value="misrepresented">Misrepresented contents</option>
@@ -1567,7 +1557,7 @@ export const ListingModal: React.FC<ListingModalProps> = ({
                             value={reportDetails}
                             onChange={(e) => setReportDetails(e.target.value)}
                             placeholder="Describe what was wrong with the decrypted archive…"
-                            className="w-full rounded-lg border border-[var(--hw-border)] bg-[var(--hw-bg)] px-3 py-1.5 text-xs text-[var(--hw-ink)]"
+                            className="w-full rounded-lg border border-[var(--hw-border)] bg-[var(--hw-surface)] px-3 py-2 text-xs text-[var(--hw-ink)]"
                           />
                         </div>
                       </div>
@@ -1582,7 +1572,7 @@ export const ListingModal: React.FC<ListingModalProps> = ({
                         <button
                           type="submit"
                           disabled={reportBusy}
-                          className="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-bold bg-[var(--hw-warning)] text-[#09090d] hover:opacity-90 disabled:opacity-60 cursor-pointer"
+                          className="inline-flex items-center gap-1.5 rounded-lg px-4 py-1.5 text-xs font-bold bg-[var(--hw-warning)] text-[#09090d] hover:opacity-90 disabled:opacity-60 cursor-pointer"
                         >
                           <Flag className="h-3.5 w-3.5" />
                           {reportBusy ? 'Signing & Submitting…' : 'Sign & Submit Report'}
@@ -1595,140 +1585,136 @@ export const ListingModal: React.FC<ListingModalProps> = ({
             </div>
           )}
 
-          {/* Description & Contents */}
-          <div className="grid grid-cols-1 sm:grid-cols-12 gap-6">
-            <div className="sm:col-span-7 space-y-4">
-              <div>
-                <h3 className="text-xs font-semibold uppercase tracking-[0.08em] text-[var(--hw-ink-faint)]">
-                  About this release
-                </h3>
-                <p className="mt-2 text-sm leading-relaxed text-[var(--hw-ink-muted)]">
-                  {listing.description}
-                </p>
-              </div>
+          {reportNote && (
+            <div className="rounded-xl bg-[var(--hw-verified-soft)] border border-[var(--hw-verified)]/30 px-4 py-3 text-xs text-[var(--hw-verified)] flex items-center justify-between gap-3">
+              <span>{reportNote}</span>
+              <button onClick={() => setReportNote(null)} className="cursor-pointer shrink-0">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          )}
 
-              {listing.previewTracks && (
-                <div className="rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface-subtle)]/60 p-4 space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold uppercase tracking-[0.08em] text-[var(--hw-ink-faint)]">
-                      Unencrypted Track Previews
-                    </span>
-                    <span className="text-[11px] text-[var(--hw-ink-faint)]">
-                      Free to audition before paying
-                    </span>
-                  </div>
-                  <div className="divide-y divide-[var(--hw-border)]">
-                    {listing.previewTracks.map((track, idx) => {
-                      const isPlaying = playingTrack === idx;
-                      return (
-                        <div
-                          key={track.title}
-                          className="py-2 flex items-center justify-between gap-3"
-                        >
-                          <div className="flex items-center gap-2.5 min-w-0">
-                            {track.freePreview ? (
-                              <button
-                                onClick={() => {
-                                  setPlayingTrack(isPlaying ? null : idx);
-                                  setTrackProgress(0);
-                                }}
-                                className="h-7 w-7 rounded-full flex items-center justify-center bg-[var(--hw-ink)] text-[var(--hw-bg)] hover:bg-[var(--hw-accent)] hover:text-white transition-colors shrink-0 cursor-pointer"
-                                aria-label={isPlaying ? 'Pause preview' : 'Play preview'}
-                              >
-                                {isPlaying ? (
-                                  <Pause className="h-3 w-3" />
-                                ) : (
-                                  <Play className="h-3 w-3 ml-0.5" />
-                                )}
-                              </button>
-                            ) : (
-                              <span className="h-7 w-7 rounded-full flex items-center justify-center bg-[var(--hw-surface)] border border-[var(--hw-border)] text-[var(--hw-ink-faint)] shrink-0">
-                                <Lock className="h-3 w-3" />
-                              </span>
-                            )}
-                            <div className="min-w-0">
-                              <div className="text-xs font-medium text-[var(--hw-ink)] truncate">
-                                {track.title}
-                              </div>
-                              {isPlaying && (
-                                <div className="mt-1 h-1 w-32 rounded-full bg-[var(--hw-border)] overflow-hidden">
-                                  <div
-                                    className="h-full bg-[var(--hw-accent)] transition-all duration-150"
-                                    style={{ width: `${trackProgress}%` }}
-                                  />
-                                </div>
-                              )}
-                            </div>
-                          </div>
-                          <span className="font-mono-code text-[11px] text-[var(--hw-ink-faint)]">
-                            {track.duration}
-                          </span>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              {listing.previewExcerpt && (
-                <div className="rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface-subtle)]/60 p-4 space-y-2">
-                  <span className="text-xs font-semibold uppercase tracking-[0.08em] text-[var(--hw-ink-faint)]">
-                    Unencrypted Sample Preview
-                  </span>
-                  <pre className="whitespace-pre-wrap font-mono-code text-[12px] leading-relaxed text-[var(--hw-ink-muted)]">
-                    {listing.previewExcerpt}
-                  </pre>
-                </div>
+          {/* Delivery & Auto-Refund Explainer Banner */}
+          <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-5 flex items-start gap-4">
+            <div
+              className={`mt-0.5 h-9 w-9 rounded-xl flex items-center justify-center shrink-0 ${
+                fulfillment.kind === 'instant'
+                  ? 'bg-[var(--hw-verified-soft)] text-[var(--hw-verified)]'
+                  : fulfillment.kind === 'next-block'
+                    ? 'bg-[var(--hw-accent-soft)] text-[var(--hw-accent)]'
+                    : 'bg-[var(--hw-warning-soft)] text-[var(--hw-warning)]'
+              }`}
+            >
+              {fulfillment.usesServer ? (
+                <Server className="h-4 w-4" />
+              ) : (
+                <UserCheck className="h-4 w-4" />
               )}
             </div>
-
-            <div className="sm:col-span-5 space-y-4">
-              <div className="rounded-xl border border-[var(--hw-border)] p-4 space-y-2.5">
-                <h3 className="text-xs font-semibold uppercase tracking-[0.08em] text-[var(--hw-ink-faint)]">
-                  What&apos;s inside
-                </h3>
-                <ul className="space-y-2 text-xs text-[var(--hw-ink-muted)]">
-                  {listing.contents.map((item) => (
-                    <li key={item} className="flex items-start gap-2">
-                      <span className="mt-1 h-1.5 w-1.5 rounded-full bg-[var(--hw-accent)] shrink-0" />
-                      <span>{item}</span>
-                    </li>
-                  ))}
-                </ul>
+            <div className="space-y-1.5 text-xs sm:text-sm min-w-0">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span className="font-semibold text-[var(--hw-ink)]">{fulfillment.headline}</span>
+                <span className="text-[var(--hw-ink-faint)] hidden sm:inline">·</span>
+                <span className="inline-flex items-center gap-1 font-mono-code text-xs text-[var(--hw-verified)]">
+                  <RotateCcw className="h-3 w-3" />
+                  Auto-refund if unfilled after {fulfillment.refundAfterLabel}
+                </span>
               </div>
-
-              <div className="rounded-xl border border-[var(--hw-border)] p-4 space-y-2 text-xs">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[var(--hw-ink-faint)]">Fulfillment</span>
-                  <span className="font-medium text-[var(--hw-ink)] text-right">
-                    {fulfillment.usesServer ? 'Automated server' : 'Manual (when online)'}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[var(--hw-ink-faint)]">Typical wait</span>
-                  <span className="font-mono-code text-[var(--hw-ink)]">
-                    {fulfillment.typicalWait}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[var(--hw-ink-faint)]">Auto-refund max</span>
-                  <span className="font-mono-code text-[var(--hw-verified)]">
-                    {fulfillment.refundAfterLabel} ({fulfillment.refundTimeoutBlocks} blks)
-                  </span>
-                </div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[var(--hw-ink-faint)]">Published</span>
-                  <span className="font-mono-code text-[var(--hw-ink)]">{listing.publishedAt}</span>
-                </div>
-              </div>
+              <p className="text-[var(--hw-ink-muted)] leading-relaxed text-xs sm:text-sm">
+                {fulfillment.explanation}
+              </p>
             </div>
           </div>
 
+          {/* About This Release */}
+          <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-6 space-y-4">
+            <h3 className="text-xs font-semibold uppercase tracking-[0.08em] text-[var(--hw-ink-faint)]">
+              About this release
+            </h3>
+            <p className="text-sm leading-relaxed text-[var(--hw-ink-muted)]">
+              {listing.description}
+            </p>
+
+            {listing.previewTracks && (
+              <div className="rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface-subtle)]/60 p-4 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold uppercase tracking-[0.08em] text-[var(--hw-ink-faint)]">
+                    Unencrypted Track Previews
+                  </span>
+                  <span className="text-[11px] text-[var(--hw-ink-faint)]">
+                    Free to audition before paying
+                  </span>
+                </div>
+                <div className="divide-y divide-[var(--hw-border)]">
+                  {listing.previewTracks.map((track, idx) => {
+                    const isPlaying = playingTrack === idx;
+                    return (
+                      <div
+                        key={track.title}
+                        className="py-2.5 flex items-center justify-between gap-3"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          {track.freePreview ? (
+                            <button
+                              onClick={() => {
+                                setPlayingTrack(isPlaying ? null : idx);
+                                setTrackProgress(0);
+                              }}
+                              className="h-7 w-7 rounded-full flex items-center justify-center bg-[var(--hw-ink)] text-[var(--hw-bg)] hover:bg-[var(--hw-accent)] hover:text-white transition-colors shrink-0 cursor-pointer"
+                              aria-label={isPlaying ? 'Pause preview' : 'Play preview'}
+                            >
+                              {isPlaying ? (
+                                <Pause className="h-3 w-3" />
+                              ) : (
+                                <Play className="h-3 w-3 ml-0.5" />
+                              )}
+                            </button>
+                          ) : (
+                            <span className="h-7 w-7 rounded-full flex items-center justify-center bg-[var(--hw-surface)] border border-[var(--hw-border)] text-[var(--hw-ink-faint)] shrink-0">
+                              <Lock className="h-3 w-3" />
+                            </span>
+                          )}
+                          <div className="min-w-0">
+                            <div className="text-xs font-medium text-[var(--hw-ink)] truncate">
+                              {track.title}
+                            </div>
+                            {isPlaying && (
+                              <div className="mt-1 h-1 w-36 rounded-full bg-[var(--hw-border)] overflow-hidden">
+                                <div
+                                  className="h-full bg-[var(--hw-accent)] transition-all duration-150"
+                                  style={{ width: `${trackProgress}%` }}
+                                />
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                        <span className="font-mono-code text-xs text-[var(--hw-ink-faint)]">
+                          {track.duration}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {listing.previewExcerpt && (
+              <div className="rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface-subtle)]/60 p-4 space-y-2">
+                <span className="text-xs font-semibold uppercase tracking-[0.08em] text-[var(--hw-ink-faint)]">
+                  Unencrypted Sample Preview
+                </span>
+                <pre className="whitespace-pre-wrap font-mono-code text-xs leading-relaxed text-[var(--hw-ink-muted)]">
+                  {listing.previewExcerpt}
+                </pre>
+              </div>
+            )}
+          </div>
+
           {/* Expandable Cryptographic Verification Drawer */}
-          <div className="rounded-xl border border-[var(--hw-border)] overflow-hidden">
+          <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] overflow-hidden">
             <button
               onClick={() => setShowProofs(!showProofs)}
-              className="w-full px-4 py-3 flex items-center justify-between text-xs font-medium text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)] hover:bg-[var(--hw-surface-subtle)]/50 transition-colors cursor-pointer"
+              className="w-full px-5 py-4 flex items-center justify-between text-xs font-semibold text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)] hover:bg-[var(--hw-surface-subtle)]/50 transition-colors cursor-pointer"
             >
               <span className="inline-flex items-center gap-2">
                 <ShieldCheck className="h-4 w-4 text-[var(--hw-verified)]" />
@@ -1738,7 +1724,7 @@ export const ListingModal: React.FC<ListingModalProps> = ({
             </button>
 
             {showProofs && (
-              <div className="px-4 pb-4 pt-2 border-t border-[var(--hw-border)] bg-[var(--hw-surface-subtle)]/40 space-y-2 font-mono-code text-[11px]">
+              <div className="px-5 pb-5 pt-2 border-t border-[var(--hw-border)] bg-[var(--hw-surface-subtle)]/40 space-y-2 font-mono-code text-[11px]">
                 {[
                   ['Creator ID (ML-DSA-65)', listing.creatorId],
                   ['Ciphertext Hash H(C)', listing.protocol.ciphertextHash],
@@ -1756,7 +1742,7 @@ export const ListingModal: React.FC<ListingModalProps> = ({
                 ].map(([label, val]) => (
                   <div
                     key={label}
-                    className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 py-1 border-b border-[var(--hw-border)]/60 last:border-b-0"
+                    className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 py-1.5 border-b border-[var(--hw-border)]/60 last:border-b-0"
                   >
                     <span className="text-[var(--hw-ink-faint)] shrink-0">{label}</span>
                     <span className="text-[var(--hw-ink)] truncate max-w-md">{val}</span>
@@ -1785,15 +1771,6 @@ export const ListingModal: React.FC<ListingModalProps> = ({
               </div>
             )}
           </div>
-
-          {reportNote && (
-            <div className="rounded-lg bg-[var(--hw-verified-soft)] border border-[var(--hw-verified)]/30 px-4 py-2.5 text-xs text-[var(--hw-verified)] flex items-center justify-between gap-3">
-              <span>{reportNote}</span>
-              <button onClick={() => setReportNote(null)} className="cursor-pointer shrink-0">
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          )}
         </div>
       </div>
     </div>
