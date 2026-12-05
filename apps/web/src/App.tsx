@@ -603,10 +603,13 @@ export const App: React.FC = () => {
                   <ShieldCheck className="h-3.5 w-3.5 text-[var(--hw-verified)]" />
                   Post-Quantum ZK
                 </button>
-                <span className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold bg-[var(--hw-lime)] text-[var(--hw-lime-fg)]">
+                <button
+                  onClick={() => navigate({ page: 'about' })}
+                  className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold bg-[var(--hw-lime)] text-[var(--hw-lime-fg)] hover:opacity-90 transition-opacity cursor-pointer"
+                >
                   <Zap className="h-3.5 w-3.5" />
                   0% Sales Cut
-                </span>
+                </button>
               </div>
             </section>
 
