@@ -598,14 +598,14 @@ export const App: React.FC = () => {
               <div className="flex flex-wrap gap-2 text-xs font-mono-code text-[var(--hw-ink-muted)]">
                 <button
                   onClick={() => navigate({ page: 'how-it-works' })}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--hw-border)] bg-[var(--hw-surface)] px-3 py-1.5 hover:border-[var(--hw-border-strong)] transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--hw-border)] bg-[var(--hw-surface)] px-3 py-1.5 hover:border-[var(--hw-accent)] hover:text-[var(--hw-ink)] hover:-translate-y-0.5 hover:shadow-sm transition-all cursor-pointer"
                 >
                   <ShieldCheck className="h-3.5 w-3.5 text-[var(--hw-verified)]" />
                   Post-Quantum ZK
                 </button>
                 <button
                   onClick={() => navigate({ page: 'about' })}
-                  className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold bg-[var(--hw-lime)] text-[var(--hw-lime-fg)] hover:opacity-90 transition-opacity cursor-pointer"
+                  className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold bg-[var(--hw-lime)] text-[var(--hw-lime-fg)] hover:brightness-95 hover:-translate-y-0.5 hover:shadow-md transition-all cursor-pointer"
                 >
                   <Zap className="h-3.5 w-3.5" />
                   0% Sales Cut
