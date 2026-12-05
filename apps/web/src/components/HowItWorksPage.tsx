@@ -135,20 +135,9 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
           </p>
         </div>
 
-        {/* Legend + Dynamic Presence Toggle */}
-        <div className="pt-2 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="flex flex-wrap items-center gap-2">
-            {(['buyer', 'seller', 'indexer', 'bch'] as Actor[]).map((actor) => (
-              <span
-                key={actor}
-                className={`rounded-full px-3 py-1 font-mono-code text-xs font-semibold ${ACTOR_STYLES[actor].badge}`}
-              >
-                {ACTOR_STYLES[actor].label}
-              </span>
-            ))}
-          </div>
-
-          <div className="inline-flex rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-1 self-start">
+        {/* Dynamic Presence Toggle */}
+        <div className="pt-2">
+          <div className="inline-flex rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-1">
             <button
               onClick={() => setFlowMode('instant')}
               className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
@@ -176,7 +165,7 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
       </div>
 
       {/* PHASE 1: PUBLISH */}
-      <section className="space-y-2">
+      <section className="space-y-4">
         <div className="text-xs font-mono-code font-semibold uppercase tracking-[0.1em] text-[var(--hw-ink-faint)]">
           Phase 1 · Publish Once (No Server Required)
         </div>
@@ -211,7 +200,7 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
       <FlowArrow label="Same listing flips Instant ↔ Manual automatically via signed heartbeats" />
 
       {/* PHASE 2: BLIND PQ-SEALED MAILBOX */}
-      <section className="space-y-2">
+      <section className="space-y-4">
         <div className="text-xs font-mono-code font-semibold uppercase tracking-[0.1em] text-[var(--hw-ink-faint)]">
           Phase 2 · Blind Post-Quantum Sealed Offer (Before Payment)
         </div>
@@ -286,7 +275,7 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
       <FlowArrow label="Proof verified & encrypted file C held locally — safe to pay" />
 
       {/* PHASE 3: LOCK ESCROW */}
-      <section className="space-y-2">
+      <section className="space-y-4">
         <div className="text-xs font-mono-code font-semibold uppercase tracking-[0.1em] text-[var(--hw-ink-faint)]">
           Phase 3 · Lock BCH in Smart-Contract Escrow
         </div>
