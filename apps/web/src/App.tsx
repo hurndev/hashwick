@@ -1,8 +1,9 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
   ArrowUpRight,
+  Check,
   Clock,
   Globe,
   Hourglass,
@@ -14,6 +15,7 @@ import {
   Search,
   ShieldCheck,
   ShoppingBag,
+  SlidersHorizontal,
   Sun,
   Zap,
 } from 'lucide-react';
@@ -154,6 +156,8 @@ export const App: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [onlyInstant, setOnlyInstant] = useState(false);
   const [onlyVerifiedDomain, setOnlyVerifiedDomain] = useState(false);
+  const [filterMenuOpen, setFilterMenuOpen] = useState(false);
+  const filterMenuRef = useRef<HTMLDivElement | null>(null);
 
   const [walletStatus, setWalletStatus] = useState<LiveWalletStatus | null>(null);
   const [chainStatus, setChainStatus] = useState<LiveChainStatus | null>(null);
@@ -221,6 +225,26 @@ export const App: React.FC = () => {
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
   }, [darkMode]);
+
+  useEffect(() => {
+    if (!filterMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (filterMenuRef.current && !filterMenuRef.current.contains(e.target as Node)) {
+        setFilterMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setFilterMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [filterMenuOpen]);
+
+  const activeFilterCount = (onlyInstant ? 1 : 0) + (onlyVerifiedDomain ? 1 : 0);
 
   const catalog = liveListings && liveListings.length > 0 ? liveListings : LISTINGS;
   const activeNetwork = chainStatus?.network ?? walletStatus?.network ?? 'chipnet';
@@ -577,7 +601,7 @@ export const App: React.FC = () => {
                   className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--hw-border)] bg-[var(--hw-surface)] px-3 py-1.5 hover:border-[var(--hw-border-strong)] transition-colors cursor-pointer"
                 >
                   <ShieldCheck className="h-3.5 w-3.5 text-[var(--hw-verified)]" />
-                  Post-Quantum
+                  Post-Quantum ZK
                 </button>
                 <span className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold bg-[var(--hw-lime)] text-[var(--hw-lime-fg)]">
                   <Zap className="h-3.5 w-3.5" />
@@ -607,7 +631,7 @@ export const App: React.FC = () => {
                     <button
                       key={cat}
                       onClick={() => setActiveCategory(cat)}
-                      className={`whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                      className={`whitespace-nowrap rounded-xl px-3.5 py-2 text-sm font-medium transition-colors cursor-pointer ${
                         active
                           ? 'bg-[var(--hw-ink)] text-[var(--hw-surface)]'
                           : 'text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)] hover:bg-[var(--hw-surface-subtle)]'
@@ -619,30 +643,84 @@ export const App: React.FC = () => {
                 })}
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <div className="relative shrink-0 self-start sm:self-auto" ref={filterMenuRef}>
                 <button
-                  onClick={() => setOnlyInstant(!onlyInstant)}
-                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
-                    onlyInstant
-                      ? 'border-[var(--hw-verified)] bg-[var(--hw-verified-soft)] text-[var(--hw-verified)]'
-                      : 'border-[var(--hw-border)] bg-[var(--hw-surface)] text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)]'
-                  }`}
-                  title="Only show sellers running an automated instant-delivery server"
-                >
-                  <Zap className="h-3.5 w-3.5" />
-                  Instant delivery
-                </button>
-                <button
-                  onClick={() => setOnlyVerifiedDomain(!onlyVerifiedDomain)}
-                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
-                    onlyVerifiedDomain
+                  type="button"
+                  onClick={() => setFilterMenuOpen((prev) => !prev)}
+                  aria-expanded={filterMenuOpen}
+                  className={`inline-flex items-center gap-2 rounded-xl border px-3.5 py-2 text-sm font-medium transition-colors cursor-pointer ${
+                    activeFilterCount > 0 || filterMenuOpen
                       ? 'border-[var(--hw-accent)] bg-[var(--hw-accent-soft)] text-[var(--hw-accent)]'
-                      : 'border-[var(--hw-border)] bg-[var(--hw-surface)] text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)]'
+                      : 'border-[var(--hw-border)] bg-[var(--hw-surface)] text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)]'
                   }`}
                 >
-                  <Globe className="h-3.5 w-3.5" />
-                  Verified domain
+                  <SlidersHorizontal className="h-4 w-4" />
+                  <span>Filter</span>
+                  {activeFilterCount > 0 && (
+                    <span className="inline-flex items-center justify-center rounded-full px-1.5 py-0.5 text-xs font-bold leading-none bg-[var(--hw-accent)] text-[var(--hw-accent-fg)]">
+                      {activeFilterCount}
+                    </span>
+                  )}
                 </button>
+
+                {filterMenuOpen && (
+                  <div className="absolute right-0 mt-2 w-64 rounded-2xl border border-[var(--hw-border-strong)] bg-[var(--hw-surface)] p-2 shadow-xl z-20 space-y-1">
+                    <button
+                      type="button"
+                      onClick={() => setOnlyInstant(!onlyInstant)}
+                      className="w-full flex items-center justify-between gap-3 rounded-xl px-3 py-2.5 text-left text-sm hover:bg-[var(--hw-surface-subtle)] transition-colors cursor-pointer"
+                    >
+                      <span className="flex items-center gap-2.5 text-[var(--hw-ink)] font-medium">
+                        <Zap className="h-4 w-4 text-[var(--hw-verified)] shrink-0" />
+                        Instant delivery
+                      </span>
+                      <span
+                        className={`h-4 w-4 rounded flex items-center justify-center border shrink-0 ${
+                          onlyInstant
+                            ? 'border-[var(--hw-verified)] bg-[var(--hw-verified)] text-[#09090d]'
+                            : 'border-[var(--hw-border-strong)]'
+                        }`}
+                      >
+                        {onlyInstant && <Check className="h-3 w-3 stroke-[3]" />}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setOnlyVerifiedDomain(!onlyVerifiedDomain)}
+                      className="w-full flex items-center justify-between gap-3 rounded-xl px-3 py-2.5 text-left text-sm hover:bg-[var(--hw-surface-subtle)] transition-colors cursor-pointer"
+                    >
+                      <span className="flex items-center gap-2.5 text-[var(--hw-ink)] font-medium">
+                        <Globe className="h-4 w-4 text-[var(--hw-accent)] shrink-0" />
+                        Verified domain
+                      </span>
+                      <span
+                        className={`h-4 w-4 rounded flex items-center justify-center border shrink-0 ${
+                          onlyVerifiedDomain
+                            ? 'border-[var(--hw-accent)] bg-[var(--hw-accent)] text-white'
+                            : 'border-[var(--hw-border-strong)]'
+                        }`}
+                      >
+                        {onlyVerifiedDomain && <Check className="h-3 w-3 stroke-[3]" />}
+                      </span>
+                    </button>
+
+                    {activeFilterCount > 0 && (
+                      <div className="pt-1 mt-1 border-t border-[var(--hw-border)]">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOnlyInstant(false);
+                            setOnlyVerifiedDomain(false);
+                          }}
+                          className="w-full rounded-xl px-3 py-2 text-xs font-medium text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)] hover:bg-[var(--hw-surface-subtle)] text-center transition-colors cursor-pointer"
+                        >
+                          Clear filters
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             </section>
 
