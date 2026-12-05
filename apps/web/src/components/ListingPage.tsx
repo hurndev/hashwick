@@ -110,7 +110,6 @@ export const ListingPage: React.FC<ListingPageProps> = ({
   const [liveSwap, setLiveSwap] = useState<LiveSwapArtifacts | null>(null);
   const [wasmError, setWasmError] = useState<string | null>(null);
   const [payingBusy, setPayingBusy] = useState(false);
-  const [checkingPayment, setCheckingPayment] = useState(false);
   const [waitingConfirmReason, setWaitingConfirmReason] = useState<string | null>(
     resumeSwap?.lastNote ?? null,
   );
@@ -409,11 +408,11 @@ export const ListingPage: React.FC<ListingPageProps> = ({
   }, [stage, listing, liveMode, fulfillment.usesServer, persistSwap]);
 
   const requestAutomatedClaim = useCallback(
-    async (swap: LiveSwapArtifacts, fundTxId: string, fundVout = 0) => {
+    async (swap: LiveSwapArtifacts, fundTxId: string, fundVout = 0, manual = false) => {
       if (!swap.isOnChainChipnet || !listing.protocol.daemonEndpoint) return;
       if (claimInFlightRef.current) return;
       claimInFlightRef.current = true;
-      setRetryingClaim(true);
+      if (manual) setRetryingClaim(true);
       try {
         const claimRes = await fetch(`${listing.protocol.daemonEndpoint}/escrow`, {
           method: 'POST',
@@ -473,7 +472,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
         setWasmError(err instanceof Error ? err.message : String(err));
       } finally {
         claimInFlightRef.current = false;
-        setRetryingClaim(false);
+        if (manual) setRetryingClaim(false);
       }
     },
     [listing.protocol.daemonEndpoint, onRefreshLive, persistSwap],
@@ -668,7 +667,6 @@ export const ListingPage: React.FC<ListingPageProps> = ({
 
   const checkExternalEscrowFunding = useCallback(async () => {
     if (!liveSwap?.isOnChainChipnet || liveSwap.fundTxId) return;
-    setCheckingPayment(true);
     try {
       const amountSats = Math.round(listing.priceBch * 1e8);
       const utxos = await fetchEscrowUtxosLive(liveSwap.escrowAddress);
@@ -677,10 +675,8 @@ export const ListingPage: React.FC<ListingPageProps> = ({
         setWasmError(null);
         await completeAfterFunding(funded.txid, funded.vout);
       }
-    } catch (err) {
-      setWasmError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setCheckingPayment(false);
+    } catch {
+      // ignore transient background poll errors
     }
   }, [completeAfterFunding, listing.priceBch, liveSwap]);
 
@@ -1134,7 +1130,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
 
               {stage === 'funding' && (
                 <div className="grid grid-cols-1 sm:grid-cols-12 gap-6 items-center pt-1">
-                  <div className="sm:col-span-4 flex flex-col items-center gap-2.5">
+                  <div className="sm:col-span-4 flex justify-center">
                     <QrCodeSvg
                       value={
                         liveSwap?.isOnChainChipnet
@@ -1143,20 +1139,14 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                       }
                       size={172}
                     />
-                    {liveSwap?.isOnChainChipnet && (
-                      <span className="inline-flex items-center gap-1.5 font-mono-code text-[11px] text-[var(--hw-verified)]">
-                        <span className="h-1.5 w-1.5 rounded-full bg-[var(--hw-verified)] animate-pulse" />
-                        Auto-watching BCH mempool
-                      </span>
-                    )}
                   </div>
                   <div className="sm:col-span-8 space-y-3.5">
                     <div className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--hw-verified)]">
                       <CheckCircle2 className="h-4 w-4 shrink-0" />
                       <span>
                         {liveSwap
-                          ? `Real PQ pi_wrap (${liveSwap.proofBytesKb} KB) verified in browser WASM (${liveSwap.verifyMs} ms)`
-                          : 'PQ proof verified — claiming this escrow releases your decryption key'}
+                          ? `PQ proof verified in browser WASM (${liveSwap.verifyMs} ms)`
+                          : 'PQ proof verified — claiming releases your decryption key'}
                       </span>
                     </div>
                     {wasmError && (
@@ -1164,35 +1154,26 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                         {wasmError}
                       </div>
                     )}
-                    <p className="text-xs sm:text-sm text-[var(--hw-ink-muted)] leading-relaxed">
+                    <p className="text-sm text-[var(--hw-ink-muted)] leading-relaxed">
                       Send <strong className="text-[var(--hw-ink)]">{listing.priceBch} BCH</strong>{' '}
-                      from any BCH wallet to this temporary P2SH32 escrow. Your refund key is saved
-                      locally in your browser vault—if {listing.creatorName} does not claim within{' '}
+                      from any wallet to this escrow address. Auto-refunds after{' '}
                       <strong className="text-[var(--hw-ink)]">
                         {fulfillment.refundAfterLabel}
-                      </strong>
-                      , you can reclaim 100% unilaterally.
+                      </strong>{' '}
+                      if unclaimed.
                     </p>
                     <CopyableHash
                       variant="box"
                       value={escrowAddressDisplay}
                       valueClassName="text-[var(--hw-ink)]"
                     />
-                    <div className="flex flex-wrap items-center gap-2.5">
+                    <div className="flex flex-wrap items-center gap-3 pt-0.5">
                       {liveSwap?.isOnChainChipnet ? (
                         <>
-                          <button
-                            onClick={() => void checkExternalEscrowFunding()}
-                            disabled={checkingPayment || payingBusy}
-                            className="inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold bg-[var(--hw-verified)] text-[#09090d] hover:opacity-90 disabled:opacity-60 transition-opacity cursor-pointer"
-                          >
-                            {checkingPayment ? (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                            ) : (
-                              <RefreshCw className="h-3.5 w-3.5" />
-                            )}
-                            {checkingPayment ? 'Checking Network…' : 'Check Payment Now'}
-                          </button>
+                          <div className="inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-semibold bg-[var(--hw-verified-soft)] border border-[var(--hw-verified)]/30 text-[var(--hw-verified)]">
+                            <span className="h-2 w-2 rounded-full bg-[var(--hw-verified)] animate-pulse shrink-0" />
+                            Waiting for your payment…
+                          </div>
                           {hasDevWallet && (
                             <button
                               onClick={() => void handleFundOnChainOrSimulate()}
@@ -1201,7 +1182,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                             >
                               {payingBusy
                                 ? 'Sending from Dev Wallet…'
-                                : `Or Pay from Dev Wallet (${listing.priceBch} BCH)`}
+                                : `Pay from Dev Wallet (${listing.priceBch} BCH)`}
                             </button>
                           )}
                         </>
@@ -1248,7 +1229,12 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                     <button
                       onClick={() =>
                         liveSwap?.fundTxId &&
-                        void requestAutomatedClaim(liveSwap, liveSwap.fundTxId, liveSwap.fundVout ?? 0)
+                        void requestAutomatedClaim(
+                          liveSwap,
+                          liveSwap.fundTxId,
+                          liveSwap.fundVout ?? 0,
+                          true,
+                        )
                       }
                       disabled={retryingClaim}
                       className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-60 cursor-pointer"
