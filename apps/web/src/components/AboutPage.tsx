@@ -59,7 +59,7 @@ export const AboutPage: React.FC<AboutPageProps> = ({
 
         <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-5 space-y-2">
           <Lock className="h-5 w-5 text-[var(--hw-verified)]" />
-          <h2 className="text-base font-bold text-[var(--hw-ink)]">Trustless Security</h2>
+          <h2 className="text-base font-bold text-[var(--hw-ink)]">Private &amp; Atomic</h2>
           <p className="text-sm leading-relaxed text-[var(--hw-ink-muted)]">
             Secured end-to-end with cryptography—only the buyer can access the file, and the seller
             is guaranteed to get paid.
