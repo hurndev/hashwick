@@ -32,6 +32,10 @@ export interface SellerDaemonOptions {
   /** Seller's ML-DSA-65 post-quantum identity for signing per-buyer wrapped offers. */
   creatorPublicKeyHex: string;
   creatorSecretKeyHex: string;
+  /** Bind host (default '127.0.0.1'; use '0.0.0.0' for Docker/public servers). */
+  host?: string;
+  /** Optional public URL advertised by this daemon. */
+  publicBaseUrl?: string;
 }
 
 export interface RunningSellerDaemon {
@@ -234,6 +238,19 @@ export async function startSellerDaemon(
               dsProofWaitMs: opts.dsProofWaitMs ?? 3500,
             });
             if (!safety.safe) {
+              // If the only issue is an unconfirmed parent input (e.g. external wallet spent 0-conf change),
+              // return HTTP 202 so the buyer UI can smoothly auto-retry once 1 block confirms!
+              if (!safety.hasDoubleSpendProof && !safety.allParentInputsConfirmed) {
+                sendJson(res, 202, {
+                  status: 'waiting_confirmation',
+                  retryable: true,
+                  message:
+                    'Your wallet spent an unconfirmed input — waiting for 1 BCH confirmation before releasing key',
+                  reason: safety.reason,
+                  safety,
+                });
+                return;
+              }
               sendJson(res, 409, {
                 error: `0-conf safety check rejected: ${safety.reason}`,
                 safety,
@@ -249,6 +266,7 @@ export async function startSellerDaemon(
             if ((txInfo?.confirmations ?? 0) < 1) {
               sendJson(res, 202, {
                 status: 'waiting_confirmation',
+                retryable: true,
                 message: 'Waiting for 1 BCH block confirmation before claiming',
               });
               return;
@@ -297,16 +315,21 @@ export async function startSellerDaemon(
     }
   });
 
+  const bindHost = opts.host ?? process.env.HASHWICK_HOST ?? '127.0.0.1';
   await new Promise<void>((resolve) => {
-    server.listen(port, '127.0.0.1', () => resolve());
+    server.listen(port, bindHost, () => resolve());
   });
   const addr = server.address();
   const boundPort = typeof addr === 'object' && addr ? addr.port : port;
+  const baseUrl =
+    opts.publicBaseUrl ??
+    process.env.HASHWICK_DAEMON_PUBLIC_URL ??
+    `http://${bindHost === '0.0.0.0' ? '127.0.0.1' : bindHost}:${boundPort}`;
 
   return {
     server,
     port: boundPort,
-    baseUrl: `http://127.0.0.1:${boundPort}`,
+    baseUrl,
     store,
     blobs,
     close: async () => {

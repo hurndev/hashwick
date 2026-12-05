@@ -1,5 +1,6 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowUpRight,
   Clock,
   Globe,
@@ -7,17 +8,22 @@ import {
   LayoutDashboard,
   Moon,
   Plus,
+  RefreshCw,
   Search,
   ShieldCheck,
+  ShoppingBag,
   Sun,
   Zap,
 } from 'lucide-react';
 import { Category, LISTINGS, Listing, STOREFRONT_INFO } from './data/listings';
+import { loadBuyerVault, type StoredBuyerSwap } from './lib/buyerVault';
 import {
+  fetchChainStatus,
   fetchLiveListings,
   fetchLiveOrders,
   fetchLiveWalletStatus,
   mapRemoteRowToListing,
+  type LiveChainStatus,
   type LiveManualOrder,
   type LiveWalletStatus,
 } from './lib/liveApi';
@@ -25,6 +31,7 @@ import { HashwickLogo, HashwickMark } from './components/Logo';
 import { CoverArt } from './components/CoverArt';
 import { ListingModal } from './components/ListingModal';
 import { PublishModal } from './components/PublishModal';
+import { PurchasesModal } from './components/PurchasesModal';
 import { SellerDashboardModal } from './components/SellerDashboardModal';
 
 const CATEGORIES: Category[] = [
@@ -36,45 +43,127 @@ const CATEGORIES: Category[] = [
   'Audio & Samples',
 ];
 
+function buildFallbackListingFromSwap(swap: StoredBuyerSwap): Listing {
+  const refundHours = Math.max(1, Math.round(swap.refundTimeoutBlocks / 6));
+  return {
+    id: swap.listingId,
+    title: swap.listingTitle,
+    subtitle: 'Resumed from your browser recovery vault',
+    category: (['Music', 'Books & Zines', 'Software', 'Datasets', 'Audio & Samples'].includes(
+      swap.category,
+    )
+      ? swap.category
+      : 'Software') as Listing['category'],
+    creatorName: swap.creatorName,
+    creatorId: 'hwk1recovered',
+    verifiedDomain: null,
+    priceBch: swap.priceBch,
+    priceUsd: Number((swap.priceBch * 400).toFixed(2)),
+    fileSize: swap.fileSize,
+    formatSummary: swap.formatSummary,
+    fulfillment: {
+      kind: swap.fulfillmentKind,
+      badgeLabel: swap.fulfillmentKind === 'instant' ? 'Instant' : swap.fulfillmentKind,
+      headline:
+        swap.fulfillmentKind === 'manual'
+          ? 'Manual delivery'
+          : swap.fulfillmentKind === 'instant'
+            ? 'Instant delivery (~5 seconds)'
+            : 'Automated delivery (~10 min)',
+      explanation: `Recovered from browser buyer vault. Unilateral refund after ${refundHours} hours (${swap.refundTimeoutBlocks} blocks).`,
+      typicalWait: swap.fulfillmentKind === 'instant' ? '~5 seconds' : '~10 minutes',
+      refundAfterLabel: `${refundHours} hours`,
+      refundTimeoutBlocks: swap.refundTimeoutBlocks,
+      usesServer: swap.fulfillmentKind !== 'manual',
+    },
+    publishedAt: swap.createdAt.slice(0, 10),
+    coverVariant: 'amber-telemetry',
+    description: 'Recovered purchase from your browser self-custody vault.',
+    contents: [swap.formatSummary],
+    protocol: {
+      ciphertextHash: swap.ciphertextSha256,
+      masterKeyCommitment: swap.hMasterHex,
+      ipfsCid: swap.ciphertextUrl,
+      anchorTxId: swap.fundTxId ?? '',
+      daemonEndpoint: swap.daemonEndpoint,
+      pqSignatureAlg: 'ML-DSA-65',
+      zkProofSystem: 'SHA256-STARK (FRI)',
+      escrowScript: 'OP_SHA256 + CSV',
+    },
+  };
+}
+
 export const App: React.FC = () => {
   const [darkMode, setDarkMode] = useState(true);
   const [activeCategory, setActiveCategory] = useState<Category>('All');
   const [searchQuery, setSearchQuery] = useState('');
   const [onlyInstant, setOnlyInstant] = useState(false);
   const [onlyVerifiedDomain, setOnlyVerifiedDomain] = useState(false);
+
   const [selectedListing, setSelectedListing] = useState<Listing | null>(null);
+  const [resumeSwap, setResumeSwap] = useState<StoredBuyerSwap | null>(null);
   const [showPublish, setShowPublish] = useState(false);
   const [showSellerDash, setShowSellerDash] = useState(false);
+  const [showPurchases, setShowPurchases] = useState(false);
+
   const [walletStatus, setWalletStatus] = useState<LiveWalletStatus | null>(null);
+  const [chainStatus, setChainStatus] = useState<LiveChainStatus | null>(null);
   const [liveListings, setLiveListings] = useState<Listing[] | null>(null);
   const [liveOrders, setLiveOrders] = useState<LiveManualOrder[]>([]);
+  const [initialLoading, setInitialLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [vaultVersion, setVaultVersion] = useState(0);
 
-  const refreshLiveState = async () => {
-    const [status, rows, orders] = await Promise.all([
-      fetchLiveWalletStatus(),
-      fetchLiveListings(),
-      fetchLiveOrders(),
-    ]);
-    setWalletStatus(status);
-    if (rows && rows.length > 0) {
-      setLiveListings(rows.map((r, i) => mapRemoteRowToListing(r, i)));
-    } else if (rows) {
-      setLiveListings([]);
+  const buyerVault = useMemo(() => {
+    void vaultVersion;
+    return loadBuyerVault();
+  }, [vaultVersion]);
+
+  const refreshLiveState = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      const [status, chain, rows, orders] = await Promise.all([
+        fetchLiveWalletStatus(),
+        fetchChainStatus(),
+        fetchLiveListings(),
+        fetchLiveOrders(),
+      ]);
+      setWalletStatus(status);
+      setChainStatus(chain);
+      if (rows && rows.length > 0) {
+        setLiveListings(rows.map((r, i) => mapRemoteRowToListing(r, i)));
+      } else if (rows) {
+        setLiveListings([]);
+      }
+      setLiveOrders(orders);
+    } finally {
+      setInitialLoading(false);
+      setRefreshing(false);
     }
-    setLiveOrders(orders);
-  };
+  }, []);
 
   useEffect(() => {
     void refreshLiveState();
-  }, []);
+    const timer = window.setInterval(() => {
+      void refreshLiveState();
+    }, 30_000);
+    return () => window.clearInterval(timer);
+  }, [refreshLiveState]);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
   }, [darkMode]);
 
   const catalog = liveListings && liveListings.length > 0 ? liveListings : LISTINGS;
-  const isLiveBackend = Boolean(walletStatus && liveListings);
+  const activeNetwork = chainStatus?.network ?? walletStatus?.network ?? 'chipnet';
+  const activeBlockHeight = chainStatus?.blockHeight ?? walletStatus?.blockHeight ?? null;
+  const isLiveBackend = Boolean((chainStatus || walletStatus) && liveListings);
+  const hasDevWallet = Boolean(walletStatus);
   const pendingManualCount = liveOrders.filter((o) => o.status === 'funded').length;
+  const savedSwapsCount = buyerVault.swaps.length;
+  const activeAttentionSwaps = buyerVault.swaps.filter(
+    (s) => s.status === 'waiting_confirm' || s.status === 'settling',
+  ).length;
 
   const featuredListing = useMemo(
     () => catalog.find((item) => item.featured) ?? catalog[0],
@@ -99,35 +188,80 @@ export const App: React.FC = () => {
   }, [catalog, activeCategory, searchQuery, onlyInstant, onlyVerifiedDomain]);
 
   const showSpotlight =
-    activeCategory === 'All' && !searchQuery.trim() && !onlyInstant && !onlyVerifiedDomain;
+    Boolean(featuredListing) &&
+    activeCategory === 'All' &&
+    !searchQuery.trim() &&
+    !onlyInstant &&
+    !onlyVerifiedDomain;
 
-  const gridListings = showSpotlight
-    ? filteredListings.filter((item) => item.id !== featuredListing.id)
-    : filteredListings;
+  const gridListings =
+    showSpotlight && featuredListing
+      ? filteredListings.filter((item) => item.id !== featuredListing.id)
+      : filteredListings;
+
+  const handleResumeSwap = (swap: StoredBuyerSwap) => {
+    const matching = catalog.find((item) => item.id === swap.listingId);
+    setShowPurchases(false);
+    setResumeSwap(swap);
+    setSelectedListing(matching ?? buildFallbackListingFromSwap(swap));
+  };
 
   return (
     <div className="min-h-screen flex flex-col bg-[var(--hw-bg)] text-[var(--hw-ink)] transition-colors duration-200">
-      {/* Thin Chipnet Network Banner */}
-      <div className="border-b border-[var(--hw-border)] bg-[var(--hw-surface)] px-4 py-1.5 text-center">
+      {/* Network Health Banner */}
+      <div className="border-b border-[var(--hw-border)] bg-[var(--hw-surface)] px-3 sm:px-4 py-1.5">
         <div className="mx-auto max-w-6xl flex items-center justify-center gap-2 font-mono-code text-[11px] text-[var(--hw-ink-muted)]">
-          <span className="h-1.5 w-1.5 rounded-full bg-[var(--hw-verified)] shrink-0" />
-          {isLiveBackend && walletStatus ? (
+          <span
+            className={`h-1.5 w-1.5 rounded-full shrink-0 ${
+              isLiveBackend
+                ? 'bg-[var(--hw-verified)] animate-pulse'
+                : initialLoading
+                  ? 'bg-[var(--hw-accent)] animate-pulse'
+                  : 'bg-[var(--hw-ink-faint)]'
+            }`}
+          />
+          {initialLoading ? (
+            <span>Connecting to Hashwick BCH node…</span>
+          ) : isLiveBackend && activeBlockHeight !== null ? (
             <>
-              <span className="font-semibold text-[var(--hw-verified)]">CHIPNET LIVE</span>
-              <span>·</span>
-              <span>Block {walletStatus.blockHeight}</span>
-              <span className="hidden sm:inline">·</span>
-              <span className="hidden sm:inline">
-                Wallet {(walletStatus.balanceSats / 1e8).toFixed(5)} tBCH
+              <span className="font-semibold text-[var(--hw-verified)]">
+                {activeNetwork.toUpperCase()} LIVE
               </span>
+              <span>·</span>
+              <span>Block {activeBlockHeight}</span>
+              {walletStatus && (
+                <>
+                  <span className="hidden sm:inline">·</span>
+                  <span className="hidden sm:inline">
+                    Dev Wallet {(walletStatus.balanceSats / 1e8).toFixed(5)}{' '}
+                    {activeNetwork === 'mainnet' ? 'BCH' : 'tBCH'}
+                  </span>
+                </>
+              )}
+              <button
+                onClick={() => void refreshLiveState()}
+                className="ml-1 text-[var(--hw-ink-faint)] hover:text-[var(--hw-ink)] cursor-pointer"
+                title="Refresh live chain state"
+                aria-label="Refresh live chain state"
+              >
+                <RefreshCw className={`h-3 w-3 ${refreshing ? 'animate-spin' : ''}`} />
+              </button>
             </>
           ) : (
             <>
-              <span className="font-semibold text-[var(--hw-ink)]">CHIPNET</span>
+              <span className="font-semibold text-[var(--hw-ink)]">OFFLINE WASM PREVIEW</span>
               <span className="hidden sm:inline">·</span>
               <span className="hidden sm:inline">
-                Browser WASM preview (run <code className="text-[var(--hw-ink)]">npm run dev:chipnet</code> for live on-chain swaps)
+                Run <code className="text-[var(--hw-ink)]">npm run dev:chipnet</code> for live
+                on-chain BCH swaps
               </span>
+              <button
+                onClick={() => void refreshLiveState()}
+                className="ml-1 text-[var(--hw-ink-faint)] hover:text-[var(--hw-ink)] cursor-pointer"
+                title="Retry connecting to live backend"
+              >
+                <RefreshCw className={`h-3 w-3 ${refreshing ? 'animate-spin' : ''}`} />
+              </button>
             </>
           )}
         </div>
@@ -135,7 +269,7 @@ export const App: React.FC = () => {
 
       {/* Top Navigation */}
       <header className="sticky top-0 z-30 border-b border-[var(--hw-border)] bg-[var(--hw-bg)]/90 backdrop-blur-md">
-        <div className="mx-auto max-w-6xl px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+        <div className="mx-auto max-w-6xl px-4 sm:px-6 h-16 flex items-center justify-between gap-2 sm:gap-4">
           <button
             onClick={() => {
               setActiveCategory('All');
@@ -143,7 +277,7 @@ export const App: React.FC = () => {
               setOnlyInstant(false);
               setOnlyVerifiedDomain(false);
             }}
-            className="cursor-pointer focus:outline-none"
+            className="cursor-pointer focus:outline-none shrink-0"
             aria-label="Hashwick home"
           >
             <HashwickLogo />
@@ -162,13 +296,34 @@ export const App: React.FC = () => {
           </div>
 
           {/* Right actions */}
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2">
+            <button
+              onClick={() => setShowPurchases(true)}
+              className="relative inline-flex items-center gap-1.5 rounded-xl px-2.5 sm:px-3 py-2 text-xs font-semibold border border-[var(--hw-border)] bg-[var(--hw-surface)] text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)] transition-colors cursor-pointer"
+              title="My Purchases, browser refund keys & recovery receipts"
+            >
+              <ShoppingBag className="h-3.5 w-3.5 text-[var(--hw-verified)]" />
+              <span className="hidden lg:inline">Purchases</span>
+              {savedSwapsCount > 0 && (
+                <span
+                  className={`inline-flex items-center justify-center rounded-full px-1.5 py-0.5 text-[10px] font-bold leading-none ${
+                    activeAttentionSwaps > 0
+                      ? 'bg-[var(--hw-accent)] text-[var(--hw-accent-fg)]'
+                      : 'bg-[var(--hw-surface-subtle)] text-[var(--hw-ink-muted)]'
+                  }`}
+                >
+                  {savedSwapsCount}
+                </span>
+              )}
+            </button>
+
             <button
               onClick={() => {
                 void refreshLiveState();
                 setShowSellerDash(true);
               }}
-              className="relative inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold border border-[var(--hw-border)] bg-[var(--hw-surface)] text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)] transition-colors cursor-pointer"
+              className="relative inline-flex items-center gap-1.5 rounded-xl px-2.5 sm:px-3 py-2 text-xs font-semibold border border-[var(--hw-border)] bg-[var(--hw-surface)] text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)] transition-colors cursor-pointer"
+              title="Seller Dashboard, Moderation Queue & PoP Reports"
             >
               <LayoutDashboard className="h-3.5 w-3.5 text-[var(--hw-accent)]" />
               <span className="hidden sm:inline">Seller</span>
@@ -181,10 +336,10 @@ export const App: React.FC = () => {
 
             <button
               onClick={() => setShowPublish(true)}
-              className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-xl px-3 sm:px-3.5 py-2 text-xs font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] transition-colors cursor-pointer"
             >
               <Plus className="h-3.5 w-3.5" />
-              Publish
+              <span className="hidden xs:inline sm:inline">Publish</span>
             </button>
 
             <button
@@ -199,23 +354,24 @@ export const App: React.FC = () => {
         </div>
       </header>
 
-      <main className="flex-1 mx-auto w-full max-w-6xl px-4 sm:px-6 py-8 sm:py-10 space-y-10">
+      <main className="flex-1 mx-auto w-full max-w-6xl px-4 sm:px-6 py-7 sm:py-10 space-y-8 sm:space-y-10">
         {/* Clean Geometric Intro Strip */}
-        <section className="flex flex-col md:flex-row md:items-end justify-between gap-6 pb-8 border-b border-[var(--hw-border)]">
+        <section className="flex flex-col md:flex-row md:items-end justify-between gap-5 sm:gap-6 pb-7 sm:pb-8 border-b border-[var(--hw-border)]">
           <div className="max-w-2xl space-y-2.5">
             <h1 className="font-wordmark text-2xl sm:text-[2.15rem] font-bold leading-[1.15] tracking-[-0.03em] text-[var(--hw-ink)]">
               The digital goods marketplace.
             </h1>
             <p className="text-sm sm:text-[15px] leading-relaxed text-[var(--hw-ink-muted)]">
               Buy and sell DRM-free music, books, software, and datasets directly—settled atomically
-              on Bitcoin Cash with post-quantum proofs, zero middlemen, and a 0% sales cut.
+              on Bitcoin Cash with post-quantum proofs, browser-held refund keys, and a 0% sales
+              cut.
             </p>
           </div>
 
           <div className="flex flex-wrap gap-2 text-[11px] font-mono-code text-[var(--hw-ink-muted)]">
             <span className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--hw-border)] bg-[var(--hw-surface)] px-2.5 py-1.5">
               <ShieldCheck className="h-3.5 w-3.5 text-[var(--hw-verified)]" />
-              PQ Sealed (ML-DSA + STARK)
+              PQ Sealed (ML-DSA + KKW ZK)
             </span>
             <span className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 font-semibold bg-[var(--hw-lime)] text-[var(--hw-lime-fg)]">
               <Zap className="h-3.5 w-3.5" />
@@ -237,7 +393,7 @@ export const App: React.FC = () => {
         </div>
 
         {/* Category & Filter Bar */}
-        <section className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <section className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
           <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0">
             {CATEGORIES.map((cat) => {
               const active = activeCategory === cat;
@@ -257,7 +413,7 @@ export const App: React.FC = () => {
             })}
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               onClick={() => setOnlyInstant(!onlyInstant)}
               className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
@@ -285,10 +441,13 @@ export const App: React.FC = () => {
         </section>
 
         {/* Featured Spotlight */}
-        {showSpotlight && (
+        {showSpotlight && featuredListing && (
           <section>
             <article
-              onClick={() => setSelectedListing(featuredListing)}
+              onClick={() => {
+                setResumeSwap(null);
+                setSelectedListing(featuredListing);
+              }}
               className="group grid grid-cols-1 md:grid-cols-12 rounded-2xl overflow-hidden border border-[var(--hw-border)] bg-[var(--hw-surface)] hover:border-[var(--hw-border-strong)] transition-all cursor-pointer"
             >
               <div className="md:col-span-6 aspect-[16/10] md:aspect-auto overflow-hidden">
@@ -298,9 +457,9 @@ export const App: React.FC = () => {
                 />
               </div>
 
-              <div className="md:col-span-6 p-6 sm:p-8 flex flex-col justify-between space-y-6">
+              <div className="md:col-span-6 p-5 sm:p-8 flex flex-col justify-between space-y-6">
                 <div className="space-y-3">
-                  <div className="flex items-center justify-between gap-2 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                     <span className="font-mono-code uppercase tracking-[0.09em] text-[var(--hw-accent)] font-medium">
                       Featured · {featuredListing.category}
                     </span>
@@ -314,7 +473,7 @@ export const App: React.FC = () => {
                     </span>
                   </div>
 
-                  <h2 className="text-2xl sm:text-[1.75rem] font-bold tracking-[-0.025em] leading-tight text-[var(--hw-ink)] group-hover:text-[var(--hw-accent)] transition-colors">
+                  <h2 className="text-xl sm:text-[1.75rem] font-bold tracking-[-0.025em] leading-tight text-[var(--hw-ink)] group-hover:text-[var(--hw-accent)] transition-colors">
                     {featuredListing.title}
                   </h2>
 
@@ -332,6 +491,12 @@ export const App: React.FC = () => {
                         {featuredListing.verifiedDomain}
                       </span>
                     )}
+                    {(featuredListing.defectReportCount ?? 0) > 0 && (
+                      <span className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 bg-[var(--hw-warning-soft)] text-[var(--hw-warning)] text-[11px] font-mono-code">
+                        <AlertTriangle className="h-3 w-3" />
+                        {featuredListing.defectReportCount} PoP report
+                      </span>
+                    )}
                   </div>
                 </div>
 
@@ -339,7 +504,7 @@ export const App: React.FC = () => {
                   <div className="font-mono-code text-[11px] text-[var(--hw-ink-faint)]">
                     {featuredListing.fileSize} · {featuredListing.formatSummary}
                   </div>
-                  <div className="pt-4 border-t border-[var(--hw-border)] flex items-center justify-between gap-4">
+                  <div className="pt-4 border-t border-[var(--hw-border)] flex flex-wrap items-center justify-between gap-4">
                     <div className="flex items-center gap-2.5">
                       <span className="inline-flex items-center rounded-full px-3 py-1 font-mono-code text-xs font-bold leading-none bg-[var(--hw-lime)] text-[var(--hw-lime-fg)]">
                         {featuredListing.priceBch} BCH
@@ -362,7 +527,7 @@ export const App: React.FC = () => {
 
         {/* Catalog Grid */}
         <section className="space-y-4">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-xs font-semibold uppercase tracking-[0.09em] text-[var(--hw-ink-faint)]">
               {showSpotlight ? 'Recent Releases' : `Matching Releases (${filteredListings.length})`}
             </h2>
@@ -372,7 +537,7 @@ export const App: React.FC = () => {
           </div>
 
           {gridListings.length === 0 ? (
-            <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-12 text-center space-y-2">
+            <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-10 sm:p-12 text-center space-y-2">
               <p className="text-sm font-medium text-[var(--hw-ink)]">
                 No releases match those filters.
               </p>
@@ -389,11 +554,14 @@ export const App: React.FC = () => {
               </button>
             </div>
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5 sm:gap-6">
               {gridListings.map((item) => (
                 <article
                   key={item.id}
-                  onClick={() => setSelectedListing(item)}
+                  onClick={() => {
+                    setResumeSwap(null);
+                    setSelectedListing(item);
+                  }}
                   className="group flex flex-col rounded-2xl overflow-hidden border border-[var(--hw-border)] bg-[var(--hw-surface)] hover:border-[var(--hw-border-strong)] hover:-translate-y-0.5 transition-all cursor-pointer"
                 >
                   <div className="relative aspect-[4/3] overflow-hidden border-b border-[var(--hw-border)]">
@@ -404,6 +572,12 @@ export const App: React.FC = () => {
                     <span className="absolute top-3 left-3 rounded-md bg-black/70 backdrop-blur-sm px-2 py-0.5 text-[10px] font-medium text-white">
                       {item.category}
                     </span>
+                    {(item.defectReportCount ?? 0) > 0 && (
+                      <span className="absolute top-3 right-3 inline-flex items-center gap-1 rounded-md bg-black/80 backdrop-blur-sm px-2 py-0.5 text-[10px] font-mono-code font-semibold text-[var(--hw-warning)]">
+                        <AlertTriangle className="h-3 w-3" />
+                        {item.defectReportCount}
+                      </span>
+                    )}
                   </div>
 
                   <div className="p-5 flex-1 flex flex-col justify-between gap-4">
@@ -486,7 +660,7 @@ export const App: React.FC = () => {
       </main>
 
       {/* Understated Storefront Indexer Footer */}
-      <footer className="mt-16 border-t border-[var(--hw-border)] bg-[var(--hw-surface)]/50">
+      <footer className="mt-12 sm:mt-16 border-t border-[var(--hw-border)] bg-[var(--hw-surface)]/50">
         <div className="mx-auto max-w-6xl px-4 sm:px-6 py-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-xs text-[var(--hw-ink-muted)]">
           <div className="flex items-center gap-3">
             <HashwickMark className="h-6 w-6" small />
@@ -504,7 +678,7 @@ export const App: React.FC = () => {
           <div className="font-mono-code text-[11px] text-[var(--hw-ink-faint)] flex flex-wrap gap-x-4 gap-y-1">
             <span>OP_SHA256 Escrow</span>
             <span>ML-DSA-65 Identity</span>
-            <span>SHA256-STARK Proofs</span>
+            <span>KKW PQ-ZK Proofs</span>
           </div>
         </div>
       </footer>
@@ -513,18 +687,26 @@ export const App: React.FC = () => {
         <ListingModal
           listing={selectedListing}
           liveMode={isLiveBackend}
+          hasDevWallet={hasDevWallet}
+          defaultRefundAddress={buyerVault.defaultRefundAddress}
+          resumeSwap={resumeSwap}
           onRefreshLive={refreshLiveState}
+          onVaultChange={() => setVaultVersion((v) => v + 1)}
           onOpenSellerDash={() => {
             setSelectedListing(null);
+            setResumeSwap(null);
             void refreshLiveState();
             setShowSellerDash(true);
           }}
-          onClose={() => setSelectedListing(null)}
+          onClose={() => {
+            setSelectedListing(null);
+            setResumeSwap(null);
+          }}
         />
       )}
       {showPublish && (
         <PublishModal
-          liveMode={isLiveBackend}
+          liveMode={hasDevWallet}
           onPublished={refreshLiveState}
           onClose={() => setShowPublish(false)}
         />
@@ -535,6 +717,15 @@ export const App: React.FC = () => {
           orders={liveOrders}
           onRefresh={refreshLiveState}
           onClose={() => setShowSellerDash(false)}
+        />
+      )}
+      {showPurchases && (
+        <PurchasesModal
+          hasDevWallet={hasDevWallet}
+          onResumeSwap={handleResumeSwap}
+          onVaultChange={() => setVaultVersion((v) => v + 1)}
+          onRefreshLive={refreshLiveState}
+          onClose={() => setShowPurchases(false)}
         />
       )}
     </div>

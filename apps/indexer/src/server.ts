@@ -12,10 +12,12 @@ import {
   type SignedWrappedOffer,
 } from '@hashwick/protocol';
 import {
+  createHashLockEscrow,
   extractPreimageFromClaimTx,
   parseAnchorTxHex,
   type BchNetwork,
 } from '@hashwick/contracts';
+import type { ElectrumNetworkProvider, NetworkProvider } from 'cashscript';
 import { BlobStore } from './blobs.js';
 import { IndexerStore, type ApprovalStatus } from './store.js';
 
@@ -30,6 +32,10 @@ export interface IndexerServerOptions {
   approvalRequired: boolean;
   adminToken: string;
   maxUploadBytes?: number;
+  /** Optional BCH NetworkProvider enabling public stateless chain helpers (/api/chain/*). */
+  provider?: NetworkProvider;
+  /** Bind address (default '127.0.0.1'; set '0.0.0.0' for Docker/public deployment). */
+  host?: string;
 }
 
 export interface RunningIndexer {
@@ -107,6 +113,149 @@ export async function startIndexerServer(
         return;
       }
 
+      // 1b. Public stateless BCH chain helpers (no private keys; enables browser-native buyers without local bridge!)
+      if (req.method === 'GET' && path === '/api/chain/status') {
+        if (!opts.provider) {
+          sendJson(res, 503, { error: 'Chain provider not configured on this indexer' });
+          return;
+        }
+        const blockHeight = await opts.provider.getBlockHeight();
+        sendJson(res, 200, { network: opts.network, blockHeight });
+        return;
+      }
+
+      if (req.method === 'POST' && path === '/api/chain/escrow-address') {
+        if (!opts.provider) {
+          sendJson(res, 503, { error: 'Chain provider not configured on this indexer' });
+          return;
+        }
+        const raw = await readBody(req, 64 * 1024);
+        const { buyerPubkeyHex, sellerPubkeyHex, hashLockHex, refundTimeoutBlocks } = JSON.parse(
+          raw.toString('utf8'),
+        ) as {
+          buyerPubkeyHex: string;
+          sellerPubkeyHex: string;
+          hashLockHex: string;
+          refundTimeoutBlocks: number;
+        };
+        const escrow = createHashLockEscrow(opts.provider, {
+          buyerPubkey: buyerPubkeyHex,
+          sellerPubkey: sellerPubkeyHex,
+          hashLock: hashLockHex,
+          refundTimeoutBlocks,
+        });
+        sendJson(res, 200, { escrowAddress: escrow.address, buyerPubkeyHex });
+        return;
+      }
+
+      if (req.method === 'GET' && path === '/api/chain/utxos') {
+        if (!opts.provider) {
+          sendJson(res, 503, { error: 'Chain provider not configured on this indexer' });
+          return;
+        }
+        const address = url.searchParams.get('address');
+        if (!address) {
+          sendJson(res, 400, { error: 'address query param required' });
+          return;
+        }
+        const utxos = await opts.provider.getUtxos(address);
+        sendJson(res, 200, {
+          utxos: utxos.map((u) => ({
+            txid: u.txid,
+            vout: u.vout,
+            satoshis: Number(u.satoshis),
+          })),
+        });
+        return;
+      }
+
+      if (req.method === 'POST' && path === '/api/chain/escrow-status') {
+        if (!opts.provider) {
+          sendJson(res, 503, { error: 'Chain provider not configured on this indexer' });
+          return;
+        }
+        const raw = await readBody(req, 64 * 1024);
+        const { escrowAddress, fundTxId, refundTimeoutBlocks } = JSON.parse(
+          raw.toString('utf8'),
+        ) as {
+          escrowAddress: string;
+          fundTxId?: string;
+          refundTimeoutBlocks: number;
+        };
+        const [blockHeight, utxos] = await Promise.all([
+          opts.provider.getBlockHeight(),
+          opts.provider.getUtxos(escrowAddress),
+        ]);
+        const targetUtxo = fundTxId ? utxos.find((u) => u.txid === fundTxId) : utxos[0];
+        let confirmations = 0;
+        const txToCheck = targetUtxo?.txid ?? fundTxId;
+        if (txToCheck && 'performRequest' in opts.provider) {
+          try {
+            const txInfo = (await (opts.provider as ElectrumNetworkProvider).performRequest(
+              'blockchain.transaction.get',
+              txToCheck,
+              true,
+            )) as { confirmations?: number };
+            confirmations = Math.max(0, Number(txInfo?.confirmations ?? 0));
+          } catch {
+            confirmations = 0;
+          }
+        }
+        const blocksRemaining = Math.max(0, refundTimeoutBlocks - confirmations);
+        sendJson(res, 200, {
+          blockHeight,
+          confirmations,
+          blocksRemaining,
+          canRefund: Boolean(targetUtxo) && confirmations >= refundTimeoutBlocks,
+          spent: Boolean(fundTxId) && !targetUtxo,
+          utxos: utxos.map((u) => ({
+            txid: u.txid,
+            vout: u.vout,
+            satoshis: Number(u.satoshis),
+          })),
+        });
+        return;
+      }
+
+      if (req.method === 'POST' && path === '/api/chain/extract-preimage') {
+        const raw = await readBody(req, 512 * 1024);
+        const { claimTxId, claimTxHex, hashLockHex } = JSON.parse(raw.toString('utf8')) as {
+          claimTxId?: string;
+          claimTxHex?: string;
+          hashLockHex: string;
+        };
+        const rawHex =
+          claimTxHex ??
+          (claimTxId && opts.provider ? await opts.provider.getRawTransaction(claimTxId) : null);
+        if (!rawHex) {
+          sendJson(res, 400, { error: 'claimTxHex or claimTxId required' });
+          return;
+        }
+        const preimage = extractPreimageFromClaimTx(rawHex, hashLockHex);
+        if (!preimage) {
+          sendJson(res, 404, { error: 'No matching preimage found in transaction' });
+          return;
+        }
+        sendJson(res, 200, { preimageTHex: Buffer.from(preimage).toString('hex') });
+        return;
+      }
+
+      if (req.method === 'POST' && path === '/api/chain/broadcast') {
+        if (!opts.provider) {
+          sendJson(res, 503, { error: 'Chain provider not configured on this indexer' });
+          return;
+        }
+        const raw = await readBody(req, 512 * 1024);
+        const { rawTxHex } = JSON.parse(raw.toString('utf8')) as { rawTxHex: string };
+        if (!rawTxHex) {
+          sendJson(res, 400, { error: 'rawTxHex required' });
+          return;
+        }
+        const txid = await opts.provider.sendRawTransaction(rawTxHex);
+        sendJson(res, 200, { txid });
+        return;
+      }
+
       // 2. Content-addressed blob upload & download
       if (req.method === 'POST' && path === '/api/blobs') {
         const raw = await readBody(req, maxUploadBytes);
@@ -145,6 +294,7 @@ export async function startIndexerServer(
         const items = rows.map((r) => ({
           ...r,
           availableManualOffers: store.countAvailableManualOffers(r.listingId),
+          defectReportCount: store.countDefectReports(r.listingId),
         }));
         sendJson(res, 200, { listings: items });
         return;
@@ -392,6 +542,22 @@ export async function startIndexerServer(
         return;
       }
 
+      const orderRefundMatch = path.match(/^\/api\/orders\/([^/]+)\/refund$/);
+      if (req.method === 'POST' && orderRefundMatch) {
+        const orderId = decodeURIComponent(orderRefundMatch[1]);
+        const raw = await readBody(req, 64 * 1024);
+        const { refundTxId } = raw.length
+          ? (JSON.parse(raw.toString('utf8')) as { refundTxId?: string })
+          : { refundTxId: undefined };
+        const updated = store.markOrderRefunded(orderId, refundTxId);
+        if (!updated) {
+          sendJson(res, 404, { error: 'Order not found' });
+          return;
+        }
+        sendJson(res, 200, { order: updated });
+        return;
+      }
+
       // 9. Proof-of-Purchase gated defect reports
       if (req.method === 'POST' && path === '/api/reports') {
         const raw = await readBody(req, 128 * 1024);
@@ -400,8 +566,17 @@ export async function startIndexerServer(
           sendJson(res, 400, { error: 'Incomplete Proof-of-Purchase defect report' });
           return;
         }
-        store.addDefectReport(report);
-        sendJson(res, 201, { status: 'recorded' });
+        try {
+          store.addDefectReport(report);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (msg.includes('UNIQUE')) {
+            sendJson(res, 409, { error: 'A Proof-of-Purchase defect report already exists for this escrow.' });
+            return;
+          }
+          throw err;
+        }
+        sendJson(res, 201, { status: 'recorded', report });
         return;
       }
 
@@ -418,17 +593,21 @@ export async function startIndexerServer(
     }
   });
 
+  const bindHost = opts.host ?? process.env.HASHWICK_HOST ?? '127.0.0.1';
   await new Promise<void>((resolve) => {
-    server.listen(port, '127.0.0.1', () => resolve());
+    server.listen(port, bindHost, () => resolve());
   });
 
   const addr = server.address();
   const boundPort = typeof addr === 'object' && addr ? addr.port : port;
+  const publicBaseUrl =
+    process.env.HASHWICK_INDEXER_PUBLIC_URL ??
+    `http://${bindHost === '0.0.0.0' ? '127.0.0.1' : bindHost}:${boundPort}`;
 
   return {
     server,
     port: boundPort,
-    baseUrl: `http://127.0.0.1:${boundPort}`,
+    baseUrl: publicBaseUrl,
     store,
     blobs,
     close: async () => {

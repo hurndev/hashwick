@@ -289,6 +289,22 @@ export class IndexerStore {
     return this.getOrder(orderId);
   }
 
+  markOrderRefunded(orderId: string, refundTxId?: string): StoredOrderRow | null {
+    const existing = this.getOrder(orderId);
+    if (!existing) return null;
+    this.db
+      .prepare(`UPDATE orders SET status = 'refunded', claim_txid = COALESCE(?, claim_txid) WHERE order_id = ?`)
+      .run(refundTxId ?? null, orderId);
+    return this.getOrder(orderId);
+  }
+
+  countDefectReports(listingId: string): number {
+    const row = this.db
+      .prepare(`SELECT COUNT(*) AS cnt FROM defect_reports WHERE listing_id = ?`)
+      .get(listingId) as { cnt: number };
+    return Number(row?.cnt ?? 0);
+  }
+
   addDefectReport(report: ProofOfPurchaseReport): void {
     this.db
       .prepare(

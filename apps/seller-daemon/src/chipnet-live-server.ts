@@ -17,10 +17,12 @@ import {
   buildAnchorTx,
   buildClaimEscrowTx,
   buildFundEscrowTx,
+  buildRefundEscrowTx,
   createHashLockEscrow,
   extractPreimageFromClaimTx,
   generateBchKeypair,
   keypairFromPrivateKey,
+  type BchNetwork,
   type ZeroConfElectrumClient,
 } from '@hashwick/contracts';
 import { startIndexerServer } from '@hashwick/indexer';
@@ -42,21 +44,24 @@ interface SavedChipnetWallet {
 }
 
 const ROOT_DIR = resolve(process.cwd());
-const WALLET_PATH = resolve(ROOT_DIR, '.chipnet-wallet.json');
-const DATA_DIR = resolve(ROOT_DIR, 'data/chipnet-live');
+const NETWORK: BchNetwork = process.env.HASHWICK_NETWORK === 'mainnet' ? 'mainnet' : 'chipnet';
+const BIND_HOST = process.env.HASHWICK_HOST ?? '127.0.0.1';
+const WALLET_PATH = resolve(ROOT_DIR, NETWORK === 'mainnet' ? '.mainnet-wallet.json' : '.chipnet-wallet.json');
+const DATA_DIR = resolve(ROOT_DIR, `data/${NETWORK}-live`);
 const INDEXER_PORT = Number(process.env.HASHWICK_INDEXER_PORT ?? 4787);
 const DAEMON_PORT = Number(process.env.HASHWICK_DAEMON_PORT ?? 4788);
 const WALLET_BRIDGE_PORT = Number(process.env.HASHWICK_WALLET_PORT ?? 4789);
 const ADMIN_TOKEN = process.env.HASHWICK_ADMIN_TOKEN ?? 'chipnet-dev-admin';
+const APPROVAL_REQUIRED = process.env.HASHWICK_APPROVAL_REQUIRED === 'true';
 
 async function loadOrCreateWallet(): Promise<SavedChipnetWallet> {
   if (existsSync(WALLET_PATH)) {
     return JSON.parse(readFileSync(WALLET_PATH, 'utf8')) as SavedChipnetWallet;
   }
-  const funder = generateBchKeypair('chipnet');
-  const sellerHot = generateBchKeypair('chipnet');
-  const sellerCold = generateBchKeypair('chipnet');
-  const storefrontFee = generateBchKeypair('chipnet');
+  const funder = generateBchKeypair(NETWORK);
+  const sellerHot = generateBchKeypair(NETWORK);
+  const sellerCold = generateBchKeypair(NETWORK);
+  const storefrontFee = generateBchKeypair(NETWORK);
   const creatorIdentity = await pqCrypto.generateIdentity();
   const saved: SavedChipnetWallet = {
     createdAt: new Date().toISOString(),
@@ -119,9 +124,9 @@ const manualSeedHex = '42'.repeat(32);
 
 async function main() {
   const wallet = await loadOrCreateWallet();
-  const provider = new ElectrumNetworkProvider('chipnet');
-  const funder = keypairFromPrivateKey(Buffer.from(wallet.funderPrivKeyHex, 'hex'), 'chipnet');
-  const sellerHot = keypairFromPrivateKey(Buffer.from(wallet.sellerHotPrivKeyHex, 'hex'), 'chipnet');
+  const provider = new ElectrumNetworkProvider(NETWORK);
+  const funder = keypairFromPrivateKey(Buffer.from(wallet.funderPrivKeyHex, 'hex'), NETWORK);
+  const sellerHot = keypairFromPrivateKey(Buffer.from(wallet.sellerHotPrivKeyHex, 'hex'), NETWORK);
 
   const electrumClient: ZeroConfElectrumClient = {
     async request(method: string, ...params: unknown[]) {
@@ -133,13 +138,15 @@ async function main() {
     {
       dbPath: resolve(DATA_DIR, 'indexer.sqlite'),
       blobDir: resolve(DATA_DIR, 'indexer-blobs'),
-      network: 'chipnet',
-      name: 'Hashwick Chipnet Flagship',
+      network: NETWORK,
+      name: NETWORK === 'mainnet' ? 'Hashwick Mainnet Flagship' : 'Hashwick Chipnet Flagship',
       policy: 'fee',
       feeAddress: wallet.storefrontFeeAddress,
       minFeeSats: 2_000,
-      approvalRequired: false,
+      approvalRequired: APPROVAL_REQUIRED,
       adminToken: ADMIN_TOKEN,
+      provider,
+      host: BIND_HOST,
     },
     INDEXER_PORT,
   );
@@ -156,6 +163,7 @@ async function main() {
       payoutAddress: wallet.sellerColdAddress,
       creatorPublicKeyHex: wallet.creatorIdentity.public_key_hex,
       creatorSecretKeyHex: wallet.creatorIdentity.secret_key_hex,
+      host: BIND_HOST,
     },
     DAEMON_PORT,
   );
@@ -371,7 +379,7 @@ async function main() {
         const balanceSats = utxos.reduce((s, u) => s + u.satoshis, 0n);
         const coldBalanceSats = coldUtxos.reduce((s, u) => s + u.satoshis, 0n);
         sendJson(res, 200, {
-          network: 'chipnet',
+          network: NETWORK,
           blockHeight: height,
           funderAddress: funder.p2pkhAddress,
           buyerPubkeyHex: funder.publicKeyHex,
@@ -388,23 +396,181 @@ async function main() {
         return;
       }
 
-      // Compute deterministic P2SH32 HashLockEscrow address for any offer
+      // Compute deterministic P2SH32 HashLockEscrow address for any offer (uses browser buyer pubkey when supplied!)
       if (req.method === 'POST' && path === '/api/wallet/escrow-address') {
-        const { sellerPubkeyHex, hashLockHex, refundTimeoutBlocks } = await readJson<{
-          sellerPubkeyHex: string;
-          hashLockHex: string;
-          refundTimeoutBlocks: number;
-        }>(req);
+        const { buyerPubkeyHex, sellerPubkeyHex, hashLockHex, refundTimeoutBlocks } =
+          await readJson<{
+            buyerPubkeyHex?: string;
+            sellerPubkeyHex: string;
+            hashLockHex: string;
+            refundTimeoutBlocks: number;
+          }>(req);
+        const effectiveBuyerPk = buyerPubkeyHex || funder.publicKeyHex;
         const escrow = createHashLockEscrow(provider, {
-          buyerPubkey: funder.publicKey,
+          buyerPubkey: effectiveBuyerPk,
           sellerPubkey: sellerPubkeyHex,
           hashLock: hashLockHex,
           refundTimeoutBlocks,
         });
         sendJson(res, 200, {
           escrowAddress: escrow.address,
-          buyerPubkeyHex: funder.publicKeyHex,
+          buyerPubkeyHex: effectiveBuyerPk,
         });
+        return;
+      }
+
+      // Check confirmation depth & CSV refund eligibility for an escrow
+      if (req.method === 'POST' && path === '/api/wallet/escrow-status') {
+        const { escrowAddress, fundTxId, refundTimeoutBlocks } = await readJson<{
+          escrowAddress: string;
+          fundTxId?: string;
+          refundTimeoutBlocks: number;
+        }>(req);
+        const [blockHeight, utxos] = await Promise.all([
+          provider.getBlockHeight(),
+          provider.getUtxos(escrowAddress),
+        ]);
+        const targetUtxo = fundTxId ? utxos.find((u) => u.txid === fundTxId) : utxos[0];
+        let confirmations = 0;
+        const txToCheck = targetUtxo?.txid ?? fundTxId;
+        if (txToCheck) {
+          try {
+            const txInfo = (await provider.performRequest(
+              'blockchain.transaction.get',
+              txToCheck,
+              true,
+            )) as { confirmations?: number };
+            confirmations = Math.max(0, Number(txInfo?.confirmations ?? 0));
+          } catch {
+            confirmations = 0;
+          }
+        }
+        const blocksRemaining = Math.max(0, refundTimeoutBlocks - confirmations);
+        sendJson(res, 200, {
+          blockHeight,
+          confirmations,
+          blocksRemaining,
+          canRefund: Boolean(targetUtxo) && confirmations >= refundTimeoutBlocks,
+          spent: Boolean(fundTxId) && !targetUtxo,
+          utxos: utxos.map((u) => ({
+            txid: u.txid,
+            vout: u.vout,
+            satoshis: Number(u.satoshis),
+          })),
+        });
+        return;
+      }
+
+      // Unilateral buyer refund(buyerSig) after BIP68 CSV timeout
+      if (req.method === 'POST' && path === '/api/wallet/refund-escrow') {
+        const {
+          buyerPrivateKeyHex,
+          sellerPubkeyHex,
+          hashLockHex,
+          refundTimeoutBlocks,
+          refundAddress,
+          fundTxId,
+          orderId,
+        } = await readJson<{
+          buyerPrivateKeyHex?: string;
+          sellerPubkeyHex: string;
+          hashLockHex: string;
+          refundTimeoutBlocks: number;
+          refundAddress?: string;
+          fundTxId?: string;
+          orderId?: string;
+        }>(req);
+
+        const buyerKey = buyerPrivateKeyHex
+          ? keypairFromPrivateKey(Buffer.from(buyerPrivateKeyHex, 'hex'), NETWORK)
+          : funder;
+        const escrow = createHashLockEscrow(provider, {
+          buyerPubkey: buyerKey.publicKey,
+          sellerPubkey: sellerPubkeyHex,
+          hashLock: hashLockHex,
+          refundTimeoutBlocks,
+        });
+        const utxos = await escrow.getUtxos();
+        const utxo = fundTxId ? utxos.find((u) => u.txid === fundTxId) : utxos[0];
+        if (!utxo) {
+          sendJson(res, 409, {
+            error: `No unspent escrow UTXO found at ${escrow.address} (may already be claimed or refunded)`,
+          });
+          return;
+        }
+        const txInfo = (await provider.performRequest(
+          'blockchain.transaction.get',
+          utxo.txid,
+          true,
+        )) as { confirmations?: number };
+        const confirmations = Math.max(0, Number(txInfo?.confirmations ?? 0));
+        if (confirmations < refundTimeoutBlocks) {
+          sendJson(res, 409, {
+            error: `CSV timelock not elapsed yet: ${confirmations}/${refundTimeoutBlocks} confirmations (${refundTimeoutBlocks - confirmations} blocks remaining).`,
+            confirmations,
+            blocksRemaining: refundTimeoutBlocks - confirmations,
+          });
+          return;
+        }
+
+        const targetRefundAddr = refundAddress || funder.p2pkhAddress;
+        const refundTx = await buildRefundEscrowTx({
+          provider,
+          escrow,
+          escrowUtxo: utxo,
+          buyerPrivateKey: buyerKey.privateKey,
+          refundAddress: targetRefundAddr,
+          refundTimeoutBlocks,
+        }).send();
+
+        if (orderId) {
+          indexer.store.markOrderRefunded(orderId, refundTx.txid);
+        }
+
+        sendJson(res, 200, {
+          refundTxId: refundTx.txid,
+          refundTxHex: refundTx.hex,
+          refundAddress: targetRefundAddr,
+        });
+        return;
+      }
+
+      // Local operator moderation & PoP defect report endpoints (proxied with local admin token)
+      if (req.method === 'GET' && path === '/api/admin/listings') {
+        const rows = indexer.store.listListings({
+          includePending: true,
+          includeDelisted: true,
+        });
+        sendJson(res, 200, {
+          listings: rows.map((r) => ({
+            ...r,
+            availableManualOffers: indexer.store.countAvailableManualOffers(r.listingId),
+            defectReportCount: indexer.store.countDefectReports(r.listingId),
+          })),
+        });
+        return;
+      }
+
+      if (req.method === 'POST' && path === '/api/admin/moderate') {
+        const { listingId, approvalStatus } = await readJson<{
+          listingId: string;
+          approvalStatus: 'pending' | 'approved' | 'rejected';
+        }>(req);
+        if (!['pending', 'approved', 'rejected'].includes(approvalStatus)) {
+          sendJson(res, 400, { error: 'Invalid approvalStatus' });
+          return;
+        }
+        const updated = indexer.store.setApprovalStatus(listingId, approvalStatus);
+        if (!updated) {
+          sendJson(res, 404, { error: 'Listing not found' });
+          return;
+        }
+        sendJson(res, 200, { listing: updated });
+        return;
+      }
+
+      if (req.method === 'GET' && path === '/api/admin/reports') {
+        sendJson(res, 200, { reports: indexer.store.listDefectReports() });
         return;
       }
 
@@ -701,7 +867,7 @@ async function main() {
   const utxos = await provider.getUtxos(funder.p2pkhAddress);
   const balance = utxos.reduce((s, u) => s + u.satoshis, 0n);
 
-  console.log(`\nHashwick Live BCH Chipnet Stack Ready (block ${height})`);
+  console.log(`\nHashwick Live BCH ${NETWORK.toUpperCase()} Stack Ready (block ${height})`);
   console.log(`  Indexer API:      ${indexer.baseUrl}`);
   console.log(`  Seller Daemon:    ${daemon.baseUrl}`);
   console.log(`  Chipnet Bridge:   http://127.0.0.1:${WALLET_BRIDGE_PORT}`);

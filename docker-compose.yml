@@ -1,0 +1,59 @@
+services:
+  indexer:
+    build:
+      context: .
+      args:
+        VITE_HASHWICK_INDEXER_URL: ${VITE_HASHWICK_INDEXER_URL:-http://localhost:4787}
+        VITE_HASHWICK_WALLET_URL: ${VITE_HASHWICK_WALLET_URL:-}
+    command: ["node", "apps/indexer/dist/cli.js"]
+    environment:
+      HASHWICK_HOST: 0.0.0.0
+      HASHWICK_NETWORK: ${HASHWICK_NETWORK:-chipnet}
+      HASHWICK_INDEXER_PORT: 4787
+      HASHWICK_INDEXER_PUBLIC_URL: ${HASHWICK_INDEXER_PUBLIC_URL:-http://localhost:4787}
+      HASHWICK_STOREFRONT_NAME: ${HASHWICK_STOREFRONT_NAME:-Hashwick Flagship}
+      HASHWICK_FEE_POLICY: ${HASHWICK_FEE_POLICY:-fee}
+      HASHWICK_FEE_ADDRESS: ${HASHWICK_FEE_ADDRESS:-bchtest:qzm8x7r4k2v9p6n3w5j0y8h4c2f7d9s6a3u5e1t8r2}
+      HASHWICK_MIN_FEE_SATS: ${HASHWICK_MIN_FEE_SATS:-2000}
+      HASHWICK_APPROVAL_REQUIRED: ${HASHWICK_APPROVAL_REQUIRED:-false}
+      HASHWICK_ADMIN_TOKEN: ${HASHWICK_ADMIN_TOKEN:-change-me-admin}
+      HASHWICK_DATA_DIR: /data/indexer
+    ports:
+      - "4787:4787"
+    volumes:
+      - hashwick_data:/data
+    restart: unless-stopped
+
+  seller-daemon:
+    build:
+      context: .
+    command: ["node", "apps/seller-daemon/dist/cli.js"]
+    environment:
+      HASHWICK_HOST: 0.0.0.0
+      HASHWICK_NETWORK: ${HASHWICK_NETWORK:-chipnet}
+      HASHWICK_DAEMON_PORT: 4788
+      HASHWICK_DAEMON_PUBLIC_URL: ${HASHWICK_DAEMON_PUBLIC_URL:-http://localhost:4788}
+      HASHWICK_DSPROOF_WAIT_MS: ${HASHWICK_DSPROOF_WAIT_MS:-3500}
+      HASHWICK_PAYOUT_ADDRESS: ${HASHWICK_PAYOUT_ADDRESS:-}
+      HASHWICK_DATA_DIR: /data/daemon
+    ports:
+      - "4788:4788"
+    volumes:
+      - hashwick_data:/data
+    restart: unless-stopped
+
+  web:
+    build:
+      context: .
+      args:
+        VITE_HASHWICK_INDEXER_URL: ${VITE_HASHWICK_INDEXER_URL:-http://localhost:4787}
+        VITE_HASHWICK_WALLET_URL: ${VITE_HASHWICK_WALLET_URL:-}
+    command: ["npm", "run", "preview", "--workspace=apps/web", "--", "--host", "0.0.0.0", "--port", "4173"]
+    ports:
+      - "4173:4173"
+    depends_on:
+      - indexer
+    restart: unless-stopped
+
+volumes:
+  hashwick_data:

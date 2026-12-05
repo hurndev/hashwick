@@ -41,6 +41,32 @@ export interface LiveManualOrder {
   createdAt: string;
 }
 
+export interface LiveChainStatus {
+  network: 'chipnet' | 'mainnet';
+  blockHeight: number;
+}
+
+export interface LiveEscrowStatus {
+  blockHeight: number;
+  confirmations: number;
+  blocksRemaining: number;
+  canRefund: boolean;
+  spent: boolean;
+  utxos: Array<{ txid: string; vout: number; satoshis: number }>;
+}
+
+export interface LiveDefectReport {
+  version: 1;
+  listingId: string;
+  escrowTxId: string;
+  escrowVout: number;
+  buyerBchPubkeyHex: string;
+  reason: 'corrupted' | 'misrepresented' | 'empty' | 'other';
+  details: string;
+  buyerSignatureHex: string;
+  createdAt: string;
+}
+
 export interface RemoteSignedListingRow {
   listingId: string;
   creatorId: string;
@@ -51,6 +77,7 @@ export interface RemoteSignedListingRow {
   feePaidSats: number;
   listingSha256: string;
   availableManualOffers: number;
+  defectReportCount?: number;
   signedListing: {
     body: {
       listingId: string;
@@ -171,6 +198,8 @@ export function mapRemoteRowToListing(row: RemoteSignedListingRow, index: number
     coverVariant: knownCover[b.listingId] ?? COVER_CYCLE[index % COVER_CYCLE.length],
     description: b.description,
     contents: b.contents,
+    defectReportCount: row.defectReportCount ?? 0,
+    approvalStatus: row.approvalStatus,
     protocol: {
       ciphertextHash: b.archive.sha256,
       masterKeyCommitment: b.masterKeyCommitment,
@@ -193,6 +222,238 @@ export async function fetchLiveWalletStatus(): Promise<LiveWalletStatus | null> 
     return (await res.json()) as LiveWalletStatus;
   } catch {
     return null;
+  }
+}
+
+export async function fetchChainStatus(): Promise<LiveChainStatus | null> {
+  try {
+    const res = await fetch(`${INDEXER_URL}/api/chain/status`, {
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!res.ok) return null;
+    return (await res.json()) as LiveChainStatus;
+  } catch {
+    return null;
+  }
+}
+
+export async function computeEscrowAddressLive(params: {
+  buyerPubkeyHex: string;
+  sellerPubkeyHex: string;
+  hashLockHex: string;
+  refundTimeoutBlocks: number;
+}): Promise<{ escrowAddress: string; buyerPubkeyHex: string }> {
+  // Prefer stateless public indexer chain helper; fall back to local wallet bridge if needed
+  for (const url of [
+    `${INDEXER_URL}/api/chain/escrow-address`,
+    `${WALLET_BRIDGE_URL}/api/wallet/escrow-address`,
+  ]) {
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(params),
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (res.ok) {
+        return (await res.json()) as { escrowAddress: string; buyerPubkeyHex: string };
+      }
+    } catch {
+      // try next
+    }
+  }
+  throw new Error('Could not compute P2SH32 escrow address from Indexer or local bridge');
+}
+
+export async function fetchEscrowUtxosLive(
+  address: string,
+): Promise<Array<{ txid: string; vout: number; satoshis: number }>> {
+  for (const url of [
+    `${INDEXER_URL}/api/chain/utxos?address=${encodeURIComponent(address)}`,
+    `${WALLET_BRIDGE_URL}/api/wallet/escrow-utxos?address=${encodeURIComponent(address)}`,
+  ]) {
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(8_000) });
+      if (res.ok) {
+        const json = (await res.json()) as {
+          utxos: Array<{ txid: string; vout: number; satoshis: number }>;
+        };
+        return json.utxos;
+      }
+    } catch {
+      // try next
+    }
+  }
+  return [];
+}
+
+export async function fetchEscrowStatusLive(params: {
+  escrowAddress: string;
+  fundTxId?: string;
+  refundTimeoutBlocks: number;
+}): Promise<LiveEscrowStatus | null> {
+  for (const url of [
+    `${INDEXER_URL}/api/chain/escrow-status`,
+    `${WALLET_BRIDGE_URL}/api/wallet/escrow-status`,
+  ]) {
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(params),
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (res.ok) {
+        return (await res.json()) as LiveEscrowStatus;
+      }
+    } catch {
+      // try next
+    }
+  }
+  return null;
+}
+
+export async function extractPreimageLive(params: {
+  claimTxId?: string;
+  claimTxHex?: string;
+  hashLockHex: string;
+}): Promise<string> {
+  for (const url of [
+    `${INDEXER_URL}/api/chain/extract-preimage`,
+    `${WALLET_BRIDGE_URL}/api/wallet/extract-preimage`,
+  ]) {
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(params),
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (res.ok) {
+        const json = (await res.json()) as { preimageTHex: string };
+        return json.preimageTHex;
+      }
+    } catch {
+      // try next
+    }
+  }
+  throw new Error('Failed to extract preimage from claim transaction');
+}
+
+export async function claimRefundLive(params: {
+  buyerPrivateKeyHex?: string;
+  sellerPubkeyHex: string;
+  hashLockHex: string;
+  refundTimeoutBlocks: number;
+  refundAddress?: string;
+  fundTxId?: string;
+  orderId?: string;
+}): Promise<{ refundTxId: string; refundTxHex: string; refundAddress: string }> {
+  const res = await fetch(`${WALLET_BRIDGE_URL}/api/wallet/refund-escrow`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(params),
+    signal: AbortSignal.timeout(20_000),
+  });
+  const json = (await res.json()) as {
+    refundTxId?: string;
+    refundTxHex?: string;
+    refundAddress?: string;
+    error?: string;
+  };
+  if (!res.ok || !json.refundTxId || !json.refundTxHex || !json.refundAddress) {
+    throw new Error(json.error ?? `Refund broadcast failed (${res.status})`);
+  }
+  return {
+    refundTxId: json.refundTxId,
+    refundTxHex: json.refundTxHex,
+    refundAddress: json.refundAddress,
+  };
+}
+
+export async function submitDefectReportLive(report: LiveDefectReport): Promise<void> {
+  const res = await fetch(`${INDEXER_URL}/api/reports`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(report),
+    signal: AbortSignal.timeout(10_000),
+  });
+  const json = (await res.json()) as { error?: string };
+  if (!res.ok) {
+    throw new Error(json.error ?? `Report submission failed (${res.status})`);
+  }
+}
+
+export async function fetchDefectReportsLive(listingId?: string): Promise<LiveDefectReport[]> {
+  try {
+    const qs = listingId ? `?listingId=${encodeURIComponent(listingId)}` : '';
+    const res = await fetch(`${INDEXER_URL}/api/reports${qs}`, {
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (!res.ok) return [];
+    const json = (await res.json()) as { reports: LiveDefectReport[] };
+    return json.reports ?? [];
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchAdminListingsLive(
+  adminToken?: string,
+): Promise<RemoteSignedListingRow[]> {
+  if (adminToken) {
+    const res = await fetch(
+      `${INDEXER_URL}/api/listings?includePending=true&includeDelisted=true`,
+      {
+        headers: { 'x-admin-token': adminToken },
+        signal: AbortSignal.timeout(8_000),
+      },
+    );
+    if (!res.ok) throw new Error(`Admin listing fetch failed (${res.status})`);
+    const json = (await res.json()) as { listings: RemoteSignedListingRow[] };
+    return json.listings;
+  }
+  const res = await fetch(`${WALLET_BRIDGE_URL}/api/admin/listings`, {
+    signal: AbortSignal.timeout(8_000),
+  });
+  if (!res.ok) throw new Error(`Local admin fetch failed (${res.status})`);
+  const json = (await res.json()) as { listings: RemoteSignedListingRow[] };
+  return json.listings;
+}
+
+export async function moderateListingLive(
+  listingId: string,
+  approvalStatus: 'pending' | 'approved' | 'rejected',
+  adminToken?: string,
+): Promise<void> {
+  if (adminToken) {
+    const res = await fetch(
+      `${INDEXER_URL}/api/admin/listings/${encodeURIComponent(listingId)}/moderate`,
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-admin-token': adminToken,
+        },
+        body: JSON.stringify({ approvalStatus }),
+        signal: AbortSignal.timeout(10_000),
+      },
+    );
+    if (!res.ok) {
+      const json = (await res.json().catch(() => ({}))) as { error?: string };
+      throw new Error(json.error ?? `Moderation failed (${res.status})`);
+    }
+    return;
+  }
+  const res = await fetch(`${WALLET_BRIDGE_URL}/api/admin/moderate`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ listingId, approvalStatus }),
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!res.ok) {
+    const json = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(json.error ?? `Moderation failed (${res.status})`);
   }
 }
 

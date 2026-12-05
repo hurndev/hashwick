@@ -47,6 +47,8 @@ export interface Listing {
   coverVariant: CoverVariant;
   description: string;
   contents: string[];
+  defectReportCount?: number;
+  approvalStatus?: 'pending' | 'approved' | 'rejected';
   previewTracks?: PreviewTrack[];
   previewExcerpt?: string;
   protocol: {
