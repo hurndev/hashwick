@@ -14,6 +14,8 @@ interface CopyableHashProps {
   valueClassName?: string;
   /** Allow toggling full expanded view (default true). */
   expandable?: boolean;
+  /** Start expanded showing the full string (default false). */
+  defaultExpanded?: boolean;
 }
 
 function middleEllipsis(value: string, head: number, tail: number): string {
@@ -29,9 +31,10 @@ export const CopyableHash: React.FC<CopyableHashProps> = ({
   variant = 'inline',
   valueClassName = 'text-[var(--hw-ink-muted)]',
   expandable = true,
+  defaultExpanded = false,
 }) => {
   const [copied, setCopied] = useState(false);
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(defaultExpanded);
 
   const defaultHead =
     value.startsWith('bchtest:') || value.startsWith('bitcoincash:')
@@ -126,6 +129,33 @@ export const CopyableHash: React.FC<CopyableHashProps> = ({
             {value}
           </code>
         )}
+      </div>
+    );
+  }
+
+  if (defaultExpanded && !expandable) {
+    return (
+      <div className="flex items-start justify-between gap-2 min-w-0">
+        <code
+          className={`font-mono-code text-xs break-all leading-relaxed ${valueClassName}`}
+        >
+          {value}
+        </code>
+        <button
+          type="button"
+          onClick={handleCopy}
+          className="rounded-md px-1.5 py-0.5 text-[11px] font-medium text-[var(--hw-ink-faint)] hover:text-[var(--hw-ink)] hover:bg-[var(--hw-surface-subtle)] inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0"
+          title="Copy full value"
+        >
+          {copied ? (
+            <>
+              <Check className="h-3.5 w-3.5 text-[var(--hw-verified)]" />
+              <span className="text-[var(--hw-verified)]">Copied</span>
+            </>
+          ) : (
+            <Copy className="h-3.5 w-3.5" />
+          )}
+        </button>
       </div>
     );
   }

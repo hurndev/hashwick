@@ -1681,11 +1681,16 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                 ].map(([label, val, isCopyable]) => (
                   <div
                     key={String(label)}
-                    className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 py-1.5 border-b border-[var(--hw-border)]/60 last:border-b-0"
+                    className="space-y-1 py-2 border-b border-[var(--hw-border)]/60 last:border-b-0"
                   >
-                    <span className="text-[var(--hw-ink-faint)] shrink-0">{String(label)}</span>
+                    <div className="text-[var(--hw-ink-faint)] font-medium">{String(label)}</div>
                     {isCopyable ? (
-                      <CopyableHash value={String(val)} valueClassName="text-[var(--hw-ink)]" />
+                      <CopyableHash
+                        value={String(val)}
+                        defaultExpanded
+                        expandable={false}
+                        valueClassName="text-[var(--hw-ink)]"
+                      />
                     ) : (
                       <span className="font-mono-code text-[var(--hw-ink)]">{String(val)}</span>
                     )}
