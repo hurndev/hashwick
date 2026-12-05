@@ -39,7 +39,7 @@ const ACTOR_STYLES: Record<Actor, { label: string; badge: string; border: string
     border: 'border-[var(--hw-warning)]/35',
   },
   indexer: {
-    label: 'Blind Storefront',
+    label: 'Storefront Relay',
     badge: 'bg-[var(--hw-surface-subtle)] text-[var(--hw-ink-muted)]',
     border: 'border-[var(--hw-border-strong)]',
   },
