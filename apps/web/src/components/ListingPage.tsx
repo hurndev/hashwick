@@ -27,6 +27,7 @@ import {
   deriveBuyerSwapKeypair,
   exportRecoveryReceiptJson,
   loadBuyerVault,
+  removeBuyerSwap,
   signProofOfPurchaseMessage,
   upsertBuyerSwap,
   type StoredBuyerSwap,
@@ -137,6 +138,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
   const [reportNote, setReportNote] = useState<string | null>(null);
 
   const unsealInFlightRef = useRef(false);
+  const checkoutActiveRef = useRef(true);
 
   const { fulfillment } = listing;
   const escrowAddressDisplay = liveSwap?.escrowAddress ?? resumeSwap?.escrowAddress ?? '';
@@ -545,7 +547,9 @@ export const ListingPage: React.FC<ListingPageProps> = ({
       const amountSats = Math.round(listing.priceBch * 1e8);
       const fundedSwap: LiveSwapArtifacts = { ...liveSwap, fundTxId, fundVout };
       setLiveSwap(fundedSwap);
-      setStage('settling');
+      if (checkoutActiveRef.current) {
+        setStage('settling');
+      }
       persistSwap(fundedSwap, 'settling');
 
       try {
@@ -848,7 +852,9 @@ export const ListingPage: React.FC<ListingPageProps> = ({
         refundTxId: res.refundTxId,
       };
       setLiveSwap(refundedSwap);
-      setStage('refunded');
+      if (checkoutActiveRef.current) {
+        setStage('refunded');
+      }
       persistSwap(refundedSwap, 'refunded', `Refunded to ${res.refundAddress}`);
       if (onRefreshLive) void onRefreshLive();
     } catch (err) {
@@ -917,6 +923,31 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     }
   };
 
+  const handleStartCheckout = () => {
+    checkoutActiveRef.current = true;
+    setStage('negotiating');
+  };
+
+  const handleCloseCheckout = () => {
+    checkoutActiveRef.current = false;
+
+    // An unfunded checkout has no on-chain obligations, so do not leave it in Purchases.
+    if (!liveSwap?.fundTxId && liveSwap?.isOnChainChipnet) {
+      const swapKey = liveSwap.requestId ?? liveSwap.offerId;
+      if (swapKey) {
+        removeBuyerSwap(swapKey);
+        onVaultChange?.();
+      }
+    }
+
+    setStage('browse');
+    setLiveSwap(null);
+    setEscrowStatus(null);
+    setWasmError(null);
+    setWaitingConfirmReason(null);
+    setPayingBusy(false);
+  };
+
   const handleDownloadDecrypted = () => {
     const fileBlob = liveSwap?.decryptedBytes
       ? new Blob([new Uint8Array(liveSwap.decryptedBytes)], { type: 'application/octet-stream' })
@@ -940,10 +971,17 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     const url = URL.createObjectURL(fileBlob);
     const a = document.createElement('a');
     a.href = url;
-    const suggestedName =
-      listing.formatSummary.includes('.') && !listing.formatSummary.includes(' ')
-        ? listing.formatSummary
-        : `${listing.id}-decrypted.txt`;
+    const originalName = listing.contents[0]?.split(/[\\/]/).pop()?.trim();
+    const formatExtension = /^[a-z0-9]{1,10}$/i.test(listing.formatSummary)
+      ? listing.formatSummary.toLowerCase()
+      : null;
+    const suggestedName = liveSwap?.decryptedBytes
+      ? originalName && /\.[^.]+$/.test(originalName)
+        ? originalName
+        : formatExtension
+          ? `${listing.id}-decrypted.${formatExtension}`
+          : `${listing.id}-decrypted.bin`
+      : `${listing.id}-decrypted.txt`;
     a.download = suggestedName;
     a.click();
     URL.revokeObjectURL(url);
@@ -1074,7 +1112,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
 
               {stage === 'browse' && (
                 <button
-                  onClick={() => setStage('negotiating')}
+                  onClick={handleStartCheckout}
                   className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-xl px-6 py-3 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] transition-colors cursor-pointer"
                 >
                   <Lock className="h-4 w-4" />
@@ -1104,20 +1142,26 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                     </button>
                   )}
                   <button
-                    onClick={() => {
-                      setStage('browse');
-                      setWasmError(null);
-                      setWaitingConfirmReason(null);
-                    }}
+                    onClick={handleCloseCheckout}
                     className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium border border-[var(--hw-border)] bg-[var(--hw-bg)] text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)] transition-colors cursor-pointer"
                     title={
-                      stage === 'unlocked' || stage === 'refunded'
-                        ? 'Close checkout'
+                      liveSwap?.fundTxId ||
+                      stage === 'settling' ||
+                      stage === 'waiting_confirm' ||
+                      stage === 'unlocked' ||
+                      stage === 'refunded'
+                        ? 'Close checkout; your escrow remains available in Purchases'
                         : 'Cancel checkout'
                     }
                   >
                     <X className="h-3.5 w-3.5" />
-                    {stage === 'unlocked' || stage === 'refunded' ? 'Close' : 'Cancel'}
+                    {liveSwap?.fundTxId ||
+                    stage === 'settling' ||
+                    stage === 'waiting_confirm' ||
+                    stage === 'unlocked' ||
+                    stage === 'refunded'
+                      ? 'Close'
+                      : 'Cancel'}
                   </button>
                 </div>
               </div>
