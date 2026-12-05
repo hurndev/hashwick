@@ -40,6 +40,8 @@ import {
   claimRefundLive,
   computeEscrowAddressLive,
   createPurchaseRequestLive,
+  INSTANT_OFFER_TIMEOUT_MS,
+  INSTANT_REFUND_TIMEOUT_BLOCKS,
   extractPreimageLive,
   fetchEscrowStatusLive,
   fetchEscrowUtxosLive,
@@ -77,6 +79,7 @@ interface ListingPageProps {
 type CheckoutStage =
   | 'browse'
   | 'negotiating'
+  | 'offer-expired'
   | 'requested'
   | 'funding'
   | 'waiting_confirm'
@@ -90,6 +93,8 @@ interface LiveSwapArtifacts {
   buyerKemEncapsKeyHex?: string;
   buyerKemDecapsKeyHex?: string;
   cancelTokenHex?: string;
+  purchaseMode?: 'instant' | 'next-block' | 'manual';
+  refundTimeoutBlocks?: number;
   offerId?: string;
   escrowAddress: string;
   buyerPrivkeyHex?: string;
@@ -124,6 +129,9 @@ export const ListingPage: React.FC<ListingPageProps> = ({
   onBack,
 }) => {
   const [stage, setStage] = useState<CheckoutStage>(resumeSwap ? resumeSwap.status : 'browse');
+  const [selectedPurchaseMode, setSelectedPurchaseMode] = useState<
+    'instant' | 'next-block' | 'manual'
+  >(resumeSwap?.fulfillmentKind ?? listing.fulfillment.kind);
   const [showProofs, setShowProofs] = useState(false);
   const [playingTrack, setPlayingTrack] = useState<number | null>(null);
   const [trackProgress, setTrackProgress] = useState(0);
@@ -151,10 +159,25 @@ export const ListingPage: React.FC<ListingPageProps> = ({
   const [reportNote, setReportNote] = useState<string | null>(null);
 
   const unsealInFlightRef = useRef(false);
+  const instantExpiryInFlightRef = useRef(false);
   const checkoutActiveRef = useRef(true);
   const preparedFundingRef = useRef<PreparedWalletTransaction | null>(null);
 
   const { fulfillment } = listing;
+  const purchaseMode =
+    liveSwap?.purchaseMode ?? resumeSwap?.fulfillmentKind ?? selectedPurchaseMode;
+  const refundTimeoutBlocks =
+    liveSwap?.refundTimeoutBlocks ??
+    resumeSwap?.refundTimeoutBlocks ??
+    (purchaseMode === 'instant'
+      ? INSTANT_REFUND_TIMEOUT_BLOCKS
+      : fulfillment.refundTimeoutBlocks);
+  const refundAfterLabel =
+    refundTimeoutBlocks === 2
+      ? '2 blocks (~20 min)'
+      : refundTimeoutBlocks % 6 === 0
+        ? `${refundTimeoutBlocks / 6} hours`
+        : `${refundTimeoutBlocks} blocks`;
   const escrowAddressDisplay = liveSwap?.escrowAddress ?? resumeSwap?.escrowAddress ?? '';
   const mockPreimage =
     liveSwap?.preimageTHex ??
@@ -175,7 +198,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
         category: listing.category,
         priceSats: Math.round(listing.priceBch * 1e8),
         priceBch: listing.priceBch,
-        fulfillmentKind: fulfillment.kind,
+        fulfillmentKind: swap.purchaseMode ?? fulfillment.kind,
         requestId: swap.requestId,
         buyerKemEncapsKeyHex: swap.buyerKemEncapsKeyHex,
         buyerKemDecapsKeyHex: swap.buyerKemDecapsKeyHex,
@@ -189,7 +212,11 @@ export const ListingPage: React.FC<ListingPageProps> = ({
         hashLockHex: swap.hTHex,
         wrappedKeyHex: swap.eHex,
         hMasterHex: swap.hMasterHex,
-        refundTimeoutBlocks: fulfillment.refundTimeoutBlocks,
+        refundTimeoutBlocks:
+          swap.refundTimeoutBlocks ??
+          (swap.purchaseMode === 'instant'
+            ? INSTANT_REFUND_TIMEOUT_BLOCKS
+            : fulfillment.refundTimeoutBlocks),
         ciphertextUrl: listing.protocol.ipfsCid,
         ciphertextSha256: listing.protocol.ciphertextHash,
         fileSize: listing.fileSize,
@@ -233,9 +260,25 @@ export const ListingPage: React.FC<ListingPageProps> = ({
           piWrapHex: string;
           sellerBchPubkeyHex: string;
           priceSats: number;
+          purchaseMode?: 'instant' | 'next-block' | 'manual';
           refundTimeoutBlocks: number;
         };
       };
+
+      if (signedOffer.body.purchaseMode && signedOffer.body.purchaseMode !== req.purchaseMode) {
+        throw new Error(
+          `Seller offered ${signedOffer.body.purchaseMode} terms for this ${req.purchaseMode} purchase.`,
+        );
+      }
+      if (
+        req.purchaseMode === 'instant' &&
+        signedOffer.body.refundTimeoutBlocks !== INSTANT_REFUND_TIMEOUT_BLOCKS
+      ) {
+        throw new Error('Instant offer did not use the required 2-block refund timeout.');
+      }
+      if (signedOffer.body.priceSats !== Math.round(listing.priceBch * 1e8)) {
+        throw new Error('Seller offer price does not match the listing.');
+      }
 
       const t0 = performance.now();
       const verified = await wasmCrypto.verifyWrap({
@@ -271,6 +314,8 @@ export const ListingPage: React.FC<ListingPageProps> = ({
         buyerKemEncapsKeyHex,
         buyerKemDecapsKeyHex,
         cancelTokenHex,
+        purchaseMode: req.purchaseMode,
+        refundTimeoutBlocks: signedOffer.body.refundTimeoutBlocks,
         offerId: signedOffer.body.offerId,
         escrowAddress: addrJson.escrowAddress,
         buyerPrivkeyHex: buyerKp.privateKeyHex,
@@ -285,7 +330,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
         verified,
       };
     },
-    [listing.protocol.ipfsCid, listing.protocol.masterKeyCommitment],
+    [listing.priceBch, listing.protocol.ipfsCid, listing.protocol.masterKeyCommitment],
   );
 
   // Hydrate resumed swap from browser vault
@@ -308,6 +353,8 @@ export const ListingPage: React.FC<ListingPageProps> = ({
           buyerKemEncapsKeyHex: resumeSwap.buyerKemEncapsKeyHex,
           buyerKemDecapsKeyHex: resumeSwap.buyerKemDecapsKeyHex,
           cancelTokenHex: resumeSwap.cancelTokenHex,
+          purchaseMode: resumeSwap.fulfillmentKind,
+          refundTimeoutBlocks: resumeSwap.refundTimeoutBlocks,
           offerId: resumeSwap.offerId || undefined,
           escrowAddress: resumeSwap.escrowAddress,
           buyerPrivkeyHex: resumeSwap.buyerPrivKeyHex || undefined,
@@ -349,8 +396,8 @@ export const ListingPage: React.FC<ListingPageProps> = ({
   // Unified Blind PQ-Sealed Mailbox negotiation:
   //   1) Generate ephemeral ML-KEM-768 keypair in WASM
   //   2) Post public key to blind indexer mailbox (0 BCH locked)
-  //   3) If seller's lightweight outbound server is online -> receives sealed offer in <1s -> funding
-  //   4) If seller is offline -> gracefully enters 'requested' stage and unlocks automatically when approved
+  //   3) Instant: a seller client must seal a valid offer within 30 seconds, then the buyer reviews terms
+  //   4) Manual: wait for any seller client; nothing is funded until the buyer sees a verified offer
   useEffect(() => {
     if (stage !== 'negotiating') return;
     let cancelled = false;
@@ -372,9 +419,14 @@ export const ListingPage: React.FC<ListingPageProps> = ({
             listing.id,
             kem.encaps_key_hex,
             cancelTokenHex,
+            selectedPurchaseMode,
           );
           if (cancelled) return;
-          setNegotiationStatus('Seller contacted. Waiting for a sealed offer…');
+          setNegotiationStatus(
+            request.purchaseMode === 'instant'
+              ? 'Seller contacted. Waiting up to 30 seconds for an Instant offer…'
+              : 'Seller contacted. Waiting for a sealed offer…',
+          );
 
           const pendingSwap: LiveSwapArtifacts = {
             isOnChainChipnet: true,
@@ -382,6 +434,11 @@ export const ListingPage: React.FC<ListingPageProps> = ({
             buyerKemEncapsKeyHex: kem.encaps_key_hex,
             buyerKemDecapsKeyHex: kem.decaps_key_hex,
             cancelTokenHex,
+            purchaseMode: request.purchaseMode,
+            refundTimeoutBlocks:
+              request.purchaseMode === 'instant'
+                ? INSTANT_REFUND_TIMEOUT_BLOCKS
+                : fulfillment.refundTimeoutBlocks,
             escrowAddress: '',
             ciphertextHex: '',
             hMasterHex: listing.protocol.masterKeyCommitment,
@@ -395,13 +452,18 @@ export const ListingPage: React.FC<ListingPageProps> = ({
           persistSwap(pendingSwap, 'requested', 'Waiting for seller to seal PQ offer');
           if (onRefreshLive) void onRefreshLive();
 
-          if (!sellerOnline) {
+          if (request.purchaseMode === 'manual' || !sellerOnline) {
             setStage('requested');
             return;
           }
 
-          // Seller's outbound server is online: wait briefly for instant sealed offer (~200-800ms)
-          const deadline = Date.now() + 8_000;
+          // Instant is a purchase-specific deadline; failure happens before any BCH is funded.
+          const parsedDeadline = request.offerDeadlineAt
+            ? Date.parse(request.offerDeadlineAt)
+            : Number.NaN;
+          const deadline = Number.isFinite(parsedDeadline)
+            ? parsedDeadline
+            : Date.now() + INSTANT_OFFER_TIMEOUT_MS;
           while (!cancelled && Date.now() < deadline) {
             const latest = await fetchPurchaseRequestLive(request.requestId);
             if (latest?.status === 'offered' && latest.sealedOfferEnvelope) {
@@ -421,10 +483,31 @@ export const ListingPage: React.FC<ListingPageProps> = ({
             }
             await new Promise((r) => setTimeout(r, 250));
           }
+          if (cancelled) return;
 
-          // Seller server went offline mid-request -> seamlessly fall back to manual approval wait
+          // One final fetch closes the race where an offer landed at the deadline.
+          const finalCheck = await fetchPurchaseRequestLive(request.requestId);
+          if (finalCheck?.status === 'offered' && finalCheck.sealedOfferEnvelope) {
+            const verifiedSwap = await unsealAndVerifyOffer(
+              finalCheck,
+              kem.decaps_key_hex,
+              kem.encaps_key_hex,
+              cancelTokenHex,
+            );
+            if (!cancelled) {
+              setLiveSwap(verifiedSwap);
+              persistSwap(verifiedSwap, 'funding');
+              setStage('funding');
+            }
+            return;
+          }
+
+          await cancelPurchaseRequestLive(request.requestId, cancelTokenHex).catch(() => {});
+          removeBuyerSwap(request.requestId);
+          onVaultChange?.();
           if (!cancelled) {
-            setStage('requested');
+            setWasmError(null);
+            setStage('offer-expired');
           }
           return;
         }
@@ -490,6 +573,9 @@ export const ListingPage: React.FC<ListingPageProps> = ({
       } catch (err) {
         if (!cancelled) {
           setWasmError(err instanceof Error ? err.message : String(err));
+          if (liveMode && selectedPurchaseMode === 'instant') {
+            setStage('offer-expired');
+          }
         }
       }
     })();
@@ -497,7 +583,15 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [stage, listing, liveMode, onRefreshLive, persistSwap, unsealAndVerifyOffer]);
+  }, [
+    stage,
+    listing,
+    liveMode,
+    onRefreshLive,
+    persistSwap,
+    selectedPurchaseMode,
+    unsealAndVerifyOffer,
+  ]);
 
   // While waiting in 'requested' (seller offline), listen via SSE + polling for sealed offer arrival!
   useEffect(() => {
@@ -537,7 +631,31 @@ export const ListingPage: React.FC<ListingPageProps> = ({
 
     const pollOnce = async () => {
       const latest = await fetchPurchaseRequestLive(reqId);
-      if (latest) void handleOffered(latest);
+      if (!latest) return;
+      if (
+        latest.status === 'requested' &&
+        latest.purchaseMode === 'instant' &&
+        latest.offerDeadlineAt &&
+        Date.now() >= Date.parse(latest.offerDeadlineAt)
+      ) {
+        if (instantExpiryInFlightRef.current) return;
+        instantExpiryInFlightRef.current = true;
+        try {
+          if (cancelTokenHex) {
+            await cancelPurchaseRequestLive(reqId, cancelTokenHex).catch(() => {});
+          }
+          removeBuyerSwap(reqId);
+          onVaultChange?.();
+          if (!cancelled) {
+            setWasmError(null);
+            setStage('offer-expired');
+          }
+        } finally {
+          instantExpiryInFlightRef.current = false;
+        }
+        return;
+      }
+      void handleOffered(latest);
     };
     void pollOnce();
     const timer = window.setInterval(() => void pollOnce(), 2500);
@@ -571,6 +689,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     liveSwap?.buyerKemDecapsKeyHex,
     liveSwap?.buyerKemEncapsKeyHex,
     liveSwap?.cancelTokenHex,
+    onVaultChange,
     persistSwap,
     unsealAndVerifyOffer,
   ]);
@@ -594,7 +713,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
           buyerPubkeyHex: liveSwap.buyerPubkeyHex,
           hashLockHex: liveSwap.hTHex,
           amountSats,
-          refundTimeoutBlocks: fulfillment.refundTimeoutBlocks,
+          refundTimeoutBlocks,
         });
         if (onRefreshLive) void onRefreshLive();
       } catch (err) {
@@ -602,7 +721,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
       }
     },
     [
-      fulfillment.refundTimeoutBlocks,
+      refundTimeoutBlocks,
       listing.priceBch,
       liveSwap,
       onRefreshLive,
@@ -624,7 +743,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
       const st = await fetchEscrowStatusLive({
         escrowAddress: liveSwap.escrowAddress,
         fundTxId: liveSwap.fundTxId,
-        refundTimeoutBlocks: fulfillment.refundTimeoutBlocks,
+        refundTimeoutBlocks,
       });
       if (!cancelled && st) setEscrowStatus(st);
     };
@@ -639,7 +758,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     liveSwap?.isOnChainChipnet,
     liveSwap?.escrowAddress,
     liveSwap?.fundTxId,
-    fulfillment.refundTimeoutBlocks,
+    refundTimeoutBlocks,
   ]);
 
   // Unified settlement watcher (SSE + polling): works identically whether the seller's outbound
@@ -864,7 +983,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
         escrowAddress: liveSwap.escrowAddress,
         amountSats: Math.round(listing.priceBch * 1e8),
         listingTitle: listing.title,
-        refundTimeoutBlocks: fulfillment.refundTimeoutBlocks,
+        refundTimeoutBlocks,
       });
       preparedFundingRef.current = prepared;
       setTransactionReview(prepared.review);
@@ -892,7 +1011,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
           escrowAddress: liveSwap.escrowAddress,
           amountSats: Math.round(listing.priceBch * 1e8),
           listingTitle: listing.title,
-          refundTimeoutBlocks: fulfillment.refundTimeoutBlocks,
+          refundTimeoutBlocks,
         }));
       preparedFundingRef.current = prepared;
       const res = await bchWalletConnector.signPreparedWalletTransaction(prepared, () =>
@@ -916,7 +1035,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
         buyerPrivateKeyHex: liveSwap.buyerPrivkeyHex,
         sellerPubkeyHex: liveSwap.sellerPubkeyHex,
         hashLockHex: liveSwap.hTHex,
-        refundTimeoutBlocks: fulfillment.refundTimeoutBlocks,
+        refundTimeoutBlocks,
         refundAddress: refundAddressInput.trim() || connectedWallet?.address || undefined,
         fundTxId: liveSwap.fundTxId,
         requestId: liveSwap.requestId,
@@ -997,8 +1116,14 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     }
   };
 
-  const handleStartCheckout = () => {
+  const handleStartCheckout = (
+    mode: 'instant' | 'next-block' | 'manual' = selectedPurchaseMode,
+  ) => {
     checkoutActiveRef.current = true;
+    setSelectedPurchaseMode(mode);
+    setLiveSwap(null);
+    setWasmError(null);
+    setWaitingConfirmReason(null);
     setStage('negotiating');
   };
 
@@ -1164,7 +1289,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                 )}
                 <span className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 bg-[var(--hw-surface-subtle)] text-[var(--hw-ink-muted)] text-sm">
                   <RotateCcw className="h-3 w-3 text-[var(--hw-verified)]" />
-                  Refund after {fulfillment.refundAfterLabel}
+                  Refund after {refundAfterLabel}
                 </span>
               </div>
 
@@ -1200,13 +1325,41 @@ export const ListingPage: React.FC<ListingPageProps> = ({
               </div>
 
               {stage === 'browse' && (
-                <button
-                  onClick={handleStartCheckout}
-                  className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-xl px-6 py-3 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] transition-colors cursor-pointer"
-                >
-                  <Lock className="h-4 w-4" />
-                  {fulfillment.usesServer ? 'Buy with BCH' : 'Request Purchase'}
-                </button>
+                <div className="flex w-full flex-col gap-2 sm:w-auto sm:items-end">
+                  <div className="flex flex-col gap-2 sm:flex-row">
+                    <button
+                      onClick={() =>
+                        handleStartCheckout(fulfillment.kind === 'manual' ? 'manual' : fulfillment.kind)
+                      }
+                      className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-xl px-6 py-3 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] transition-colors cursor-pointer"
+                    >
+                      {fulfillment.kind === 'instant' ? (
+                        <Zap className="h-4 w-4" />
+                      ) : (
+                        <Lock className="h-4 w-4" />
+                      )}
+                      {fulfillment.kind === 'instant'
+                        ? 'Buy instantly'
+                        : fulfillment.kind === 'next-block'
+                          ? 'Buy · 1-block wait'
+                          : 'Request purchase'}
+                    </button>
+                    {fulfillment.kind !== 'manual' && (
+                      <button
+                        onClick={() => handleStartCheckout('manual')}
+                        className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-xl px-4 py-3 text-sm font-semibold border border-[var(--hw-border-strong)] bg-[var(--hw-surface)] text-[var(--hw-ink)] hover:border-[var(--hw-accent)] transition-colors cursor-pointer"
+                      >
+                        <Hourglass className="h-4 w-4" />
+                        Manual instead
+                      </button>
+                    )}
+                  </div>
+                  {fulfillment.kind === 'instant' && (
+                    <span className="text-sm text-[var(--hw-ink-muted)] sm:text-right">
+                      Automatic offer within 30 seconds · 2-block refund if unfulfilled
+                    </span>
+                  )}
+                </div>
               )}
             </div>
           </div>
@@ -1271,6 +1424,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                 ].map((step, idx) => {
                   const order: CheckoutStage[] = [
                     'negotiating',
+                    'offer-expired',
                     'requested',
                     'funding',
                     'waiting_confirm',
@@ -1285,7 +1439,10 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                     (idx === 2 && stage === 'unlocked');
                   const isRefund = idx === 2 && stage === 'refunded';
                   const isActive =
-                    (idx === 0 && (stage === 'negotiating' || stage === 'requested')) ||
+                    (idx === 0 &&
+                      (stage === 'negotiating' ||
+                        stage === 'offer-expired' ||
+                        stage === 'requested')) ||
                     (idx === 1 &&
                       (stage === 'funding' ||
                         stage === 'waiting_confirm' ||
@@ -1334,6 +1491,43 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                       </p>
                     </div>
                   )}
+                </div>
+              )}
+
+              {stage === 'offer-expired' && (
+                <div className="space-y-3.5 py-2">
+                  <div className="flex items-center gap-2 text-sm font-semibold text-[var(--hw-warning)]">
+                    <Clock className="h-4 w-4 shrink-0" />
+                    Instant offer did not arrive
+                  </div>
+                  <p className="text-sm leading-relaxed text-[var(--hw-ink-muted)]">
+                    The 30-second window closed before the seller returned a valid sealed offer.
+                    <strong className="text-[var(--hw-ink)]"> No BCH was sent or locked.</strong>{' '}
+                    You can retry in Manual mode, where the seller can respond whenever any of
+                    their clients is next online.
+                  </p>
+                  {wasmError && (
+                    <div className="rounded-xl border border-[var(--hw-warning)]/30 bg-[var(--hw-warning-soft)] px-3.5 py-2.5 text-sm text-[var(--hw-warning)]">
+                      {wasmError}
+                    </div>
+                  )}
+                  <div className="flex flex-wrap gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => handleStartCheckout('manual')}
+                      className="inline-flex items-center gap-2 rounded-xl bg-[var(--hw-accent)] px-4 py-2.5 text-sm font-bold text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] cursor-pointer"
+                    >
+                      <Hourglass className="h-4 w-4" />
+                      Retry with Manual fulfilment
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleCloseCheckout}
+                      className="inline-flex items-center gap-2 rounded-xl border border-[var(--hw-border-strong)] bg-[var(--hw-surface)] px-4 py-2.5 text-sm font-semibold text-[var(--hw-ink)] hover:border-[var(--hw-accent)] cursor-pointer"
+                    >
+                      Close
+                    </button>
+                  </div>
                 </div>
               )}
 
@@ -1400,11 +1594,12 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                     )}
                     <p className="text-sm text-[var(--hw-ink-muted)] leading-relaxed">
                       Send <strong className="text-[var(--hw-ink)]">{listing.priceBch} BCH</strong>{' '}
-                      from any wallet to this escrow address. Auto-refunds after{' '}
-                      <strong className="text-[var(--hw-ink)]">
-                        {fulfillment.refundAfterLabel}
-                      </strong>{' '}
-                      if unclaimed.
+                      from any wallet to this escrow address. If unclaimed, you can reclaim it
+                      unilaterally after{' '}
+                      <strong className="text-[var(--hw-ink)]">{refundAfterLabel}</strong>
+                      {purchaseMode === 'instant'
+                        ? ' from the funding confirmation — the exact 2-block Instant term is checked by the contract.'
+                        : '.'}
                     </p>
                     <CopyableHash
                       variant="box"
@@ -1534,128 +1729,113 @@ export const ListingPage: React.FC<ListingPageProps> = ({
 
               {stage === 'settling' && (
                 <div className="py-2 space-y-3.5">
-                  {fulfillment.usesServer ? (
-                    <>
-                      <p className="text-sm font-medium text-[var(--hw-ink)] flex items-center gap-2">
-                        <Loader2 className="h-4 w-4 animate-spin text-[var(--hw-verified)] shrink-0" />
-                        {fulfillment.kind === 'instant'
-                          ? 'Payment received — verifying & unlocking…'
-                          : 'Payment received — waiting for 1 block confirmation…'}
-                      </p>
-                      {wasmError && (
-                        <div className="rounded-xl bg-[var(--hw-warning-soft)] border border-[var(--hw-warning)]/30 p-3.5 text-sm text-[var(--hw-warning)]">
-                          {wasmError}
-                        </div>
-                      )}
-                    </>
-                  ) : (
-                    <>
-                      <div className="flex items-center gap-2 text-sm font-semibold text-[var(--hw-warning)]">
-                        <Hourglass className="h-4 w-4 shrink-0" />
-                        Waiting for seller
-                      </div>
-                      <p className="text-sm text-[var(--hw-ink-muted)] leading-relaxed">
-                        Payment received. Your file unlocks as soon as the seller claims it (usually{' '}
-                        <strong className="text-[var(--hw-ink)]">{fulfillment.typicalWait}</strong>
-                        ), or you can refund after{' '}
-                        <strong className="text-[var(--hw-ink)]">
-                          {fulfillment.refundAfterLabel}
-                        </strong>
-                        . Saved in <strong className="text-[var(--hw-ink)]">Purchases</strong>.
-                      </p>
+                  <p className="flex items-center gap-2 text-sm font-medium text-[var(--hw-ink)]">
+                    <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[var(--hw-verified)]" />
+                    {purchaseMode === 'instant'
+                      ? 'Payment received — automatic fulfilment in progress…'
+                      : purchaseMode === 'next-block'
+                        ? 'Payment received — waiting for 1 block confirmation…'
+                        : 'Payment received — waiting for the seller to claim…'}
+                  </p>
+                  <p className="text-sm leading-relaxed text-[var(--hw-ink-muted)]">
+                    Your file unlocks as soon as the seller claims the escrow. If they do not claim,
+                    you can reclaim the full amount unilaterally after{' '}
+                    <strong className="text-[var(--hw-ink)]">{refundAfterLabel}</strong> from the
+                    funding confirmation. Saved in{' '}
+                    <strong className="text-[var(--hw-ink)]">Purchases</strong>.
+                  </p>
 
-                      {liveSwap?.isOnChainChipnet && escrowStatus && (
-                        <div className="rounded-xl bg-[var(--hw-bg)] border border-[var(--hw-border)] px-3.5 py-2.5 font-mono-code text-sm flex flex-wrap items-center justify-between gap-2 text-[var(--hw-ink-muted)]">
-                          <span>
-                            Refund timer: {escrowStatus.confirmations} /{' '}
-                            {fulfillment.refundTimeoutBlocks} blocks
-                          </span>
-                          <span
-                            className={
-                              escrowStatus.canRefund
-                                ? 'text-[var(--hw-verified)] font-semibold'
-                                : 'text-[var(--hw-ink-faint)]'
-                            }
+                  {liveSwap?.isOnChainChipnet && escrowStatus && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-3.5 py-2.5 font-mono-code text-sm text-[var(--hw-ink-muted)]">
+                      <span>
+                        Refund timer: {escrowStatus.confirmations} / {refundTimeoutBlocks} blocks
+                      </span>
+                      <span
+                        className={
+                          escrowStatus.canRefund
+                            ? 'text-[var(--hw-verified)] font-semibold'
+                            : 'text-[var(--hw-ink-faint)]'
+                        }
+                      >
+                        {escrowStatus.canRefund
+                          ? 'Refund ready'
+                          : `${escrowStatus.blocksRemaining} block${
+                              escrowStatus.blocksRemaining === 1 ? '' : 's'
+                            } left`}
+                      </span>
+                    </div>
+                  )}
+
+                  {wasmError && (
+                    <div className="rounded-xl border border-[var(--hw-warning)]/30 bg-[var(--hw-warning-soft)] px-3.5 py-2.5 text-sm text-[var(--hw-warning)]">
+                      {wasmError}
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap gap-2.5 pt-1">
+                    {liveSwap?.isOnChainChipnet ? (
+                      <>
+                        {hasDevWallet && (
+                          <button
+                            onClick={() => onOpenSellerDash?.()}
+                            className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-bold bg-[var(--hw-verified)] text-[#09090d] hover:opacity-90 cursor-pointer"
                           >
-                            {escrowStatus.canRefund
-                              ? 'Refund ready'
-                              : `${escrowStatus.blocksRemaining} left`}
-                          </span>
-                        </div>
-                      )}
-
-                      {wasmError && (
-                        <div className="rounded-xl bg-[var(--hw-warning-soft)] border border-[var(--hw-warning)]/30 px-3.5 py-2.5 text-sm text-[var(--hw-warning)]">
-                          {wasmError}
-                        </div>
-                      )}
-
-                      <div className="flex flex-wrap gap-2.5 pt-1">
-                        {liveSwap?.isOnChainChipnet ? (
-                          <>
-                            {hasDevWallet && (
-                              <button
-                                onClick={() => onOpenSellerDash?.()}
-                                className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-bold bg-[var(--hw-verified)] text-[#09090d] hover:opacity-90 cursor-pointer"
-                              >
-                                <CheckCircle2 className="h-3.5 w-3.5" />
-                                Claim in Seller Dashboard
-                              </button>
-                            )}
-                            <button
-                              onClick={() => void handleClaimRefund()}
-                              disabled={
-                                refundBusy || (escrowStatus ? !escrowStatus.canRefund : false)
-                              }
-                              className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-semibold border border-[var(--hw-border-strong)] bg-[var(--hw-surface-subtle)] text-[var(--hw-ink)] hover:border-[var(--hw-warning)] disabled:opacity-50 cursor-pointer"
-                            >
-                              <RotateCcw className="h-3.5 w-3.5 text-[var(--hw-warning)]" />
-                              {refundBusy
-                                ? 'Signing & Refunding…'
-                                : escrowStatus?.canRefund
-                                  ? 'Claim Refund'
-                                  : `Refund (${escrowStatus?.blocksRemaining ?? fulfillment.refundTimeoutBlocks} blocks)`}
-                            </button>
-                          </>
-                        ) : (
-                          <>
-                            <button
-                              onClick={() => setStage('unlocked')}
-                              className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-bold bg-[var(--hw-verified)] text-[#09090d] hover:opacity-90 cursor-pointer"
-                            >
-                              <CheckCircle2 className="h-3.5 w-3.5" />
-                              Simulate Seller Filling Order
-                            </button>
-                            <button
-                              onClick={() => setStage('refunded')}
-                              className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-semibold border border-[var(--hw-border-strong)] bg-[var(--hw-surface-subtle)] text-[var(--hw-ink)] hover:border-[var(--hw-warning)] cursor-pointer"
-                            >
-                              <RotateCcw className="h-3.5 w-3.5 text-[var(--hw-warning)]" />
-                              Simulate {fulfillment.refundAfterLabel} Timeout Refund
-                            </button>
-                          </>
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            Claim in Seller Dashboard
+                          </button>
                         )}
-                      </div>
+                        <button
+                          onClick={() => void handleClaimRefund()}
+                          disabled={
+                            refundBusy || (escrowStatus ? !escrowStatus.canRefund : false)
+                          }
+                          className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-semibold border border-[var(--hw-border-strong)] bg-[var(--hw-surface-subtle)] text-[var(--hw-ink)] hover:border-[var(--hw-warning)] disabled:opacity-50 cursor-pointer"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5 text-[var(--hw-warning)]" />
+                          {refundBusy
+                            ? 'Signing & Refunding…'
+                            : escrowStatus?.canRefund
+                              ? 'Claim Refund'
+                              : `Refund (${escrowStatus?.blocksRemaining ?? refundTimeoutBlocks} blocks)`}
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          onClick={() => setStage('unlocked')}
+                          className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-bold bg-[var(--hw-verified)] text-[#09090d] hover:opacity-90 cursor-pointer"
+                        >
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          Simulate Seller Filling Order
+                        </button>
+                        <button
+                          onClick={() => setStage('refunded')}
+                          className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-semibold border border-[var(--hw-border-strong)] bg-[var(--hw-surface-subtle)] text-[var(--hw-ink)] hover:border-[var(--hw-warning)] cursor-pointer"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5 text-[var(--hw-warning)]" />
+                          Simulate {refundAfterLabel} Timeout Refund
+                        </button>
+                      </>
+                    )}
+                  </div>
 
-                      {liveSwap?.isOnChainChipnet && escrowStatus?.canRefund && (
-                        <div className="pt-1">
-                          <label className="block text-sm text-[var(--hw-ink-muted)] mb-1">
-                            Refund destination address (optional — defaults to local wallet)
-                          </label>
-                          <input
-                            type="text"
-                            value={refundAddressInput}
-                            onChange={(e) => setRefundAddressInput(e.target.value)}
-                            placeholder="bchtest:q... or bitcoincash:q..."
-                            className="w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-3.5 py-2 font-mono-code text-sm text-[var(--hw-ink)]"
-                          />
-                        </div>
-                      )}
+                  {liveSwap?.isOnChainChipnet && escrowStatus?.canRefund && (
+                    <div className="pt-1">
+                      <label className="mb-1 block text-sm text-[var(--hw-ink-muted)]">
+                        Refund destination address (optional — defaults to local wallet)
+                      </label>
+                      <input
+                        type="text"
+                        value={refundAddressInput}
+                        onChange={(e) => setRefundAddressInput(e.target.value)}
+                        placeholder="bchtest:q... or bitcoincash:q..."
+                        className="w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-3.5 py-2 font-mono-code text-sm text-[var(--hw-ink)]"
+                      />
+                    </div>
+                  )}
 
-                      {liveSwap?.fundTxId && (
-                        <CopyableHash label="Funding tx:" value={liveSwap.fundTxId} />
-                      )}
-                    </>
+                  {liveSwap?.fundTxId && (
+                    <CopyableHash label="Funding tx:" value={liveSwap.fundTxId} />
                   )}
                 </div>
               )}
@@ -1669,7 +1849,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
                   <p className="text-sm text-[var(--hw-ink-muted)] leading-relaxed">
                     Because {listing.creatorName} did not claim the escrow before the{' '}
                     <code className="font-mono-code">
-                      {fulfillment.refundTimeoutBlocks}-block
+                      {refundTimeoutBlocks}-block
                     </code>{' '}
                     timelock elapsed, your client broadcast the unilateral BIP68 CSV refund
                     transaction returning{' '}

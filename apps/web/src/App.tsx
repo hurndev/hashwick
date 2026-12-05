@@ -120,7 +120,10 @@ function buildHashUrl(route: AppRoute): string {
 }
 
 function buildFallbackListingFromSwap(swap: StoredBuyerSwap): Listing {
-  const refundHours = Math.max(1, Math.round(swap.refundTimeoutBlocks / 6));
+  const refundLabel =
+    swap.refundTimeoutBlocks === 2
+      ? '2 blocks (~20 min)'
+      : `${Math.max(1, Math.round(swap.refundTimeoutBlocks / 6))} hours`;
   return {
     id: swap.listingId,
     title: swap.listingTitle,
@@ -146,9 +149,9 @@ function buildFallbackListingFromSwap(swap: StoredBuyerSwap): Listing {
           : swap.fulfillmentKind === 'instant'
             ? 'Instant delivery (~5 seconds)'
             : 'Automated delivery (~10 min)',
-      explanation: `Recovered from browser buyer vault. Unilateral refund after ${refundHours} hours (${swap.refundTimeoutBlocks} blocks).`,
+      explanation: `Recovered from browser buyer vault. Unilateral refund after ${refundLabel} (${swap.refundTimeoutBlocks} blocks).`,
       typicalWait: swap.fulfillmentKind === 'instant' ? '~5 seconds' : '~10 minutes',
-      refundAfterLabel: `${refundHours} hours`,
+      refundAfterLabel: refundLabel,
       refundTimeoutBlocks: swap.refundTimeoutBlocks,
       usesServer: swap.fulfillmentKind !== 'manual',
     },

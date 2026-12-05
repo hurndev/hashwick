@@ -2,7 +2,7 @@
 
 **The trustless, post-quantum digital goods marketplace on Bitcoin Cash.**
 
-Buy and sell DRM-free music, books, software, datasets, and art directly—with atomic payment-for-decryption-key settlement, 0% platform sales cut, optional instant 0-conf delivery (or manual no-server fulfillment with automatic escrow refunds), and post-quantum cryptography across every layer except Bitcoin Cash L1 spend authorization.
+Buy and sell DRM-free music, books, software, datasets, and art directly—with atomic payment-for-decryption-key settlement, 0% platform sales cut, optional Instant 0-conf delivery from any online seller client (or Manual fulfillment with automatic escrow refunds), and post-quantum cryptography across every layer except Bitcoin Cash L1 spend authorization.
 
 See [ARCHITECTURE.md](./ARCHITECTURE.md) for the full protocol specification.
 

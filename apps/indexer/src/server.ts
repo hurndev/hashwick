@@ -5,6 +5,8 @@ import {
   canonicalJson,
   canonicalListingBytes,
   canonicalMailboxOfferSubmissionBytes,
+  INSTANT_OFFER_TIMEOUT_MS,
+  INSTANT_REFUND_TIMEOUT_BLOCKS,
   pqCrypto,
   sha256Hex,
   type IndexerInfo,
@@ -605,13 +607,13 @@ export async function startIndexerServer(
       // 8. Blind PQ-Sealed Mailbox: Buyer creates purchase request (ML-KEM-768 pubkey only)
       if (req.method === 'POST' && path === '/api/requests') {
         const raw = await readBody(req, 64 * 1024);
-        const { listingId, buyerKemPubkeyHex, cancelTokenHash } = JSON.parse(
-          raw.toString('utf8'),
-        ) as {
-          listingId: string;
-          buyerKemPubkeyHex: string;
-          cancelTokenHash?: string;
-        };
+        const { listingId, buyerKemPubkeyHex, cancelTokenHash, purchaseMode: requestedMode } =
+          JSON.parse(raw.toString('utf8')) as {
+            listingId: string;
+            buyerKemPubkeyHex: string;
+            cancelTokenHash?: string;
+            purchaseMode?: 'instant' | 'next-block' | 'manual';
+          };
         if (!listingId || !buyerKemPubkeyHex || !/^[0-9a-f]+$/i.test(buyerKemPubkeyHex)) {
           sendJson(res, 400, { error: 'listingId and valid hex buyerKemPubkeyHex required' });
           return;
@@ -625,15 +627,36 @@ export async function startIndexerServer(
           sendJson(res, 404, { error: 'Listing not found' });
           return;
         }
+        if (
+          requestedMode !== undefined &&
+          requestedMode !== 'instant' &&
+          requestedMode !== 'next-block' &&
+          requestedMode !== 'manual'
+        ) {
+          sendJson(res, 400, { error: 'purchaseMode must be instant, next-block, or manual' });
+          return;
+        }
+        const presence = store.getPresence(listing.listingId);
+        const sellerOnline = Boolean(presence && Date.now() - presence.lastSeenMs <= presenceTtlMs);
+        const purchaseMode = requestedMode ?? 'manual';
+        if (purchaseMode === 'instant' && (!sellerOnline || presence?.mode !== 'instant')) {
+          sendJson(res, 409, {
+            error: 'Instant fulfilment is no longer available. Retry in Manual mode; no BCH was sent.',
+          });
+          return;
+        }
         const request = store.createPurchaseRequest({
           requestId: randomUUID(),
           listingId: listing.listingId,
           creatorId: listing.creatorId,
           buyerKemPubkeyHex: buyerKemPubkeyHex.toLowerCase(),
           cancelTokenHash: cancelTokenHash?.toLowerCase(),
+          purchaseMode,
+          offerDeadlineAt:
+            purchaseMode === 'instant'
+              ? new Date(Date.now() + INSTANT_OFFER_TIMEOUT_MS).toISOString()
+              : null,
         });
-        const presence = store.getPresence(listing.listingId);
-        const sellerOnline = Boolean(presence && Date.now() - presence.lastSeenMs <= presenceTtlMs);
         emitToSeller(listing.creatorId, 'request_created', { request });
         sendJson(res, 201, { request, sellerOnline });
         return;
@@ -715,6 +738,16 @@ export async function startIndexerServer(
           sendJson(res, 409, { error: `Request is already in status '${existing.status}'` });
           return;
         }
+        if (
+          existing.purchaseMode === 'instant' &&
+          existing.offerDeadlineAt &&
+          Date.now() > Date.parse(existing.offerDeadlineAt)
+        ) {
+          sendJson(res, 409, {
+            error: 'Instant offer deadline expired. The buyer can retry in Manual mode without funding.',
+          });
+          return;
+        }
         const raw = await readBody(req, 16 * 1024 * 1024);
         const submission = JSON.parse(raw.toString('utf8')) as SignedMailboxOfferSubmission;
         if (
@@ -780,6 +813,15 @@ export async function startIndexerServer(
           amountSats: number;
           refundTimeoutBlocks: number;
         };
+        if (
+          existing.purchaseMode === 'instant' &&
+          body.refundTimeoutBlocks !== INSTANT_REFUND_TIMEOUT_BLOCKS
+        ) {
+          sendJson(res, 400, {
+            error: `Instant purchases require a ${INSTANT_REFUND_TIMEOUT_BLOCKS}-block refund timeout`,
+          });
+          return;
+        }
         const updated = store.markRequestFunded(requestId, body);
         if (!updated) {
           sendJson(res, 409, { error: 'Request cannot be marked funded in current state' });

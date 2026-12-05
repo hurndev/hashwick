@@ -147,7 +147,7 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
               }`}
             >
               <Zap className="h-3.5 w-3.5" />
-              Server Online (Instant)
+              Seller Client Online (Instant)
             </button>
             <button
               onClick={() => setFlowMode('manual')}
@@ -158,7 +158,7 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
               }`}
             >
               <UserCheck className="h-3.5 w-3.5" />
-              Server Offline (Manual)
+              No Client Online (Manual)
             </button>
           </div>
         </div>
@@ -217,8 +217,8 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
           <FlowArrow
             label={
               flowMode === 'instant'
-                ? 'Live event stream pushes request to the seller’s server'
-                : 'Request waits in mailbox until seller opens Seller Dashboard'
+                ? 'Live request + signed presence + a 30-second Instant offer deadline'
+                : 'Request waits in the blind mailbox for any seller client'
             }
           />
 
@@ -226,8 +226,8 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
             <FlowNode
               actor="seller"
               icon={Radio}
-              title="Seller Server Seals Offer in <1s"
-              body="Seller's lightweight server picks a fresh secret t, proves e wraps K_master with 128-bit PQ ZK (pi_wrap), and seals the offer strictly to buyer_pk."
+              title="Seller Client Seals an Instant Offer"
+              body="An authenticated seller client — this browser dashboard, the optional server, or a custom client — picks a fresh secret t, proves e wraps K_master with 128-bit PQ ZK (pi_wrap), and seals the offer strictly to buyer_pk. The offer commits to a 2-block refund term."
               formula='envelope = ML-KEM-768.Seal(buyer_pk, { h_t, e, pi_wrap })'
             />
           ) : (
@@ -336,8 +336,8 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
             <FlowNode
               actor="seller"
               icon={Zap}
-              title="3.5s BCH DSProof Check (Auto)"
-              body="Seller's outbound server receives the funded event, waits 3.5s for any BCH Double-Spend Proof, and confirms parent inputs are mined. (If unconfirmed change was spent, it waits 1 block automatically.)"
+              title="Automatic client claim (0-conf)"
+              body="The online seller client receives the funded event, waits for any BCH Double-Spend Proof, and confirms parent inputs are mined before claiming. (If unconfirmed change was spent, it waits 1 block automatically.)"
             />
           ) : (
             <FlowNode
@@ -380,7 +380,11 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
             actor="bch"
             icon={Hourglass}
             title="Timelock Expires"
-            body="If the seller goes offline and never claims, the BCH block height advances past the agreed timeout (e.g. 24h = 144 blocks, 48h = 288 blocks)."
+            body={
+              flowMode === 'instant'
+                ? 'If the Instant seller never claims, the BCH block height advances past the signed 2-block timeout measured from funding confirmation.'
+                : 'If the seller never claims, the BCH block height advances past the agreed Manual timeout (e.g. 48h = 288 blocks).'
+            }
             formula="require(this.age >= refundTimeoutBlocks)"
           />
 

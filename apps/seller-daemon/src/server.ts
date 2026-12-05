@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { NetworkProvider } from 'cashscript';
 import {
   canonicalOfferBytes,
+  INSTANT_REFUND_TIMEOUT_BLOCKS,
   pqCrypto,
   type SignedWrappedOffer,
   type WrappedOfferBody,
@@ -120,9 +121,10 @@ export async function startSellerDaemon(
 
       // Phase 2: Buyer requests fresh per-buyer (h_t, e, pi_wrap), optionally sealed in ML-KEM-768
       if (req.method === 'POST' && path === '/purchase') {
-        const { listingId, buyerKemEncapsKeyHex } = await readJson<{
+        const { listingId, buyerKemEncapsKeyHex, purchaseMode: requestedMode } = await readJson<{
           listingId: string;
           buyerKemEncapsKeyHex?: string;
+          purchaseMode?: 'instant' | 'next-block' | 'manual';
         }>(req);
 
         const item = store.getCatalogItem(listingId);
@@ -131,6 +133,13 @@ export async function startSellerDaemon(
           return;
         }
 
+        const purchaseMode = requestedMode ?? item.fulfillmentMode;
+        if (purchaseMode === 'instant' && item.fulfillmentMode !== 'instant') {
+          sendJson(res, 409, { error: 'Instant fulfilment is not configured for this listing' });
+          return;
+        }
+        const refundTimeoutBlocks =
+          purchaseMode === 'instant' ? INSTANT_REFUND_TIMEOUT_BLOCKS : item.refundTimeoutBlocks;
         const proven = await pqCrypto.proveWrap({ kMasterHex: item.kMasterHex });
         const offerId = randomUUID();
         const offerBody: WrappedOfferBody = {
@@ -143,7 +152,8 @@ export async function startSellerDaemon(
           piWrapHex: proven.pi_wrap_hex,
           sellerBchPubkeyHex: opts.sellerBchPublicKeyHex,
           priceSats: item.priceSats,
-          refundTimeoutBlocks: item.refundTimeoutBlocks,
+          purchaseMode,
+          refundTimeoutBlocks,
           expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
         };
 
@@ -166,7 +176,7 @@ export async function startSellerDaemon(
           hashLockHex: proven.h_t_hex,
           wrappedKeyHex: proven.e_hex,
           priceSats: item.priceSats,
-          refundTimeoutBlocks: item.refundTimeoutBlocks,
+          refundTimeoutBlocks,
         });
 
         if (buyerKemEncapsKeyHex) {

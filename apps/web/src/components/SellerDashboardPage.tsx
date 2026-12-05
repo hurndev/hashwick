@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import type { BrowserBchNetwork } from '@hashwick/contracts/browser';
 import {
+  INDEXER_URL,
   toggleOutboundDaemonLive,
   type LivePurchaseRequest,
   type LiveWalletStatus,
@@ -38,6 +39,7 @@ import {
   useSellerAutoFulfilment,
   type SellerFulfilmentEntry,
 } from '../lib/useSellerAutoFulfilment';
+import { useSellerPresence } from '../lib/useSellerPresence';
 import type { ConnectedWalletState } from '../lib/walletConnector';
 import { CopyableHash } from './CopyableHash';
 
@@ -106,6 +108,33 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
     onRefresh,
     onVaultChanged: refreshBrowserVault,
   });
+  const sellerPresence = useSellerPresence(
+    browserVault,
+    Boolean(browserVault) && !walletStatus?.outboundDaemonRunning,
+  );
+
+  // New requests arrive immediately; the general app refresh remains a slower fallback.
+  useEffect(() => {
+    const creatorIds = [...new Set([creatorKey, walletCreatorId].filter(Boolean))];
+    if (creatorIds.length === 0) return;
+    let refreshTimer: number | undefined;
+    const streams = creatorIds.map((id) => {
+      const stream = new EventSource(
+        `${INDEXER_URL}/api/seller/events?creatorId=${encodeURIComponent(id)}`,
+      );
+      const refresh = () => {
+        window.clearTimeout(refreshTimer);
+        refreshTimer = window.setTimeout(() => void onRefresh(), 200);
+      };
+      stream.addEventListener('request_created', refresh);
+      stream.addEventListener('request_funded', refresh);
+      return stream;
+    });
+    return () => {
+      window.clearTimeout(refreshTimer);
+      streams.forEach((stream) => stream.close());
+    };
+  }, [creatorKey, onRefresh, walletCreatorId]);
 
   const pendingOfferRequests = actionableRequests.filter((r) => r.status === 'requested');
   const waitingBuyerPayRequests = actionableRequests.filter((r) => r.status === 'offered');
@@ -471,6 +500,52 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
         )}
       </div>
 
+      {browserVault && !walletStatus?.outboundDaemonRunning && (
+        <div className="rounded-2xl border border-[var(--hw-border-strong)] bg-[var(--hw-surface)] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <span
+                className={`h-2.5 w-2.5 rounded-full shrink-0 ${
+                  sellerPresence.online
+                    ? 'bg-[var(--hw-verified)] animate-pulse'
+                    : 'bg-[var(--hw-warning)]'
+                }`}
+              />
+              <span className="text-base font-bold text-[var(--hw-ink)]">Instant availability</span>
+              <span
+                className={`rounded-full px-2.5 py-0.5 text-sm font-semibold ${
+                  sellerPresence.online
+                    ? 'bg-[var(--hw-verified-soft)] text-[var(--hw-verified)]'
+                    : 'bg-[var(--hw-warning-soft)] text-[var(--hw-warning)]'
+                }`}
+              >
+                {sellerPresence.online
+                  ? `Online · ${sellerPresence.listingsUpdated} listing${sellerPresence.listingsUpdated === 1 ? '' : 's'}`
+                  : sellerPresence.error
+                    ? 'Unavailable'
+                    : sellerPresence.advertising
+                      ? 'Connecting…'
+                      : 'Not advertising'}
+              </span>
+            </div>
+            <p className="text-sm text-[var(--hw-ink-muted)] leading-relaxed">
+              {sellerPresence.online
+                ? 'Buyers see Instant while this client is ready. Signed heartbeats expire after 45 seconds if the tab closes.'
+                : Object.keys(browserVault.catalog).length === 0
+                  ? 'Add a listing to offer automatic purchases from this dashboard.'
+                  : !browserVault.payoutAddress.trim()
+                    ? 'Set a payout address before advertising Instant fulfilment.'
+                    : sellerPresence.error
+                      ? `Presence error: ${sellerPresence.error}`
+                      : 'Connecting this seller client to the storefront…'}
+            </p>
+          </div>
+          <div className="shrink-0 text-sm text-[var(--hw-ink-muted)]">
+            Instant refund term: <strong className="text-[var(--hw-ink)]">2 blocks</strong>
+          </div>
+        </div>
+      )}
+
       {/* Outbound Lightweight Auto-Server Control Card */}
       {walletStatus && (
         <div className="rounded-2xl border border-[var(--hw-border-strong)] bg-[var(--hw-surface)] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -711,6 +786,9 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                           <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-[var(--hw-ink)]">
                             <Hourglass className="h-4 w-4 text-[var(--hw-warning)] shrink-0" />
                             <span className="truncate">{req.listingId}</span>
+                            <span className="rounded-full bg-[var(--hw-surface-subtle)] px-2.5 py-0.5 text-sm font-semibold text-[var(--hw-ink-muted)]">
+                              {req.purchaseMode === 'instant' ? 'Instant · 2-block refund' : 'Manual'}
+                            </span>
                             <span
                               className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono-code text-sm font-semibold shrink-0 ${
                                 needsAttention

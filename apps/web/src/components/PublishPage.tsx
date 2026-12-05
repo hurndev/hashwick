@@ -85,6 +85,8 @@ export const PublishPage: React.FC<PublishPageProps> = ({
     }
   }, [connectedWallet?.address, payoutAddress]);
 
+  const effectiveRefundTimeoutBlocks =
+    autoSpeed === 'instant' ? 2 : Number(maxRefundHours) * 6;
   const submissionFeeBch =
     indexerInfo && indexerInfo.policy === 'fee'
       ? Number((indexerInfo.minFeeSats / 1e8).toFixed(6))
@@ -121,7 +123,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
           priceSats,
           autoSpeed,
           typicalWaitLabel: manualTypicalWait,
-          refundTimeoutBlocks: Number(maxRefundHours) * 6,
+          refundTimeoutBlocks: effectiveRefundTimeoutBlocks,
           fileName,
           fileBytes,
           payoutAddress: effectivePayout,
@@ -176,7 +178,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
           priceSats,
           autoSpeed,
           typicalWaitLabel: manualTypicalWait,
-          refundTimeoutBlocks: Number(maxRefundHours) * 6,
+          refundTimeoutBlocks: effectiveRefundTimeoutBlocks,
           fileName,
           fileContentBase64: btoa(bin),
         });
@@ -450,10 +452,11 @@ export const PublishPage: React.FC<PublishPageProps> = ({
               <div className="space-y-1">
                 <h2 className="text-sm font-semibold text-[var(--hw-ink)]">Order Fulfillment</h2>
                 <p className="text-sm text-[var(--hw-ink-muted)] leading-relaxed">
-                  Buyers can request orders anytime. The seller dashboard seals offers and claims
-                  escrows automatically while open, and your listing automatically switches to{' '}
-                  <strong className="text-[var(--hw-ink)]">Instant</strong> whenever your
-                  lightweight seller server is running.
+                  Buyers can request orders anytime. Your listing switches to{' '}
+                  <strong className="text-[var(--hw-ink)]">Instant</strong> while any authenticated
+                  seller client is online and unlocked — this dashboard, the optional seller
+                  server, or a compatible custom client. If it goes offline, new purchases revert
+                  to Manual.
                 </p>
               </div>
 
@@ -462,14 +465,14 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                   {
                     id: 'instant' as const,
                     icon: Zap,
-                    title: 'Instant · 0-conf (~5s)',
-                    desc: 'When your server is online, auto-claims after a 3.5s BCH DSProof check.',
+                    title: 'Instant · automatic',
+                    desc: 'Fixed 2-block refund timeout. A valid sealed offer must arrive within 30 seconds before the buyer can fund.',
                   },
                   {
                     id: 'next-block' as const,
                     icon: Clock,
                     title: 'Next Block · 1-conf (~10m)',
-                    desc: 'When your server is online, waits for 1 BCH confirmation before claiming.',
+                    desc: 'An online seller client waits for 1 BCH confirmation before claiming. Uses the longer refund timeout below.',
                   },
                 ].map((opt) => {
                   const Icon = opt.icon;
@@ -515,17 +518,26 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                 </div>
                 <div>
                   <label className="block text-sm font-medium text-[var(--hw-ink-muted)] mb-1.5">
-                    Auto-refund after
+                    Refund timeout
                   </label>
-                  <select
-                    value={maxRefundHours}
-                    onChange={(e) => setMaxRefundHours(e.target.value)}
-                    className="w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-3.5 py-2.5 text-sm text-[var(--hw-ink)] focus:outline-none focus:border-[var(--hw-accent)]"
-                  >
-                    <option value="24">24 hours (144 blocks)</option>
-                    <option value="48">48 hours (288 blocks)</option>
-                    <option value="72">72 hours (432 blocks)</option>
-                  </select>
+                  {autoSpeed === 'instant' ? (
+                    <div className="rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-3.5 py-2.5 text-sm text-[var(--hw-ink)]">
+                      2 blocks (~20 min) · fixed for Instant
+                    </div>
+                  ) : (
+                    <select
+                      value={maxRefundHours}
+                      onChange={(e) => setMaxRefundHours(e.target.value)}
+                      className="w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-3.5 py-2.5 text-sm text-[var(--hw-ink)] focus:outline-none focus:border-[var(--hw-accent)]"
+                    >
+                      <option value="24">24 hours (144 blocks)</option>
+                      <option value="48">48 hours (288 blocks)</option>
+                      <option value="72">72 hours (432 blocks)</option>
+                    </select>
+                  )}
+                  <p className="mt-1.5 text-sm text-[var(--hw-ink-faint)]">
+                    Starts when the funded escrow confirms, not when payment is signed.
+                  </p>
                 </div>
               </div>
             </div>
@@ -541,6 +553,12 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                   <span className="text-[var(--hw-ink-muted)]">Submission fee</span>
                   <span className="font-mono-code font-semibold text-[var(--hw-ink)]">
                     {submissionFeeBch} BCH
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[var(--hw-ink-muted)]">Refund timeout</span>
+                  <span className="font-mono-code font-semibold text-[var(--hw-ink)]">
+                    {effectiveRefundTimeoutBlocks} blocks
                   </span>
                 </div>
                 <div className="flex items-center justify-between gap-2">

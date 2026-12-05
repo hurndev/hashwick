@@ -5,6 +5,7 @@ import {
   canonicalJson,
   canonicalMailboxOfferSubmissionBytes,
   canonicalOfferBytes,
+  INSTANT_REFUND_TIMEOUT_BLOCKS,
   pqCrypto,
   sha256Hex,
   type MailboxOfferSubmissionBody,
@@ -153,6 +154,9 @@ export class OutboundSellerWorker {
       throw new Error(`Listing "${request.listingId}" master key not found on this seller device`);
     }
 
+    const purchaseMode = request.purchaseMode;
+    const refundTimeoutBlocks =
+      purchaseMode === 'instant' ? INSTANT_REFUND_TIMEOUT_BLOCKS : item.refundTimeoutBlocks;
     const proven = await pqCrypto.proveWrap({ kMasterHex: item.kMasterHex });
     const offerId = randomUUID();
     const offerBody: WrappedOfferBody = {
@@ -165,7 +169,8 @@ export class OutboundSellerWorker {
       piWrapHex: proven.pi_wrap_hex,
       sellerBchPubkeyHex: this.opts.sellerBchPublicKeyHex,
       priceSats: item.priceSats,
-      refundTimeoutBlocks: item.refundTimeoutBlocks,
+      purchaseMode,
+      refundTimeoutBlocks,
       expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
     };
 
@@ -195,7 +200,7 @@ export class OutboundSellerWorker {
       hashLockHex: proven.h_t_hex,
       wrappedKeyHex: proven.e_hex,
       priceSats: item.priceSats,
-      refundTimeoutBlocks: item.refundTimeoutBlocks,
+      refundTimeoutBlocks,
     });
 
     const subBody: MailboxOfferSubmissionBody = {
@@ -284,7 +289,7 @@ export class OutboundSellerWorker {
       throw new Error(`No funded UTXO >= ${session.priceSats} sats at ${escrow.address}`);
     }
 
-    const mode = item?.fulfillmentMode ?? this.opts.defaultMode ?? 'instant';
+    const mode = request.purchaseMode;
     if (this.opts.electrumClient && !options?.manualBypassZeroConf) {
       if (mode === 'instant') {
         const safety = await checkZeroConfSafety(this.opts.electrumClient, targetUtxo.txid, {

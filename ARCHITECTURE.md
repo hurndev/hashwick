@@ -59,9 +59,11 @@ contract HashLockEscrow(
 
 ## 3. Fulfillment Modes
 
-1. **Automated Server — Instant (`0-conf`):** Seller runs `apps/seller-daemon`. After seeing the funding tx in mempool, the daemon waits ~3–4 seconds, verifies no BCH Double-Spend Proof (DSProof) and all funding inputs are confirmed, then broadcasts `claim(sellerSig, t)`. (`refundTimeout = 144 blocks / ~24h`.)
-2. **Automated Server — Next Block (`1-conf`):** Same daemon flow, waiting for 1 block confirmation (~10 min) before claiming.
-3. **Manual Seller (No Server Required):** Seller pre-generates a pool of single-use signed offers `(offerId, h_t, e, pi_wrap)` with `t_i = SHA256("hashwick:preimage:v1" || seller_seed || listing_id || offer_index)`. Buyers fund escrow immediately; when the seller next opens Hashwick, they click once to claim all pending escrows and release keys. Unfilled escrows auto-refund after `288–432 blocks` (`48–72h`).
+Instant is a purchase-specific service level, not a server feature. The Seller Dashboard, `apps/seller-daemon`, and compatible custom clients all advertise availability through the same ML-DSA-65-signed presence heartbeat and accept requests through the same blind mailbox.
+
+1. **Instant (`0-conf`, fixed `refundTimeout = 2 blocks`):** A buyer eligible for live presence can request Instant terms. The seller must return a valid sealed offer within **30 seconds**; otherwise the buyer cancels before funding and may retry in Manual mode. The seller client claims as soon as it safely sees the funding transaction (0-conf after DSProof / parent-input checks). If unclaimed, the buyer can reclaim the BCH unilaterally 2 blocks after the escrow confirms.
+2. **Next Block (`1-conf`):** An online seller client waits for 1 block confirmation (~10 min) before claiming, with the listing's longer refund timeout.
+3. **Manual:** No online client is required. A buyer can request Manual terms at any time with zero BCH locked until a seller client seals an offer. The seller client claims whenever it next runs; unfilled escrows use the listing's configured longer timeout (`288–432 blocks`, typically `48–72h`).
 
 ---
 

@@ -9,7 +9,11 @@ import {
   type BrowserBchNetwork,
 } from '@hashwick/contracts/browser';
 import { bytesToHex, hexToBytes, wasmCrypto, type WasmIdentity } from './wasmCrypto';
-import { INDEXER_URL, type LivePurchaseRequest } from './liveApi';
+import {
+  INDEXER_URL,
+  INSTANT_REFUND_TIMEOUT_BLOCKS,
+  type LivePurchaseRequest,
+} from './liveApi';
 
 const SELLER_VAULT_STORAGE_KEY = 'hashwick.seller.vault.v1';
 
@@ -89,6 +93,47 @@ export function canonicalOfferBytesBrowser(body: unknown): Uint8Array {
 
 export function canonicalMailboxOfferSubmissionBytesBrowser(body: unknown): Uint8Array {
   return new TextEncoder().encode(`hashwick:mailbox-offer:v1\n${canonicalJson(body)}`);
+}
+
+export function canonicalHeartbeatBytesBrowser(body: unknown): Uint8Array {
+  return new TextEncoder().encode(`hashwick:heartbeat:v1\n${canonicalJson(body)}`);
+}
+
+/** Advertise the same implementation-neutral automatic fulfilment presence as any seller client. */
+export async function sendBrowserSellerHeartbeat(
+  vault: SellerVault,
+  offline = false,
+): Promise<{ listingsUpdated: number; ttlMs?: number }> {
+  const body = {
+    version: 1 as const,
+    creatorId: vault.identity.creator_id,
+    listingIds: Object.keys(vault.catalog),
+    mode: 'instant' as const,
+    ...(offline ? { offline: true } : {}),
+    timestampMs: Date.now(),
+  };
+  const { signature_hex } = await wasmCrypto.sign(
+    vault.identity.public_key_hex,
+    vault.identity.secret_key_hex,
+    canonicalHeartbeatBytesBrowser(body),
+  );
+  const res = await fetch(`${INDEXER_URL}/api/seller/heartbeat`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      body,
+      creatorPublicKeyHex: vault.identity.public_key_hex,
+      signatureHex: signature_hex,
+    }),
+    signal: AbortSignal.timeout(10_000),
+  });
+  const data = (await res.json()) as {
+    listingsUpdated?: number;
+    ttlMs?: number;
+    error?: string;
+  };
+  if (!res.ok) throw new Error(data.error ?? `Seller presence update failed (${res.status})`);
+  return { listingsUpdated: data.listingsUpdated ?? 0, ttlMs: data.ttlMs };
 }
 
 function generateRandomHex32(): string {
@@ -496,6 +541,9 @@ export async function approveRequestFromBrowserVault(
     );
   }
 
+  const purchaseMode = request.purchaseMode;
+  const refundTimeoutBlocks =
+    purchaseMode === 'instant' ? INSTANT_REFUND_TIMEOUT_BLOCKS : item.refundTimeoutBlocks;
   const proven = await wasmCrypto.proveWrap(item.kMasterHex);
   const offerId = generateUuid();
   const offerBody = {
@@ -508,7 +556,8 @@ export async function approveRequestFromBrowserVault(
     piWrapHex: proven.pi_wrap_hex,
     sellerBchPubkeyHex: vault.escrowClaimKey.publicKeyHex,
     priceSats: item.priceSats,
-    refundTimeoutBlocks: item.refundTimeoutBlocks,
+    purchaseMode,
+    refundTimeoutBlocks,
     expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
   };
 
@@ -540,7 +589,7 @@ export async function approveRequestFromBrowserVault(
     hashLockHex: proven.h_t_hex,
     wrappedKeyHex: proven.e_hex,
     priceSats: item.priceSats,
-    refundTimeoutBlocks: item.refundTimeoutBlocks,
+    refundTimeoutBlocks,
     createdAt: new Date().toISOString(),
   };
   saveSellerVault({

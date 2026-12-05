@@ -104,7 +104,7 @@ export const AboutPage: React.FC<AboutPageProps> = ({
               icon: ShieldCheck,
               step: '2',
               title: 'Buyer requests a sealed proof (0 BCH locked)',
-              body: 'Your browser sends a one-time post-quantum key (ML-KEM-768). If the seller’s lightweight server is online, it seals a zero-knowledge proof to your key in under a second; if offline, the seller approves next time they open the app.',
+              body: 'Your browser sends a one-time post-quantum key (ML-KEM-768). If any authenticated seller client is online, it seals a zero-knowledge proof to your key within the Instant deadline; otherwise the request waits for the seller’s next Manual response.',
             },
             {
               icon: KeyRound,

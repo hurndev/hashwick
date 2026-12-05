@@ -15,6 +15,11 @@ export const WALLET_BRIDGE_URL =
   (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_HASHWICK_WALLET_URL ??
   'http://127.0.0.1:4789';
 
+export const INSTANT_REFUND_TIMEOUT_BLOCKS = 2;
+export const INSTANT_OFFER_TIMEOUT_MS = 30_000;
+export const SELLER_HEARTBEAT_INTERVAL_MS = 15_000;
+export const SELLER_PRESENCE_TTL_MS = 45_000;
+
 export interface LiveWalletStatus {
   network: 'chipnet' | 'mainnet';
   blockHeight: number;
@@ -45,6 +50,8 @@ export interface LivePurchaseRequest {
   listingId: string;
   creatorId: string;
   buyerKemPubkeyHex: string;
+  purchaseMode: 'instant' | 'next-block' | 'manual';
+  offerDeadlineAt: string | null;
   status: LivePurchaseRequestStatus;
   offerId: string | null;
   sealedOfferEnvelope: WasmSealedEnvelope | null;
@@ -164,16 +171,19 @@ function formatBytes(bytes: number): string {
 }
 
 function blocksToHoursLabel(blocks: number): string {
+  if (blocks === INSTANT_REFUND_TIMEOUT_BLOCKS) return '2 blocks (~20 min)';
   const hours = Math.max(1, Math.round(blocks / 6));
   return `${hours} hours`;
 }
 
 export function mapRemoteRowToListing(row: RemoteSignedListingRow, index: number): Listing {
   const b = row.signedListing.body;
-  const refundAfterLabel = blocksToHoursLabel(b.fulfillment.refundTimeoutBlocks);
   const priceBch = Number((b.priceSats / 1e8).toFixed(6));
   const priceUsd = Number((priceBch * 400).toFixed(2));
   const mode = row.liveFulfillmentMode ?? (row.sellerOnline ? b.fulfillment.mode : 'manual');
+  const refundTimeoutBlocks =
+    mode === 'instant' ? INSTANT_REFUND_TIMEOUT_BLOCKS : b.fulfillment.refundTimeoutBlocks;
+  const refundAfterLabel = blocksToHoursLabel(refundTimeoutBlocks);
 
   const badgeLabel =
     mode === 'instant'
@@ -184,17 +194,17 @@ export function mapRemoteRowToListing(row: RemoteSignedListingRow, index: number
 
   const headline =
     mode === 'instant'
-      ? 'Instant delivery (~5 seconds)'
+      ? 'Automatic delivery · usually seconds'
       : mode === 'next-block'
         ? 'Automated delivery (~10 min · next block)'
         : `Manual approval · usually within ${b.fulfillment.typicalWaitLabel}`;
 
   const explanation =
     mode === 'instant'
-      ? `Seller's lightweight server is online (0-conf + DSProof check). Storefront never sees your decryption key. Auto-refund after ${refundAfterLabel}.`
+      ? `An automatic seller client is online now. Storefront never sees your decryption key. Unilateral refund after ${refundAfterLabel} if unclaimed.`
       : mode === 'next-block'
-        ? `Seller's lightweight server is online (waits 1 BCH block). Storefront never sees your decryption key. Auto-refund after ${refundAfterLabel}.`
-        : `Seller is currently offline. Request purchase with zero BCH locked—once the seller approves & seals your post-quantum offer, pay and unlock. Auto-refund after ${refundAfterLabel}.`;
+        ? `An automatic seller client is online and waits for 1 BCH block. Storefront never sees your decryption key. Unilateral refund after ${refundAfterLabel}.`
+        : `Request purchase with zero BCH locked. Once a seller client seals your post-quantum offer, pay and unlock. Unilateral refund after ${refundAfterLabel} if unclaimed.`;
 
   const knownCover: Record<string, CoverVariant> = {
     'amber-telemetry': 'amber-telemetry',
@@ -224,7 +234,7 @@ export function mapRemoteRowToListing(row: RemoteSignedListingRow, index: number
       explanation,
       typicalWait: b.fulfillment.typicalWaitLabel,
       refundAfterLabel,
-      refundTimeoutBlocks: b.fulfillment.refundTimeoutBlocks,
+      refundTimeoutBlocks,
       usesServer: mode !== 'manual',
     },
     featured: index === 0,
@@ -603,12 +613,13 @@ export async function createPurchaseRequestLive(
   listingId: string,
   buyerKemPubkeyHex: string,
   cancelToken: string,
+  purchaseMode: 'instant' | 'next-block' | 'manual' = 'manual',
 ): Promise<{ request: LivePurchaseRequest; sellerOnline: boolean }> {
   const cancelTokenHash = await hashCancelToken(cancelToken);
   const res = await fetch(`${INDEXER_URL}/api/requests`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ listingId, buyerKemPubkeyHex, cancelTokenHash }),
+    body: JSON.stringify({ listingId, buyerKemPubkeyHex, cancelTokenHash, purchaseMode }),
     signal: AbortSignal.timeout(10_000),
   });
   const json = (await res.json()) as {

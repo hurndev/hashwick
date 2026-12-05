@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type {
+  FulfillmentMode,
   ProofOfPurchaseReport,
   PurchaseRequestRecord,
   PurchaseRequestStatus,
@@ -63,6 +64,8 @@ export class IndexerStore {
         creator_id TEXT NOT NULL,
         buyer_kem_pubkey_hex TEXT NOT NULL,
         cancel_token_hash TEXT,
+        purchase_mode TEXT NOT NULL DEFAULT 'manual',
+        offer_deadline_at TEXT,
         status TEXT NOT NULL,
         offer_id TEXT,
         sealed_offer_json TEXT,
@@ -107,6 +110,14 @@ export class IndexerStore {
     }>;
     if (!requestColumns.some((column) => column.name === 'cancel_token_hash')) {
       this.db.exec(`ALTER TABLE purchase_requests ADD COLUMN cancel_token_hash TEXT`);
+    }
+    if (!requestColumns.some((column) => column.name === 'purchase_mode')) {
+      this.db.exec(
+        `ALTER TABLE purchase_requests ADD COLUMN purchase_mode TEXT NOT NULL DEFAULT 'manual'`,
+      );
+    }
+    if (!requestColumns.some((column) => column.name === 'offer_deadline_at')) {
+      this.db.exec(`ALTER TABLE purchase_requests ADD COLUMN offer_deadline_at TEXT`);
     }
   }
 
@@ -252,14 +263,16 @@ export class IndexerStore {
     creatorId: string;
     buyerKemPubkeyHex: string;
     cancelTokenHash?: string;
+    purchaseMode: FulfillmentMode;
+    offerDeadlineAt: string | null;
   }): PurchaseRequestRecord {
     const now = new Date().toISOString();
     this.db
       .prepare(
         `INSERT INTO purchase_requests (
-          request_id, listing_id, creator_id, buyer_kem_pubkey_hex, cancel_token_hash, status,
-          created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, 'requested', ?, ?)`,
+          request_id, listing_id, creator_id, buyer_kem_pubkey_hex, cancel_token_hash,
+          purchase_mode, offer_deadline_at, status, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'requested', ?, ?)`,
       )
       .run(
         params.requestId,
@@ -267,6 +280,8 @@ export class IndexerStore {
         params.creatorId,
         params.buyerKemPubkeyHex,
         params.cancelTokenHash ?? null,
+        params.purchaseMode,
+        params.offerDeadlineAt,
         now,
         now,
       );
@@ -480,6 +495,11 @@ export class IndexerStore {
       listingId: String(row.listing_id),
       creatorId: String(row.creator_id),
       buyerKemPubkeyHex: String(row.buyer_kem_pubkey_hex),
+      purchaseMode:
+        row.purchase_mode === 'instant' || row.purchase_mode === 'next-block'
+          ? (String(row.purchase_mode) as FulfillmentMode)
+          : 'manual',
+      offerDeadlineAt: row.offer_deadline_at ? String(row.offer_deadline_at) : null,
       status: String(row.status) as PurchaseRequestStatus,
       offerId: row.offer_id ? String(row.offer_id) : null,
       sealedOfferEnvelope: row.sealed_offer_json

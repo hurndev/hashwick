@@ -10,6 +10,10 @@ export interface ContentSource {
 
 export type FulfillmentMode = 'instant' | 'next-block' | 'manual';
 
+/** Purchase-specific terms; seller implementation (server, browser, CLI) is irrelevant. */
+export const INSTANT_REFUND_TIMEOUT_BLOCKS = 2;
+export const INSTANT_OFFER_TIMEOUT_MS = 30_000;
+
 export interface FulfillmentSpec {
   mode: FulfillmentMode;
   /** Seller's automated daemon base URL (required for 'instant' and 'next-block', null for 'manual'). */
@@ -84,6 +88,8 @@ export interface WrappedOfferBody {
   piWrapHex: string;
   sellerBchPubkeyHex: string;
   priceSats: number;
+  /** Optional only for backwards compatibility with offers signed before purchase modes. */
+  purchaseMode?: FulfillmentMode;
   refundTimeoutBlocks: number;
   expiresAt: string;
 }
@@ -141,6 +147,10 @@ export interface PurchaseRequestRecord {
   listingId: string;
   creatorId: string;
   buyerKemPubkeyHex: string;
+  /** Defaults to manual for requests created before purchase-specific modes. */
+  purchaseMode: FulfillmentMode;
+  /** Instant offers must arrive before this pre-funding deadline; null for manual requests. */
+  offerDeadlineAt: string | null;
   status: PurchaseRequestStatus;
   offerId: string | null;
   sealedOfferEnvelope: SealedEnvelope | null;
