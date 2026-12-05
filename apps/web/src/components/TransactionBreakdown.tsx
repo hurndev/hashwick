@@ -3,6 +3,8 @@ import {
   ArrowDown,
   ArrowRight,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Coins,
   FileKey2,
   LockKeyhole,
@@ -11,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import type { WalletTransactionReview } from '../lib/walletConnector';
+import hashLockEscrowSource from '../../../../packages/contracts/contracts/HashLockEscrow.cash?raw';
 
 interface TransactionBreakdownProps {
   review: WalletTransactionReview;
@@ -36,6 +39,8 @@ export const TransactionBreakdown: React.FC<TransactionBreakdownProps> = ({
   review,
   onClose,
 }) => {
+  const [contractExpanded, setContractExpanded] = React.useState(false);
+
   React.useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') onClose();
@@ -191,6 +196,61 @@ export const TransactionBreakdown: React.FC<TransactionBreakdownProps> = ({
                 </div>
               ))}
             </div>
+
+            <button
+              type="button"
+              onClick={() => setContractExpanded((expanded) => !expanded)}
+              className="mt-4 flex w-full items-center justify-between gap-3 border-t border-[var(--hw-verified)]/20 pt-3 text-left text-sm font-semibold text-[var(--hw-verified)] cursor-pointer"
+              aria-expanded={contractExpanded}
+            >
+              <span>How it works &amp; CashScript source</span>
+              {contractExpanded ? (
+                <ChevronUp className="h-4 w-4 shrink-0" />
+              ) : (
+                <ChevronDown className="h-4 w-4 shrink-0" />
+              )}
+            </button>
+
+            {contractExpanded && (
+              <div className="mt-4 space-y-4 border-t border-[var(--hw-verified)]/20 pt-4">
+                <div>
+                  <h5 className="text-sm font-bold text-[var(--hw-ink)]">Two ways to spend the escrow</h5>
+                  <div className="mt-2 grid grid-cols-1 gap-3 md:grid-cols-2">
+                    <div className="rounded-xl bg-[var(--hw-surface)]/80 p-3.5">
+                      <div className="font-mono-code text-sm font-semibold text-[var(--hw-ink)]">
+                        claim(sellerSig, preimage)
+                      </div>
+                      <p className="mt-1.5 text-sm leading-relaxed text-[var(--hw-ink-muted)]">
+                        The seller provides a valid signature and the 32-byte secret. The contract
+                        checks that its SHA-256 hash matches the lock created for this purchase.
+                      </p>
+                    </div>
+                    <div className="rounded-xl bg-[var(--hw-surface)]/80 p-3.5">
+                      <div className="font-mono-code text-sm font-semibold text-[var(--hw-ink)]">
+                        refund(buyerSig)
+                      </div>
+                      <p className="mt-1.5 text-sm leading-relaxed text-[var(--hw-ink-muted)]">
+                        After the refund timeout, the buyer can sign a refund transaction. No seller
+                        signature or secret is needed.
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                <div>
+                  <h5 className="text-sm font-bold text-[var(--hw-ink)]">HashLockEscrow.cash</h5>
+                  <p className="mt-1 text-sm text-[var(--hw-ink-muted)]">
+                    The actual CashScript source compiled into this escrow contract.
+                  </p>
+                  <pre
+                    tabIndex={0}
+                    className="mt-3 max-h-96 overflow-auto rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] p-4 font-mono-code text-sm leading-relaxed text-[var(--hw-ink)]"
+                  >
+                    <code>{hashLockEscrowSource}</code>
+                  </pre>
+                </div>
+              </div>
+            )}
           </div>
         )}
 
