@@ -38,6 +38,8 @@ export interface BrowserUtxo {
   txid: string;
   vout: number;
   satoshis: number;
+  /** Optional owning CashAddress (for HD wallets spending UTXOs across multiple receive/change paths). */
+  address?: string;
 }
 
 export interface BrowserWcSourceOutput extends Input, Output {}
@@ -450,7 +452,7 @@ export function buildUnsignedFundWcTx(params: {
 
   const sourceOutputs: BrowserWcSourceOutput[] = selected.map((u, idx) => ({
     ...inputs[idx],
-    lockingBytecode: walletLocking,
+    lockingBytecode: u.address ? addressToLockingBytecode(u.address) : walletLocking,
     valueSatoshis: BigInt(u.satoshis),
   }));
 
@@ -525,7 +527,7 @@ export function buildUnsignedAnchorWcTx(params: {
 
   const sourceOutputs: BrowserWcSourceOutput[] = selected.map((u, idx) => ({
     ...inputs[idx],
-    lockingBytecode: walletLocking,
+    lockingBytecode: u.address ? addressToLockingBytecode(u.address) : walletLocking,
     valueSatoshis: BigInt(u.satoshis),
   }));
 

@@ -13,7 +13,7 @@ import {
   type BrowserBchNetwork,
   type BrowserUtxo,
 } from '@hashwick/contracts/browser';
-import { hexToBin, stringify as libauthStringify } from '@bitauth/libauth';
+import { binToHex, hexToBin, stringify as libauthStringify } from '@bitauth/libauth';
 import { DappConnectionManager } from '@wizardconnect/dapp';
 import { initiateDappRelay, type DappRelayResult, type PathName } from '@wizardconnect/core';
 import type SignClientType from '@walletconnect/sign-client';
@@ -432,8 +432,11 @@ class BchWalletConnector {
     if (!this.state) throw new Error('No BCH wallet connected.');
 
     if (this.state.protocol === 'wizardconnect' && this.wizardManager) {
+      // WizardConnect transmits JSON over Nostr NIP-17 and expects libauth extended JSON
+      // (`<bigint: ...n>` and `<Uint8Array: 0x...>`) — identical to wc2-bch-bcr.
+      const serializedTx = JSON.parse(libauthStringify(wcTx));
       const resp = await this.wizardManager.signTransaction({
-        transaction: wcTx,
+        transaction: serializedTx,
         inputPaths,
       });
       if (resp.error || !resp.signedTransaction) {
@@ -488,11 +491,8 @@ class BchWalletConnector {
 
     // Map each selected input back to its HD path (for WizardConnect)
     const inputPaths: [number, PathName, number][] = wcTx.transaction.inputs.map((inp, i) => {
-      const match = utxos.find(
-        (u) =>
-          u.vout === inp.outpointIndex &&
-          u.satoshis === Number(wcTx.sourceOutputs[i].valueSatoshis),
-      );
+      const txidHex = binToHex(inp.outpointTransactionHash);
+      const match = utxos.find((u) => u.txid === txidHex && u.vout === inp.outpointIndex);
       return [i, match?.pathName ?? 'receive', match?.pathIndex ?? 0];
     });
 
@@ -519,11 +519,8 @@ class BchWalletConnector {
     });
 
     const inputPaths: [number, PathName, number][] = wcTx.transaction.inputs.map((inp, i) => {
-      const match = utxos.find(
-        (u) =>
-          u.vout === inp.outpointIndex &&
-          u.satoshis === Number(wcTx.sourceOutputs[i].valueSatoshis),
-      );
+      const txidHex = binToHex(inp.outpointTransactionHash);
+      const match = utxos.find((u) => u.txid === txidHex && u.vout === inp.outpointIndex);
       return [i, match?.pathName ?? 'receive', match?.pathIndex ?? 0];
     });
 
