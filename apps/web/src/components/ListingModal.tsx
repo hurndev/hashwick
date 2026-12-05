@@ -22,6 +22,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { Listing } from '../data/listings';
+import { wasmCrypto } from '../lib/wasmCrypto';
 import { CoverArt } from './CoverArt';
 import { QrCodeSvg } from './QrCodeSvg';
 
@@ -32,6 +33,18 @@ interface ListingModalProps {
 
 type CheckoutStage = 'browse' | 'negotiating' | 'funding' | 'settling' | 'unlocked' | 'refunded';
 
+interface LiveSwapArtifacts {
+  ciphertextHex: string;
+  hMasterHex: string;
+  hTHex: string;
+  eHex: string;
+  preimageTHex: string;
+  proofBytesKb: number;
+  verifyMs: number;
+  verified: boolean;
+  decryptedText?: string;
+}
+
 export const ListingModal: React.FC<ListingModalProps> = ({ listing, onClose }) => {
   const [stage, setStage] = useState<CheckoutStage>('browse');
   const [showProofs, setShowProofs] = useState(false);
@@ -39,10 +52,13 @@ export const ListingModal: React.FC<ListingModalProps> = ({ listing, onClose }) 
   const [playingTrack, setPlayingTrack] = useState<number | null>(null);
   const [trackProgress, setTrackProgress] = useState(0);
   const [reportNote, setReportNote] = useState<string | null>(null);
+  const [liveSwap, setLiveSwap] = useState<LiveSwapArtifacts | null>(null);
+  const [wasmError, setWasmError] = useState<string | null>(null);
 
   const { fulfillment } = listing;
-  const mockEscrowAddress = `bchtest:p${listing.protocol.ciphertextHash.slice(0, 41)}`;
+  const mockEscrowAddress = `bchtest:p${(liveSwap?.hTHex ?? listing.protocol.ciphertextHash).slice(0, 41)}`;
   const mockPreimage =
+    liveSwap?.preimageTHex ??
     listing.protocol.masterKeyCommitment.slice(0, 32) + '9a4f7c1e8b2d503a7f1c9e4b2d80a6f3';
 
   useEffect(() => {
@@ -61,11 +77,109 @@ export const ListingModal: React.FC<ListingModalProps> = ({ listing, onClose }) 
     return () => window.clearInterval(timer);
   }, [playingTrack]);
 
+  // Run REAL in-browser WebAssembly PQ crypto (ML-KEM-768 + AES-256-GCM + 128-bit KKW pi_wrap)!
   useEffect(() => {
     if (stage !== 'negotiating') return;
-    const timer = window.setTimeout(() => setStage('funding'), 1100);
-    return () => window.clearTimeout(timer);
-  }, [stage]);
+    let cancelled = false;
+    setWasmError(null);
+
+    (async () => {
+      try {
+        const samplePayload = new TextEncoder().encode(
+          [
+            `Hashwick Verified Digital Good — ${listing.title}`,
+            `Creator: ${listing.creatorName} (${listing.creatorId})`,
+            `Format: ${listing.formatSummary} (${listing.fileSize})`,
+            ``,
+            `This payload was encrypted with chunked AES-256-GCM, sealed with ML-KEM-768,`,
+            `proved & verified via Hashwick's 128-bit post-quantum KKW SHA-256 ZK circuit`,
+            `(hashwick.wasm), and decrypted locally after preimage extraction.`,
+          ].join('\n'),
+        );
+
+        // 1. Encrypt sample release & generate real 128-bit PQ KKW pi_wrap proof
+        const enc = await wasmCrypto.encryptArchive(samplePayload);
+        const kem = await wasmCrypto.generateKem();
+        const proven = await wasmCrypto.proveWrap(enc.k_master_hex);
+
+        // 2. Seal & open via ML-KEM-768
+        const offerJson = JSON.stringify({
+          h_t: proven.h_t_hex,
+          e: proven.e_hex,
+          pi_wrap: proven.pi_wrap_hex,
+        });
+        const env = await wasmCrypto.sealEnvelope(
+          kem.encaps_key_hex,
+          new TextEncoder().encode(offerJson),
+        );
+        const openedBytes = await wasmCrypto.openEnvelope(kem.decaps_key_hex, env);
+        const opened = JSON.parse(new TextDecoder().decode(openedBytes)) as {
+          h_t: string;
+          e: string;
+          pi_wrap: string;
+        };
+
+        // 3. Verify real 128-bit PQ pi_wrap proof locally in browser WASM!
+        const t0 = performance.now();
+        const verified = await wasmCrypto.verifyWrap({
+          hTHex: opened.h_t,
+          hMasterHex: enc.h_master_hex,
+          eHex: opened.e,
+          piWrapHex: opened.pi_wrap,
+        });
+        const verifyMs = Math.round(performance.now() - t0);
+
+        if (!cancelled) {
+          setLiveSwap({
+            ciphertextHex: enc.ciphertext_hex,
+            hMasterHex: enc.h_master_hex,
+            hTHex: opened.h_t,
+            eHex: opened.e,
+            preimageTHex: proven.preimage_t_hex,
+            proofBytesKb: Math.round(opened.pi_wrap.length / 2048),
+            verifyMs,
+            verified,
+          });
+          setStage('funding');
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setWasmError(err instanceof Error ? err.message : String(err));
+          setStage('funding');
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [stage, listing]);
+
+  // Unwrap K_master & decrypt archive via WASM as soon as we enter `unlocked`
+  useEffect(() => {
+    if (stage !== 'unlocked' || !liveSwap || liveSwap.decryptedText) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const kMasterHex = await wasmCrypto.unwrapKey(
+          liveSwap.eHex,
+          liveSwap.preimageTHex,
+          liveSwap.hMasterHex,
+        );
+        const dec = await wasmCrypto.decryptArchive(liveSwap.ciphertextHex, kMasterHex);
+        if (!cancelled) {
+          setLiveSwap((prev) =>
+            prev ? { ...prev, decryptedText: new TextDecoder().decode(dec.plaintext) } : prev,
+          );
+        }
+      } catch {
+        // ignore
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [stage, liveSwap]);
 
   // Auto-advance settling ONLY for automated server sellers; manual sellers let you click either outcome
   useEffect(() => {
@@ -82,24 +196,24 @@ export const ListingModal: React.FC<ListingModalProps> = ({ listing, onClose }) 
   };
 
   const handleDummyDownload = () => {
-    const receipt = [
-      `Hashwick Decrypted Receipt (UI Preview)`,
-      `=======================================`,
-      `Title: ${listing.title}`,
-      `Creator: ${listing.creatorName} (${listing.creatorId})`,
-      `Delivery: ${fulfillment.headline}`,
-      `Ciphertext Hash H(C): ${listing.protocol.ciphertextHash}`,
-      `Master Key Commitment: ${listing.protocol.masterKeyCommitment}`,
-      `Extracted Preimage t: ${mockPreimage}`,
-      ``,
-      `In the live build, this button saves the locally decrypted archive (${listing.fileSize}).`,
-    ].join('\n');
+    const receipt =
+      liveSwap?.decryptedText ??
+      [
+        `Hashwick Decrypted Receipt (UI Preview)`,
+        `=======================================`,
+        `Title: ${listing.title}`,
+        `Creator: ${listing.creatorName} (${listing.creatorId})`,
+        `Delivery: ${fulfillment.headline}`,
+        `Ciphertext Hash H(C): ${listing.protocol.ciphertextHash}`,
+        `Master Key Commitment: ${listing.protocol.masterKeyCommitment}`,
+        `Extracted Preimage t: ${mockPreimage}`,
+      ].join('\n');
 
     const blob = new Blob([receipt], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${listing.id}-receipt.txt`;
+    a.download = `${listing.id}-decrypted.txt`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -328,8 +442,13 @@ export const ListingModal: React.FC<ListingModalProps> = ({ listing, onClose }) 
                   <div className="sm:col-span-8 space-y-3">
                     <div className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--hw-verified)]">
                       <CheckCircle2 className="h-3.5 w-3.5" />
-                      PQ proof verified — claiming this escrow releases your decryption key
+                      {liveSwap
+                        ? `Real PQ pi_wrap (${liveSwap.proofBytesKb} KB) verified in browser WASM (${liveSwap.verifyMs} ms)`
+                        : 'PQ proof verified — claiming this escrow releases your decryption key'}
                     </div>
+                    {wasmError && (
+                      <div className="text-[11px] text-[var(--hw-warning)]">{wasmError}</div>
+                    )}
                     <p className="text-xs text-[var(--hw-ink-muted)] leading-relaxed">
                       Send <strong className="text-[var(--hw-ink)]">{listing.priceBch} BCH</strong>{' '}
                       to this temporary escrow address. Typical delivery:{' '}

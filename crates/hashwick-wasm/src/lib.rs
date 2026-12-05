@@ -1,179 +1,299 @@
-//! Browser & Node WASM bindings for Hashwick post-quantum crypto and `pi_wrap` ZK proofs.
+//! Zero-dependency-glue WebAssembly module for Hashwick (`apps/web/public/hashwick.wasm`).
+//!
+//! Exports a minimal linear-memory JSON-RPC ABI (`hw_alloc`, `hw_dealloc`, `hw_call`)
+//! and imports ONE host function `env.hw_random_fill(ptr, len)` backed by `crypto.getRandomValues`.
+//! Runs identically in any modern browser or Node 20+ without `wasm-bindgen-cli` or `wasm-pack`.
+
+use std::alloc::{alloc, dealloc, Layout};
+use std::slice;
 
 use hashwick_crypto::{
-    decrypt_archive, encrypt_archive, master_key_commitment, open_envelope, random_32,
-    seal_envelope, sha256, unwrap_master_key, verify_signature, wrap_master_key, CreatorKeypair,
-    KemKeypair, SealedEnvelope, DEFAULT_CHUNK_SIZE,
+    creator_id_hash, decrypt_archive, derive_manual_preimage, encode_creator_id, encrypt_archive,
+    master_key_commitment, open_envelope, random_32, seal_envelope, sha256, unwrap_master_key,
+    verify_signature, wrap_master_key, CreatorKeypair, KemKeypair, SealedEnvelope,
+    DEFAULT_CHUNK_SIZE,
 };
 use hashwick_zk::{prove_wrap, verify_wrap, WrapProof, WrapStatement};
 use serde::{Deserialize, Serialize};
-use wasm_bindgen::prelude::*;
 
-#[derive(Serialize, Deserialize)]
-pub struct GeneratedIdentity {
-    pub creator_id: String,
-    pub public_key_hex: String,
-    pub secret_key_hex: String,
+#[cfg(target_arch = "wasm32")]
+#[link(wasm_import_module = "env")]
+extern "C" {
+    fn hw_random_fill(ptr: *mut u8, len: usize);
 }
 
-#[derive(Serialize, Deserialize)]
-pub struct GeneratedOffer {
-    pub h_t_hex: String,
-    pub e_hex: String,
-    pub pi_wrap_hex: String,
-    pub preimage_t_hex: String,
+#[cfg(target_arch = "wasm32")]
+fn wasm_getrandom(buf: &mut [u8]) -> Result<(), getrandom::Error> {
+    unsafe {
+        hw_random_fill(buf.as_mut_ptr(), buf.len());
+    }
+    Ok(())
 }
 
-#[derive(Serialize, Deserialize)]
-pub struct GeneratedKem {
-    pub encaps_key_hex: String,
-    pub decaps_key_hex: String,
+#[cfg(target_arch = "wasm32")]
+getrandom::register_custom_getrandom!(wasm_getrandom);
+
+#[no_mangle]
+pub extern "C" fn hw_alloc(len: usize) -> *mut u8 {
+    let layout = Layout::from_size_align(len.max(1), 8).unwrap();
+    unsafe { alloc(layout) }
 }
 
-fn decode_32(hex_str: &str, name: &str) -> Result<[u8; 32], JsValue> {
-    let bytes = hex::decode(hex_str).map_err(|e| JsValue::from_str(&format!("{name}: {e}")))?;
+#[no_mangle]
+pub extern "C" fn hw_dealloc(ptr: *mut u8, len: usize) {
+    if ptr.is_null() {
+        return;
+    }
+    let layout = Layout::from_size_align(len.max(1), 8).unwrap();
+    unsafe { dealloc(ptr, layout) }
+}
+
+/// Process a UTF-8 JSON request at `(req_ptr, req_len)` and return a packed `u64`:
+/// `(res_ptr as u64) << 32 | (res_len as u64)`. Caller must free `(res_ptr, res_len)` with `hw_dealloc`.
+#[no_mangle]
+pub extern "C" fn hw_call(req_ptr: *const u8, req_len: usize) -> u64 {
+    let input_bytes = unsafe { slice::from_raw_parts(req_ptr, req_len) };
+    let resp_json = match serde_json::from_slice::<Request>(input_bytes) {
+        Ok(req) => match dispatch(req) {
+            Ok(val) => serde_json::to_vec(&val).unwrap(),
+            Err(err) => serde_json::to_vec(&ErrorResponse { error: err }).unwrap(),
+        },
+        Err(err) => serde_json::to_vec(&ErrorResponse {
+            error: format!("invalid JSON request: {err}"),
+        })
+        .unwrap(),
+    };
+
+    let out_len = resp_json.len();
+    let out_ptr = hw_alloc(out_len);
+    unsafe {
+        std::ptr::copy_nonoverlapping(resp_json.as_ptr(), out_ptr, out_len);
+    }
+    ((out_ptr as u32 as u64) << 32) | (out_len as u32 as u64)
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+enum Request {
+    GenerateIdentity {
+        seed_hex: Option<String>,
+    },
+    Sign {
+        public_key_hex: String,
+        secret_key_hex: String,
+        message_hex: String,
+    },
+    VerifySignature {
+        public_key_hex: String,
+        message_hex: String,
+        signature_hex: String,
+    },
+    GenerateKem,
+    SealEnvelope {
+        recipient_ek_hex: String,
+        plaintext_hex: String,
+    },
+    OpenEnvelope {
+        decaps_key_hex: String,
+        envelope: SealedEnvelope,
+    },
+    EncryptArchive {
+        plaintext_hex: String,
+        k_master_hex: Option<String>,
+        chunk_size: Option<u32>,
+    },
+    DecryptArchive {
+        ciphertext_hex: String,
+        k_master_hex: String,
+    },
+    ProveWrap {
+        k_master_hex: String,
+        preimage_t_hex: Option<String>,
+        manual_seed_hex: Option<String>,
+        listing_id: Option<String>,
+        offer_index: Option<u32>,
+    },
+    VerifyWrap {
+        h_t_hex: String,
+        h_master_hex: String,
+        e_hex: String,
+        pi_wrap_hex: String,
+    },
+    UnwrapKey {
+        e_hex: String,
+        preimage_t_hex: String,
+        h_master_hex: String,
+    },
+}
+
+#[derive(Serialize)]
+struct ErrorResponse {
+    error: String,
+}
+
+fn decode_32(hex_str: &str, field: &str) -> Result<[u8; 32], String> {
+    let bytes = hex::decode(hex_str).map_err(|e| format!("{field}: {e}"))?;
     bytes
         .try_into()
-        .map_err(|_| JsValue::from_str(&format!("{name}: expected 32 bytes")))
+        .map_err(|_| format!("{field}: expected 32 bytes"))
 }
 
-/// Generate a fresh ML-DSA-65 post-quantum creator identity (`hwk1...`).
-#[wasm_bindgen]
-pub fn generate_creator_identity() -> Result<String, JsValue> {
-    let kp = CreatorKeypair::generate().map_err(|e| JsValue::from_str(&e.to_string()))?;
-    let out = GeneratedIdentity {
-        creator_id: kp.creator_id().map_err(|e| JsValue::from_str(&e.to_string()))?,
-        public_key_hex: hex::encode(kp.public_key_bytes()),
-        secret_key_hex: hex::encode(kp.secret_key_bytes()),
-    };
-    serde_json::to_string(&out).map_err(|e| JsValue::from_str(&e.to_string()))
-}
-
-/// Sign bytes with an ML-DSA-65 creator keypair, returning hex signature.
-#[wasm_bindgen]
-pub fn sign_message(pk_hex: &str, sk_hex: &str, message: &[u8]) -> Result<String, JsValue> {
-    let pk = hex::decode(pk_hex).map_err(|e| JsValue::from_str(&e.to_string()))?;
-    let sk = hex::decode(sk_hex).map_err(|e| JsValue::from_str(&e.to_string()))?;
-    let kp = CreatorKeypair::from_bytes(&pk, &sk).map_err(|e| JsValue::from_str(&e.to_string()))?;
-    let sig = kp.sign(message).map_err(|e| JsValue::from_str(&e.to_string()))?;
-    Ok(hex::encode(sig))
-}
-
-/// Verify an ML-DSA-65 creator signature.
-#[wasm_bindgen]
-pub fn verify_creator_signature(
-    pk_hex: &str,
-    message: &[u8],
-    sig_hex: &str,
-) -> Result<bool, JsValue> {
-    let pk = hex::decode(pk_hex).map_err(|e| JsValue::from_str(&e.to_string()))?;
-    let sig = hex::decode(sig_hex).map_err(|e| JsValue::from_str(&e.to_string()))?;
-    verify_signature(&pk, message, &sig).map_err(|e| JsValue::from_str(&e.to_string()))
-}
-
-/// Generate an ephemeral ML-KEM-768 keypair for PQ off-chain negotiation.
-#[wasm_bindgen]
-pub fn generate_kem_keypair() -> Result<String, JsValue> {
-    let kp = KemKeypair::generate().map_err(|e| JsValue::from_str(&e.to_string()))?;
-    let out = GeneratedKem {
-        encaps_key_hex: hex::encode(kp.encaps_key_bytes()),
-        decaps_key_hex: hex::encode(kp.decaps_key_bytes()),
-    };
-    serde_json::to_string(&out).map_err(|e| JsValue::from_str(&e.to_string()))
-}
-
-/// Seal bytes to a recipient's ML-KEM-768 encapsulation key, returning JSON [`SealedEnvelope`].
-#[wasm_bindgen]
-pub fn seal_kem_envelope(recipient_ek_hex: &str, plaintext: &[u8]) -> Result<String, JsValue> {
-    let ek = hex::decode(recipient_ek_hex).map_err(|e| JsValue::from_str(&e.to_string()))?;
-    let env = seal_envelope(&ek, plaintext).map_err(|e| JsValue::from_str(&e.to_string()))?;
-    serde_json::to_string(&env).map_err(|e| JsValue::from_str(&e.to_string()))
-}
-
-/// Open a JSON [`SealedEnvelope`] with an ML-KEM-768 decapsulation key.
-#[wasm_bindgen]
-pub fn open_kem_envelope(dk_hex: &str, envelope_json: &str) -> Result<Vec<u8>, JsValue> {
-    let dk = hex::decode(dk_hex).map_err(|e| JsValue::from_str(&e.to_string()))?;
-    let env: SealedEnvelope =
-        serde_json::from_str(envelope_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
-    open_envelope(&dk, &env).map_err(|e| JsValue::from_str(&e.to_string()))
-}
-
-/// Encrypt a digital good into Hashwick's chunked AES-256-GCM archive format.
-#[wasm_bindgen]
-pub fn encrypt_digital_good(plaintext: &[u8], k_master_hex: &str) -> Result<Vec<u8>, JsValue> {
-    let k_master = decode_32(k_master_hex, "k_master")?;
-    encrypt_archive(plaintext, &k_master, DEFAULT_CHUNK_SIZE)
-        .map_err(|e| JsValue::from_str(&e.to_string()))
-}
-
-/// Decrypt a Hashwick chunked AES-256-GCM archive using `k_master_hex`.
-#[wasm_bindgen]
-pub fn decrypt_digital_good(ciphertext: &[u8], k_master_hex: &str) -> Result<Vec<u8>, JsValue> {
-    let k_master = decode_32(k_master_hex, "k_master")?;
-    decrypt_archive(ciphertext, &k_master).map_err(|e| JsValue::from_str(&e.to_string()))
-}
-
-/// Compute SHA-256 hex digest of bytes.
-#[wasm_bindgen]
-pub fn sha256_hex(data: &[u8]) -> String {
-    hex::encode(sha256(data))
-}
-
-/// Generate a fresh random 32-byte hex master key (`K_master`) or preimage (`t`).
-#[wasm_bindgen]
-pub fn random_key_hex() -> String {
-    hex::encode(random_32())
-}
-
-/// Generate a complete per-buyer wrapped offer + post-quantum `pi_wrap` proof.
-#[wasm_bindgen]
-pub fn create_wrapped_offer(k_master_hex: &str, preimage_t_hex: &str) -> Result<String, JsValue> {
-    let k_master = decode_32(k_master_hex, "k_master")?;
-    let t = decode_32(preimage_t_hex, "preimage_t")?;
-    let h_master = master_key_commitment(&k_master);
-    let (h_t, e) = wrap_master_key(&k_master, &t);
-    let stmt = WrapStatement { h_t, h_master, e };
-    let proof = prove_wrap(&stmt, &t).map_err(|err| JsValue::from_str(&err.to_string()))?;
-
-    let out = GeneratedOffer {
-        h_t_hex: hex::encode(h_t),
-        e_hex: hex::encode(e),
-        pi_wrap_hex: hex::encode(proof.to_bytes()),
-        preimage_t_hex: hex::encode(t),
-    };
-    serde_json::to_string(&out).map_err(|err| JsValue::from_str(&err.to_string()))
-}
-
-/// Verify a post-quantum `pi_wrap` proof against `(h_t, h_master, e)` in the browser.
-#[wasm_bindgen]
-pub fn verify_wrapped_offer(
-    h_t_hex: &str,
-    h_master_hex: &str,
-    e_hex: &str,
-    pi_wrap_hex: &str,
-) -> Result<bool, JsValue> {
-    let stmt = WrapStatement {
-        h_t: decode_32(h_t_hex, "h_t")?,
-        h_master: decode_32(h_master_hex, "h_master")?,
-        e: decode_32(e_hex, "e")?,
-    };
-    let proof_bytes = hex::decode(pi_wrap_hex).map_err(|e| JsValue::from_str(&e.to_string()))?;
-    let proof = WrapProof::from_bytes(&proof_bytes).map_err(|e| JsValue::from_str(&e.to_string()))?;
-    Ok(verify_wrap(&stmt, &proof))
-}
-
-/// Unwrap `K_master` after the seller reveals `preimage_t` on Bitcoin Cash, verifying `h_master`.
-#[wasm_bindgen]
-pub fn unwrap_and_verify_master_key(
-    e_hex: &str,
-    preimage_t_hex: &str,
-    expected_h_master_hex: &str,
-) -> Result<String, JsValue> {
-    let e = decode_32(e_hex, "e")?;
-    let t = decode_32(preimage_t_hex, "preimage_t")?;
-    let h_master = decode_32(expected_h_master_hex, "h_master")?;
-    let k_master =
-        unwrap_master_key(&e, &t, &h_master).map_err(|err| JsValue::from_str(&err.to_string()))?;
-    Ok(hex::encode(k_master))
+fn dispatch(req: Request) -> Result<serde_json::Value, String> {
+    match req {
+        Request::GenerateIdentity { seed_hex } => {
+            let kp = match seed_hex {
+                Some(s) => CreatorKeypair::from_seed(decode_32(&s, "seed_hex")?),
+                None => CreatorKeypair::generate().map_err(|e| e.to_string())?,
+            };
+            let creator_id = kp.creator_id().map_err(|e| e.to_string())?;
+            let id_hash = kp.id_hash();
+            Ok(serde_json::json!({
+                "creator_id": creator_id,
+                "creator_id_hash_hex": hex::encode(id_hash),
+                "creator_id_prefix_hex": hex::encode(&id_hash[..20]),
+                "public_key_hex": hex::encode(kp.public_key_bytes()),
+                "secret_key_hex": hex::encode(kp.secret_key_bytes()),
+            }))
+        }
+        Request::Sign {
+            public_key_hex,
+            secret_key_hex,
+            message_hex,
+        } => {
+            let pk = hex::decode(&public_key_hex).map_err(|e| e.to_string())?;
+            let sk = hex::decode(&secret_key_hex).map_err(|e| e.to_string())?;
+            let msg = hex::decode(&message_hex).map_err(|e| e.to_string())?;
+            let kp = CreatorKeypair::from_bytes(&pk, &sk).map_err(|e| e.to_string())?;
+            let sig = kp.sign(&msg).map_err(|e| e.to_string())?;
+            Ok(serde_json::json!({ "signature_hex": hex::encode(sig) }))
+        }
+        Request::VerifySignature {
+            public_key_hex,
+            message_hex,
+            signature_hex,
+        } => {
+            let pk = hex::decode(&public_key_hex).map_err(|e| e.to_string())?;
+            let msg = hex::decode(&message_hex).map_err(|e| e.to_string())?;
+            let sig = hex::decode(&signature_hex).map_err(|e| e.to_string())?;
+            let valid = verify_signature(&pk, &msg, &sig).map_err(|e| e.to_string())?;
+            let id_hash = creator_id_hash(&pk);
+            let creator_id = encode_creator_id(&id_hash).map_err(|e| e.to_string())?;
+            Ok(serde_json::json!({
+                "valid": valid,
+                "creator_id": creator_id,
+                "creator_id_prefix_hex": hex::encode(&id_hash[..20]),
+            }))
+        }
+        Request::GenerateKem => {
+            let kp = KemKeypair::generate().map_err(|e| e.to_string())?;
+            Ok(serde_json::json!({
+                "encaps_key_hex": hex::encode(kp.encaps_key_bytes()),
+                "decaps_key_hex": hex::encode(kp.decaps_key_bytes()),
+            }))
+        }
+        Request::SealEnvelope {
+            recipient_ek_hex,
+            plaintext_hex,
+        } => {
+            let ek = hex::decode(&recipient_ek_hex).map_err(|e| e.to_string())?;
+            let pt = hex::decode(&plaintext_hex).map_err(|e| e.to_string())?;
+            let env = seal_envelope(&ek, &pt).map_err(|e| e.to_string())?;
+            Ok(serde_json::to_value(env).map_err(|e| e.to_string())?)
+        }
+        Request::OpenEnvelope {
+            decaps_key_hex,
+            envelope,
+        } => {
+            let dk = hex::decode(&decaps_key_hex).map_err(|e| e.to_string())?;
+            let pt = open_envelope(&dk, &envelope).map_err(|e| e.to_string())?;
+            Ok(serde_json::json!({ "plaintext_hex": hex::encode(pt) }))
+        }
+        Request::EncryptArchive {
+            plaintext_hex,
+            k_master_hex,
+            chunk_size,
+        } => {
+            let pt = hex::decode(&plaintext_hex).map_err(|e| e.to_string())?;
+            let k_master = match k_master_hex {
+                Some(h) => decode_32(&h, "k_master_hex")?,
+                None => random_32(),
+            };
+            let ct = encrypt_archive(&pt, &k_master, chunk_size.unwrap_or(DEFAULT_CHUNK_SIZE))
+                .map_err(|e| e.to_string())?;
+            Ok(serde_json::json!({
+                "k_master_hex": hex::encode(k_master),
+                "h_master_hex": hex::encode(master_key_commitment(&k_master)),
+                "ciphertext_hex": hex::encode(&ct),
+                "ciphertext_sha256": hex::encode(sha256(&ct)),
+                "size_bytes": ct.len(),
+            }))
+        }
+        Request::DecryptArchive {
+            ciphertext_hex,
+            k_master_hex,
+        } => {
+            let ct = hex::decode(&ciphertext_hex).map_err(|e| e.to_string())?;
+            let k_master = decode_32(&k_master_hex, "k_master_hex")?;
+            let pt = decrypt_archive(&ct, &k_master).map_err(|e| e.to_string())?;
+            Ok(serde_json::json!({
+                "plaintext_hex": hex::encode(&pt),
+                "plaintext_sha256": hex::encode(sha256(&pt)),
+            }))
+        }
+        Request::ProveWrap {
+            k_master_hex,
+            preimage_t_hex,
+            manual_seed_hex,
+            listing_id,
+            offer_index,
+        } => {
+            let k_master = decode_32(&k_master_hex, "k_master_hex")?;
+            let t = if let Some(th) = preimage_t_hex {
+                decode_32(&th, "preimage_t_hex")?
+            } else if let (Some(sh), Some(lid), Some(idx)) =
+                (manual_seed_hex, listing_id, offer_index)
+            {
+                derive_manual_preimage(&decode_32(&sh, "manual_seed_hex")?, &lid, idx)
+            } else {
+                random_32()
+            };
+            let h_master = master_key_commitment(&k_master);
+            let (h_t, e) = wrap_master_key(&k_master, &t);
+            let stmt = WrapStatement { h_t, h_master, e };
+            let proof = prove_wrap(&stmt, &t).map_err(|err| err.to_string())?;
+            Ok(serde_json::json!({
+                "preimage_t_hex": hex::encode(t),
+                "h_t_hex": hex::encode(h_t),
+                "h_master_hex": hex::encode(h_master),
+                "e_hex": hex::encode(e),
+                "pi_wrap_hex": hex::encode(proof.to_bytes()),
+            }))
+        }
+        Request::VerifyWrap {
+            h_t_hex,
+            h_master_hex,
+            e_hex,
+            pi_wrap_hex,
+        } => {
+            let stmt = WrapStatement {
+                h_t: decode_32(&h_t_hex, "h_t_hex")?,
+                h_master: decode_32(&h_master_hex, "h_master_hex")?,
+                e: decode_32(&e_hex, "e_hex")?,
+            };
+            let proof_bytes = hex::decode(&pi_wrap_hex).map_err(|e| e.to_string())?;
+            let proof = WrapProof::from_bytes(&proof_bytes).map_err(|e| e.to_string())?;
+            Ok(serde_json::json!({ "valid": verify_wrap(&stmt, &proof) }))
+        }
+        Request::UnwrapKey {
+            e_hex,
+            preimage_t_hex,
+            h_master_hex,
+        } => {
+            let e = decode_32(&e_hex, "e_hex")?;
+            let t = decode_32(&preimage_t_hex, "preimage_t_hex")?;
+            let h_master = decode_32(&h_master_hex, "h_master_hex")?;
+            let k_master = unwrap_master_key(&e, &t, &h_master).map_err(|err| err.to_string())?;
+            Ok(serde_json::json!({ "k_master_hex": hex::encode(k_master) }))
+        }
+    }
 }

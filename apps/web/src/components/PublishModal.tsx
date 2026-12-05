@@ -10,6 +10,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { FulfillmentKind, STOREFRONT_INFO } from '../data/listings';
+import { wasmCrypto } from '../lib/wasmCrypto';
 
 interface PublishModalProps {
   onClose: () => void;
@@ -22,6 +23,37 @@ export const PublishModal: React.FC<PublishModalProps> = ({ onClose }) => {
   const [manualTypicalWait, setManualTypicalWait] = useState('~6 hours');
   const [maxRefundHours, setMaxRefundHours] = useState('72');
   const [submitted, setSubmitted] = useState(false);
+  const [working, setWorking] = useState(false);
+  const [livePublish, setLivePublish] = useState<{
+    creatorId: string;
+    hMaster: string;
+    ciphertextSha256: string;
+    sigPreview: string;
+  } | null>(null);
+
+  const handleRealPublishPreview = async () => {
+    setWorking(true);
+    try {
+      const id = await wasmCrypto.generateIdentity();
+      const enc = await wasmCrypto.encryptArchive(
+        new TextEncoder().encode(`Hashwick release package: ${title} (${priceBch} BCH)`),
+      );
+      const sig = await wasmCrypto.sign(
+        id.public_key_hex,
+        id.secret_key_hex,
+        new TextEncoder().encode(`${title}|${enc.ciphertext_sha256}|${enc.h_master_hex}`),
+      );
+      setLivePublish({
+        creatorId: id.creator_id,
+        hMaster: enc.h_master_hex,
+        ciphertextSha256: enc.ciphertext_sha256,
+        sigPreview: sig.signature_hex.slice(0, 28) + '…',
+      });
+      setSubmitted(true);
+    } finally {
+      setWorking(false);
+    }
+  };
 
   return (
     <div
@@ -55,10 +87,23 @@ export const PublishModal: React.FC<PublishModalProps> = ({ onClose }) => {
                 Listing Anchor Ready (Simulated)
               </div>
               <div className="rounded-xl bg-[var(--hw-surface-subtle)] border border-[var(--hw-border)] p-4 font-mono-code text-[11px] space-y-1.5 text-[var(--hw-ink-muted)]">
-                <div>1. Encrypted archive locally with random 256-bit K_master (AES-256-GCM)</div>
-                <div>2. Signed listing.json with creator ML-DSA-65 identity</div>
                 <div>
-                  3. Fulfillment:{' '}
+                  1. Encrypted archive locally with AES-256-GCM → H(C):{' '}
+                  <span className="text-[var(--hw-ink)]">
+                    {livePublish ? `${livePublish.ciphertextSha256.slice(0, 18)}…` : 'verified'}
+                  </span>
+                </div>
+                <div>
+                  2. Generated real ML-DSA-65 identity:{' '}
+                  <span className="text-[var(--hw-verified)]">
+                    {livePublish ? `${livePublish.creatorId.slice(0, 22)}…` : 'hwk1…'}
+                  </span>
+                </div>
+                <div>
+                  3. Signed listing with ML-DSA-65 ({livePublish?.sigPreview ?? 'verified'})
+                </div>
+                <div>
+                  4. Fulfillment:{' '}
                   <span className="text-[var(--hw-ink)]">
                     {fulfillmentKind === 'manual'
                       ? `Manual (usually ${manualTypicalWait}, auto-refund ${maxRefundHours}h)`
@@ -67,9 +112,9 @@ export const PublishModal: React.FC<PublishModalProps> = ({ onClose }) => {
                         : 'Automated server · 1 block ~10m (auto-refund 24h)'}
                   </span>
                 </div>
-                <div>4. Built BCH anchor tx:</div>
+                <div>5. Built BCH anchor tx:</div>
                 <div className="pl-3 text-[var(--hw-ink)]">
-                  • Output 0: OP_RETURN &quot;HWK1&quot; &lt;creator_id&gt; &lt;ipfs_cid&gt;
+                  • Output 0: OP_RETURN &quot;HWK1&quot; &lt;creator_id_20B&gt; &lt;listing_sha256&gt;
                 </div>
                 <div className="pl-3 text-[var(--hw-ink)]">
                   • Output 1: {STOREFRONT_INFO.listingFeeBch} BCH → {STOREFRONT_INFO.name} fee
@@ -238,11 +283,14 @@ export const PublishModal: React.FC<PublishModalProps> = ({ onClose }) => {
               </div>
 
               <button
-                onClick={() => setSubmitted(true)}
-                className="w-full inline-flex items-center justify-center gap-2 rounded-xl py-2.5 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] transition-colors cursor-pointer"
+                onClick={handleRealPublishPreview}
+                disabled={working}
+                className="w-full inline-flex items-center justify-center gap-2 rounded-xl py-2.5 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-60 transition-colors cursor-pointer"
               >
                 <Upload className="h-4 w-4" />
-                Encrypt, Sign &amp; Preview Anchor Tx
+                {working
+                  ? 'Running ML-DSA-65 & AES-256-GCM in WASM…'
+                  : 'Encrypt, Sign & Preview Anchor Tx'}
               </button>
             </>
           )}

@@ -1,0 +1,317 @@
+import { randomUUID } from 'node:crypto';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import type { NetworkProvider } from 'cashscript';
+import {
+  canonicalOfferBytes,
+  pqCrypto,
+  type SignedWrappedOffer,
+  type WrappedOfferBody,
+} from '@hashwick/protocol';
+import {
+  buildClaimEscrowTx,
+  checkZeroConfSafety,
+  createHashLockEscrow,
+  type ZeroConfElectrumClient,
+} from '@hashwick/contracts';
+import { BlobStore } from '@hashwick/indexer';
+import { DaemonStore } from './store.js';
+
+export interface SellerDaemonOptions {
+  dbPath: string;
+  blobDir: string;
+  provider: NetworkProvider;
+  /** Optional Electrum client for live DSProof / 1-conf checks on Chipnet/Mainnet. */
+  electrumClient?: ZeroConfElectrumClient;
+  /** Wait window for 0-conf DSProofs in ms (default 3500; tests can set 0). */
+  dsProofWaitMs?: number;
+  /** Seller's hot signing key used ONLY to co-sign escrow claims (never holds earned BCH). */
+  sellerBchPrivateKeyHex: string;
+  sellerBchPublicKeyHex: string;
+  /** Seller's cold storage BCH address where all claimed funds are paid directly. */
+  payoutAddress: string;
+  /** Seller's ML-DSA-65 post-quantum identity for signing per-buyer wrapped offers. */
+  creatorPublicKeyHex: string;
+  creatorSecretKeyHex: string;
+}
+
+export interface RunningSellerDaemon {
+  server: Server;
+  port: number;
+  baseUrl: string;
+  store: DaemonStore;
+  blobs: BlobStore;
+  close(): Promise<void>;
+}
+
+function sendJson(res: ServerResponse, status: number, body: unknown): void {
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'access-control-allow-origin': '*',
+    'access-control-allow-methods': 'GET, POST, OPTIONS',
+    'access-control-allow-headers': 'content-type',
+  });
+  res.end(JSON.stringify(body));
+}
+
+async function readJson<T>(req: IncomingMessage, maxBytes = 1024 * 1024): Promise<T> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of req) {
+    const b = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += b.length;
+    if (total > maxBytes) throw new Error('Body too large');
+    chunks.push(b);
+  }
+  return JSON.parse(Buffer.concat(chunks).toString('utf8')) as T;
+}
+
+export async function startSellerDaemon(
+  opts: SellerDaemonOptions,
+  port = 0,
+): Promise<RunningSellerDaemon> {
+  const store = new DaemonStore(opts.dbPath);
+  const blobs = new BlobStore(opts.blobDir, 512 * 1024 * 1024);
+
+  const server = createServer(async (req, res) => {
+    try {
+      if (req.method === 'OPTIONS') {
+        res.writeHead(204, {
+          'access-control-allow-origin': '*',
+          'access-control-allow-methods': 'GET, POST, OPTIONS',
+          'access-control-allow-headers': 'content-type',
+        });
+        res.end();
+        return;
+      }
+
+      const url = new URL(req.url ?? '/', 'http://localhost');
+      const path = url.pathname;
+
+      if (req.method === 'GET' && path === '/health') {
+        sendJson(res, 200, {
+          ok: true,
+          sellerBchPubkeyHex: opts.sellerBchPublicKeyHex,
+          payoutAddress: opts.payoutAddress,
+        });
+        return;
+      }
+
+      // Seller hosts their own encrypted archives & previews directly over HTTP(S)
+      const blobMatch = path.match(/^\/blobs\/([0-9a-f]{64})$/);
+      if (req.method === 'GET' && blobMatch) {
+        const data = blobs.get(blobMatch[1]);
+        if (!data) {
+          sendJson(res, 404, { error: 'Blob not found' });
+          return;
+        }
+        res.writeHead(200, {
+          'content-type': 'application/octet-stream',
+          'content-length': String(data.length),
+          'cache-control': 'public, max-age=31536000, immutable',
+          'access-control-allow-origin': '*',
+        });
+        res.end(data);
+        return;
+      }
+
+      // Phase 2: Buyer requests fresh per-buyer (h_t, e, pi_wrap), optionally sealed in ML-KEM-768
+      if (req.method === 'POST' && path === '/purchase') {
+        const { listingId, buyerKemEncapsKeyHex } = await readJson<{
+          listingId: string;
+          buyerKemEncapsKeyHex?: string;
+        }>(req);
+
+        const item = store.getCatalogItem(listingId);
+        if (!item) {
+          sendJson(res, 404, { error: 'Listing not served by this daemon' });
+          return;
+        }
+
+        const proven = await pqCrypto.proveWrap({ kMasterHex: item.kMasterHex });
+        const offerId = randomUUID();
+        const offerBody: WrappedOfferBody = {
+          version: 1,
+          offerId,
+          listingId: item.listingId,
+          revision: item.revision,
+          hashLockHex: proven.h_t_hex,
+          wrappedKeyHex: proven.e_hex,
+          piWrapHex: proven.pi_wrap_hex,
+          sellerBchPubkeyHex: opts.sellerBchPublicKeyHex,
+          priceSats: item.priceSats,
+          refundTimeoutBlocks: item.refundTimeoutBlocks,
+          expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+        };
+
+        const { signature_hex } = await pqCrypto.sign(
+          opts.creatorPublicKeyHex,
+          opts.creatorSecretKeyHex,
+          canonicalOfferBytes(offerBody),
+        );
+
+        const signedOffer: SignedWrappedOffer = {
+          body: offerBody,
+          creatorPublicKeyHex: opts.creatorPublicKeyHex,
+          signatureHex: signature_hex,
+        };
+
+        store.createSession({
+          offerId,
+          listingId: item.listingId,
+          preimageTHex: proven.preimage_t_hex,
+          hashLockHex: proven.h_t_hex,
+          wrappedKeyHex: proven.e_hex,
+          priceSats: item.priceSats,
+          refundTimeoutBlocks: item.refundTimeoutBlocks,
+        });
+
+        if (buyerKemEncapsKeyHex) {
+          const envelope = await pqCrypto.sealEnvelope(
+            buyerKemEncapsKeyHex,
+            Buffer.from(JSON.stringify(signedOffer), 'utf8'),
+          );
+          sendJson(res, 200, { sealed: true, envelope });
+        } else {
+          sendJson(res, 200, { sealed: false, offer: signedOffer });
+        }
+        return;
+      }
+
+      // Phase 4: Buyer notifies funded escrow; daemon validates & claims BCH to cold payout address
+      if (req.method === 'POST' && path === '/escrow') {
+        const { offerId, buyerPubkeyHex, escrowTxId } = await readJson<{
+          offerId: string;
+          buyerPubkeyHex: string;
+          escrowTxId?: string;
+        }>(req);
+
+        const session = store.getSession(offerId);
+        if (!session) {
+          sendJson(res, 404, { error: 'Unknown offerId' });
+          return;
+        }
+        if (session.status === 'claimed' && session.claimTxId && session.claimTxHex) {
+          sendJson(res, 200, {
+            status: 'claimed',
+            claimTxId: session.claimTxId,
+            claimTxHex: session.claimTxHex,
+          });
+          return;
+        }
+
+        const item = store.getCatalogItem(session.listingId);
+        if (!item) {
+          sendJson(res, 404, { error: 'Catalog item missing' });
+          return;
+        }
+
+        // Reconstruct deterministic HashLockEscrow and verify funded UTXO >= priceSats
+        const escrow = createHashLockEscrow(opts.provider, {
+          buyerPubkey: buyerPubkeyHex,
+          sellerPubkey: opts.sellerBchPublicKeyHex,
+          hashLock: session.hashLockHex,
+          refundTimeoutBlocks: session.refundTimeoutBlocks,
+        });
+
+        const utxos = await escrow.getUtxos();
+        const fundingUtxo = utxos.find(
+          (u) =>
+            u.satoshis >= BigInt(session.priceSats) &&
+            (!escrowTxId || u.txid === escrowTxId),
+        );
+        if (!fundingUtxo) {
+          sendJson(res, 409, {
+            error: `No funded escrow UTXO >= ${session.priceSats} sats found at ${escrow.address}`,
+            escrowAddress: escrow.address,
+          });
+          return;
+        }
+
+        // Apply 0-conf DSProof or 1-conf check when connected to live Electrum/Fulcrum
+        if (opts.electrumClient) {
+          if (item.fulfillmentMode === 'instant') {
+            const safety = await checkZeroConfSafety(opts.electrumClient, fundingUtxo.txid, {
+              dsProofWaitMs: opts.dsProofWaitMs ?? 3500,
+            });
+            if (!safety.safe) {
+              sendJson(res, 409, {
+                error: `0-conf safety check rejected: ${safety.reason}`,
+                safety,
+              });
+              return;
+            }
+          } else {
+            const txInfo = (await opts.electrumClient.request(
+              'blockchain.transaction.get',
+              fundingUtxo.txid,
+              true,
+            )) as { confirmations?: number };
+            if ((txInfo?.confirmations ?? 0) < 1) {
+              sendJson(res, 202, {
+                status: 'waiting_confirmation',
+                message: 'Waiting for 1 BCH block confirmation before claiming',
+              });
+              return;
+            }
+          }
+        }
+
+        // Broadcast atomic claim(sellerSig, preimage) -> cold payout address!
+        const claimDetails = await buildClaimEscrowTx({
+          provider: opts.provider,
+          escrow,
+          escrowUtxo: fundingUtxo,
+          sellerPrivateKey: opts.sellerBchPrivateKeyHex,
+          preimage: session.preimageTHex,
+          payoutAddress: opts.payoutAddress,
+        }).send();
+
+        store.markClaimed(offerId, claimDetails.txid, claimDetails.hex);
+        sendJson(res, 200, {
+          status: 'claimed',
+          claimTxId: claimDetails.txid,
+          claimTxHex: claimDetails.hex,
+        });
+        return;
+      }
+
+      const escrowStatusMatch = path.match(/^\/escrow\/([^/]+)$/);
+      if (req.method === 'GET' && escrowStatusMatch) {
+        const session = store.getSession(decodeURIComponent(escrowStatusMatch[1]));
+        if (!session) {
+          sendJson(res, 404, { error: 'Session not found' });
+          return;
+        }
+        sendJson(res, 200, {
+          status: session.status,
+          claimTxId: session.claimTxId,
+          claimTxHex: session.claimTxHex,
+        });
+        return;
+      }
+
+      sendJson(res, 404, { error: 'Not found' });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      sendJson(res, 500, { error: message });
+    }
+  });
+
+  await new Promise<void>((resolve) => {
+    server.listen(port, '127.0.0.1', () => resolve());
+  });
+  const addr = server.address();
+  const boundPort = typeof addr === 'object' && addr ? addr.port : port;
+
+  return {
+    server,
+    port: boundPort,
+    baseUrl: `http://127.0.0.1:${boundPort}`,
+    store,
+    blobs,
+    close: async () => {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      store.close();
+    },
+  };
+}

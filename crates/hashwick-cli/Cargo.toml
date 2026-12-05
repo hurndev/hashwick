@@ -1,0 +1,16 @@
+[package]
+name = "hashwick-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "hashwick-crypto-cli"
+path = "src/main.rs"
+
+[dependencies]
+hashwick-crypto = { path = "../hashwick-crypto" }
+hashwick-zk = { path = "../hashwick-zk" }
+hex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
