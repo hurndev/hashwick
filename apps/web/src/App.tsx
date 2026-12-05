@@ -975,7 +975,7 @@ export const App: React.FC = () => {
             </button>
           </div>
           <span className="text-sm text-[var(--hw-ink-faint)]">
-            {STOREFRONT_INFO.listingFeeBch} BCH listing fee · 0% sales cut
+            Powered by the Hashwick protocol
           </span>
         </div>
       </footer>
