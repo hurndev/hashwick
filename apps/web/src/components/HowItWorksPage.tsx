@@ -130,8 +130,8 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
             How Hashwick Works Under the Hood
           </h1>
           <p className="text-sm sm:text-base text-[var(--hw-ink-muted)]">
-            Every listing uses one unified protocol with zero port forwarding. The storefront acts
-            only as a blind relay—it can never decrypt files or steal keys, even after a sale.
+            Every listing uses one unified protocol. The storefront acts only as a blind relay—it
+            can never decrypt files or steal keys, even after a sale.
           </p>
         </div>
 
@@ -228,7 +228,7 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
           <FlowArrow
             label={
               flowMode === 'instant'
-                ? 'Outbound SSE pushes request to seller server (no port forwarding!)'
+                ? 'Live event stream pushes request to the seller’s server'
                 : 'Request waits in mailbox until seller opens Seller Dashboard'
             }
           />
@@ -237,8 +237,8 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
             <FlowNode
               actor="seller"
               icon={Radio}
-              title="Outbound Server Seals Offer in <1s"
-              body="Seller's lightweight server connects outbound-only (no router port forwarding, no public IP). It picks a fresh secret t, proves e wraps K_master with 128-bit PQ ZK (pi_wrap), and seals the offer strictly to buyer_pk."
+              title="Seller Server Seals Offer in <1s"
+              body="Seller's lightweight server picks a fresh secret t, proves e wraps K_master with 128-bit PQ ZK (pi_wrap), and seals the offer strictly to buyer_pk."
               formula='envelope = ML-KEM-768.Seal(buyer_pk, { h_t, e, pi_wrap })'
             />
           ) : (

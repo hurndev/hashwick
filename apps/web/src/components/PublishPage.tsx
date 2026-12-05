@@ -318,10 +318,9 @@ export const PublishPage: React.FC<PublishPageProps> = ({
               <div className="space-y-1">
                 <h2 className="text-sm font-semibold text-[var(--hw-ink)]">Order Fulfillment</h2>
                 <p className="text-sm text-[var(--hw-ink-muted)] leading-relaxed">
-                  No port forwarding needed. Buyers can request orders anytime for manual approval,
-                  and your listing automatically switches to{' '}
-                  <strong className="text-[var(--hw-ink)]">Instant</strong> whenever your
-                  lightweight outbound server is running.
+                  Buyers can request orders anytime for manual approval, and your listing
+                  automatically switches to <strong className="text-[var(--hw-ink)]">Instant</strong>{' '}
+                  whenever your lightweight seller server is running.
                 </p>
               </div>
 

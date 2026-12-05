@@ -40,9 +40,9 @@ export const AboutPage: React.FC<AboutPageProps> = ({
             Direct digital commerce, without middlemen.
           </h1>
           <p className="text-base sm:text-lg leading-relaxed text-[var(--hw-ink-muted)]">
-            Creators shouldn&apos;t have to hand over 10–30% of every sale, port-forward a home
-            server, or trust a marketplace with their files. Hashwick replaces custodial platforms
-            with an open, post-quantum cryptographic swap on Bitcoin Cash.
+            Creators shouldn&apos;t have to hand over 10–30% of every sale or trust a marketplace
+            with their files. Hashwick replaces custodial platforms with an open, post-quantum
+            cryptographic swap on Bitcoin Cash.
           </p>
         </div>
       </div>
@@ -68,10 +68,10 @@ export const AboutPage: React.FC<AboutPageProps> = ({
 
         <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-5 space-y-2">
           <Radio className="h-5 w-5 text-[var(--hw-accent)]" />
-          <h2 className="text-base font-bold text-[var(--hw-ink)]">No Port Forwarding</h2>
+          <h2 className="text-base font-bold text-[var(--hw-ink)]">Instant or Manual</h2>
           <p className="text-sm leading-relaxed text-[var(--hw-ink-muted)]">
-            Confirm orders manually in the app, or run a lightweight outbound server for automatic
-            instant delivery while online.
+            Approve orders manually whenever you open the app, or run a lightweight server for
+            automatic instant delivery while online.
           </p>
         </div>
       </section>
@@ -94,7 +94,7 @@ export const AboutPage: React.FC<AboutPageProps> = ({
               icon: ShieldCheck,
               step: '2',
               title: 'Buyer requests a sealed proof (0 BCH locked)',
-              body: 'Your browser sends a one-time post-quantum key (ML-KEM-768). If the seller’s lightweight outbound server is online, it seals a zero-knowledge proof to your key in under a second; if offline, the seller approves next time they open the app.',
+              body: 'Your browser sends a one-time post-quantum key (ML-KEM-768). If the seller’s lightweight server is online, it seals a zero-knowledge proof to your key in under a second; if offline, the seller approves next time they open the app.',
             },
             {
               icon: KeyRound,
@@ -141,8 +141,8 @@ export const AboutPage: React.FC<AboutPageProps> = ({
             Explore the Protocol Flowchart
           </h2>
           <p className="text-sm text-[var(--hw-ink-muted)]">
-            See how the blind post-quantum mailbox, outbound seller server, zero-knowledge proof,
-            and Bitcoin Cash escrow work together.
+            See how the blind post-quantum mailbox, automatic or manual fulfillment, zero-knowledge
+            proof, and Bitcoin Cash escrow work together.
           </p>
         </div>
 

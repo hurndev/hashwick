@@ -174,9 +174,9 @@ export function mapRemoteRowToListing(row: RemoteSignedListingRow, index: number
 
   const explanation =
     mode === 'instant'
-      ? `Seller's lightweight outbound server is online (0-conf + DSProof check). Zero port forwarding; storefront never sees your decryption key. Auto-refund after ${refundAfterLabel}.`
+      ? `Seller's lightweight server is online (0-conf + DSProof check). Storefront never sees your decryption key. Auto-refund after ${refundAfterLabel}.`
       : mode === 'next-block'
-        ? `Seller's lightweight outbound server is online (waits 1 BCH block). Storefront never sees your decryption key. Auto-refund after ${refundAfterLabel}.`
+        ? `Seller's lightweight server is online (waits 1 BCH block). Storefront never sees your decryption key. Auto-refund after ${refundAfterLabel}.`
         : `Seller is currently offline. Request purchase with zero BCH locked—once the seller approves & seals your post-quantum offer, pay and unlock. Auto-refund after ${refundAfterLabel}.`;
 
   const knownCover: Record<string, CoverVariant> = {

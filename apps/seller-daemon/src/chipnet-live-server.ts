@@ -175,7 +175,7 @@ async function main() {
       title: 'Amber Telemetry',
       subtitle: 'Nine analog synth & tape-loop studies recorded straight to 1/4-inch reel.',
       description:
-        'Live BCH release using Hashwick’s outbound PQ-sealed mailbox (zero port forwarding). Instant while seller’s lightweight server is online; reverts to manual approval when offline.',
+        'Live BCH release using Hashwick’s blind PQ-sealed mailbox. Instant while the seller’s lightweight server is online; reverts to manual approval when offline.',
       category: 'Music',
       formatSummary: '24-bit FLAC + Manifest',
       contents: ['01. Cold Filament (FLAC)', '02. Relay Switching (FLAC)', 'Liner Notes PDF'],

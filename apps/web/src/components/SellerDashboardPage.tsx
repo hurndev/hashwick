@@ -95,8 +95,8 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
       const res = await toggleOutboundDaemonLive(nextEnabled);
       setStatusMessage(
         res.outboundDaemonRunning
-          ? 'Lightweight outbound server ONLINE — listings switched to Instant (zero port forwarding).'
-          : 'Lightweight outbound server OFFLINE — listings automatically reverted to Manual approval.',
+          ? 'Lightweight seller server ONLINE — listings switched to Instant.'
+          : 'Lightweight seller server OFFLINE — listings reverted to Manual approval.',
       );
       await onRefresh();
     } catch (err) {
@@ -173,7 +173,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
               Seller Dashboard
             </h1>
             <p className="mt-1 text-sm sm:text-base text-[var(--hw-ink-muted)]">
-              Toggle your outbound auto-server, seal manual offers, claim escrows, and moderate.
+              Toggle automatic instant delivery, seal manual offers, claim escrows, and moderate.
             </p>
           </div>
         </div>
@@ -203,7 +203,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                 }`}
               />
               <span className="text-base font-bold text-[var(--hw-ink)]">
-                Lightweight Outbound Server
+                Lightweight Seller Server
               </span>
               <span
                 className={`rounded-full px-2.5 py-0.5 font-mono-code text-xs font-semibold ${
@@ -216,8 +216,8 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
               </span>
             </div>
             <p className="text-sm text-[var(--hw-ink-muted)]">
-              Connects outbound-only to the indexer with zero port forwarding. Turn it off anytime
-              and your listings automatically fall back to manual approval.
+              Automatically seals offers and claims escrows while online. Turn it off anytime and
+              your listings fall back to manual approval.
             </p>
           </div>
 
