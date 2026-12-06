@@ -130,6 +130,57 @@ export function hexToBytes(hex: string): Uint8Array<ArrayBuffer> {
   return out;
 }
 
+async function blobToUint8Array(blob: Blob): Promise<Uint8Array> {
+  if (typeof blob.arrayBuffer === 'function') {
+    return new Uint8Array(await blob.arrayBuffer());
+  }
+  return new Promise<Uint8Array>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(new Uint8Array(reader.result as ArrayBuffer));
+    reader.onerror = () => reject(reader.error ?? new Error('Failed to read blob slice'));
+    reader.readAsArrayBuffer(blob);
+  });
+}
+
+/**
+ * Compute SHA-256 over a Blob/File in bounded chunks (O(1) RAM regardless of file size).
+ */
+export async function sha256BlobStreamHex(
+  blob: Blob,
+  opts?: { chunkSizeBytes?: number; onProgress?: (processedBytes: number) => void },
+): Promise<string> {
+  const chunkSize = opts?.chunkSizeBytes ?? 2 * 1024 * 1024;
+  let state = libauthSha256.init();
+  let offset = 0;
+  while (offset < blob.size) {
+    const end = Math.min(offset + chunkSize, blob.size);
+    const sliceBytes = await blobToUint8Array(blob.slice(offset, end));
+    state = libauthSha256.update(state, sliceBytes);
+    offset = end;
+    opts?.onProgress?.(offset);
+  }
+  return bytesToHex(libauthSha256.final(state));
+}
+
+/**
+ * Deterministically recompute `tag16 = SHA256("hashwick:item:v1" || itemId || salt32)[0..16]`
+ * in the browser without trusting seller-supplied tag16 metadata.
+ */
+export function computeItemTag16Hex(itemId: string, saltHex: string): string {
+  if (!/^[0-9a-f]{64}$/i.test(saltHex)) {
+    throw new Error('Invalid artifact keySaltHex (expected 64 hex chars)');
+  }
+  const domain = new TextEncoder().encode('hashwick:item:v1');
+  const idBytes = new TextEncoder().encode(itemId);
+  const saltBytes = hexToBytes(saltHex);
+  let state = libauthSha256.init();
+  state = libauthSha256.update(state, domain);
+  state = libauthSha256.update(state, idBytes);
+  state = libauthSha256.update(state, saltBytes);
+  const full = libauthSha256.final(state);
+  return bytesToHex(full.slice(0, 16));
+}
+
 const ARCHIVE_HEADER_LENGTH = 21;
 const GCM_TAG_LENGTH = 16;
 

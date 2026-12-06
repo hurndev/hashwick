@@ -11,8 +11,9 @@ import {
   isValidHdXpub,
   type BrowserBchNetwork,
 } from '@hashwick/contracts/browser';
-import { bytesToHex, wasmCrypto, type WasmIdentity } from './wasmCrypto';
+import { bytesToHex, sha256BlobStreamHex, wasmCrypto, type WasmIdentity } from './wasmCrypto';
 import {
+  fetchFiatRatesLive,
   INDEXER_URL,
   INSTANT_REFUND_TIMEOUT_BLOCKS,
   type LivePurchaseRequest,
@@ -25,12 +26,26 @@ export interface SellerCatalogEntry {
   title: string;
   revision: number;
   priceSats: number;
+  pricing?: {
+    displayCurrency: 'USD' | 'EUR' | 'GBP';
+    targetCents: number;
+  } | null;
   refundTimeoutBlocks: number;
   kMasterHex: string;
   hMasterHex: string;
   ciphertextSha256: string;
   sizeBytes: number;
   createdAt: string;
+}
+
+export interface BrowserNostrAttestation {
+  id: string;
+  pubkey: string;
+  created_at: number;
+  kind: number;
+  tags: string[][];
+  content: string;
+  sig: string;
 }
 
 export interface BrowserContentSource {
@@ -119,6 +134,7 @@ export interface SellerVault {
   creatorName: string;
   verifiedDomain: string;
   nostrNpub?: string;
+  nostrAttestation?: BrowserNostrAttestation | null;
   creatorLinks?: Array<{ label: string; url: string }>;
   /** Fallback single BCH CashAddress (never published in v1.1+ listings). */
   payoutAddress: string;
@@ -483,6 +499,7 @@ export function updateSellerVaultProfile(updates: {
   creatorName?: string;
   verifiedDomain?: string;
   nostrNpub?: string;
+  nostrAttestation?: BrowserNostrAttestation | null;
   creatorLinks?: Array<{ label: string; url: string }>;
   payoutAddress?: string;
   tipAddress?: string;
@@ -491,17 +508,174 @@ export function updateSellerVaultProfile(updates: {
   if (!vault) throw new Error('Seller vault is not initialized yet');
   const payoutPatch =
     updates.payoutAddress !== undefined ? applyPayoutInput(vault, updates.payoutAddress) : {};
+  const nextNpub =
+    updates.nostrNpub !== undefined ? updates.nostrNpub.trim() : vault.nostrNpub;
+  const npubChanged =
+    updates.nostrNpub !== undefined && nextNpub !== (vault.nostrNpub ?? '');
+  const nextAttestation =
+    updates.nostrAttestation !== undefined
+      ? updates.nostrAttestation
+      : npubChanged
+        ? null
+        : vault.nostrAttestation ?? null;
   return saveSellerVault({
     ...vault,
     ...(updates.creatorName !== undefined ? { creatorName: updates.creatorName.trim() } : {}),
     ...(updates.verifiedDomain !== undefined
       ? { verifiedDomain: updates.verifiedDomain.trim() }
       : {}),
-    ...(updates.nostrNpub !== undefined ? { nostrNpub: updates.nostrNpub.trim() } : {}),
+    ...(updates.nostrNpub !== undefined ? { nostrNpub: nextNpub } : {}),
+    nostrAttestation: nextAttestation,
     ...(updates.creatorLinks !== undefined ? { creatorLinks: updates.creatorLinks } : {}),
     ...payoutPatch,
     ...(updates.tipAddress !== undefined ? { tipAddress: updates.tipAddress.trim() } : {}),
   });
+}
+
+const NOSTR_BECH32_CHARSET = 'qpzry9x8gf2tvdw0s3jn54khce6mua7l';
+
+function nostrBech32Polymod(values: number[]): number {
+  const GEN = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3];
+  let chk = 1;
+  for (const v of values) {
+    const b = chk >>> 25;
+    chk = ((chk & 0x1ffffff) << 5) ^ v;
+    for (let i = 0; i < 5; i++) {
+      if ((b >>> i) & 1) chk ^= GEN[i];
+    }
+  }
+  return chk;
+}
+
+/** Encode a 64-char hex Nostr x-only public key to standard NIP-19 `npub1...`. */
+export function encodeNpubBrowser(pubkeyHex: string): string {
+  const clean = pubkeyHex.trim().toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(clean)) {
+    throw new Error('Expected 64-char lowercase hex Nostr public key');
+  }
+  const bytes: number[] = [];
+  for (let i = 0; i < 32; i++) {
+    bytes.push(parseInt(clean.slice(i * 2, i * 2 + 2), 16));
+  }
+  let acc = 0;
+  let bits = 0;
+  const words: number[] = [];
+  for (const value of bytes) {
+    acc = (acc << 8) | value;
+    bits += 8;
+    while (bits >= 5) {
+      bits -= 5;
+      words.push((acc >>> bits) & 31);
+    }
+  }
+  if (bits > 0) words.push((acc << (5 - bits)) & 31);
+  const hrp = [3, 3, 3, 3, 0, 14, 16, 21, 2]; // hrpExpand('npub')
+  const polymod = nostrBech32Polymod([...hrp, ...words, 0, 0, 0, 0, 0, 0]) ^ 1;
+  const checksum = Array.from({ length: 6 }, (_, i) => (polymod >>> (5 * (5 - i))) & 31);
+  return `npub1${[...words, ...checksum].map((v) => NOSTR_BECH32_CHARSET[v]).join('')}`;
+}
+
+/**
+ * Sign a mutual Nostr <-> Hashwick identity attestation via a NIP-07 browser extension
+ * (e.g. Alby, nos2x, Flamingo) and persist both `nostrNpub` and `nostrAttestation` in the vault.
+ */
+export async function signNostrAttestationWithNip07(vault: SellerVault): Promise<{
+  vault: SellerVault;
+  npub: string;
+  attestation: BrowserNostrAttestation;
+}> {
+  if (typeof window === 'undefined' || !window.nostr?.signEvent) {
+    throw new Error(
+      'No NIP-07 Nostr extension detected (install Alby or nos2x, or paste a signed NIP-01 JSON event manually).',
+    );
+  }
+  const unsigned = {
+    kind: 30078,
+    created_at: Math.floor(Date.now() / 1000),
+    tags: [
+      ['d', 'hashwick-identity'],
+      ['hashwick', vault.identity.creator_id],
+    ],
+    content: `Hashwick creator identity attestation: ${vault.identity.creator_id}`,
+  };
+  const signed = await window.nostr.signEvent(unsigned);
+  if (
+    !signed ||
+    !/^[0-9a-f]{64}$/i.test(signed.id) ||
+    !/^[0-9a-f]{64}$/i.test(signed.pubkey) ||
+    !/^[0-9a-f]{128}$/i.test(signed.sig)
+  ) {
+    throw new Error('NIP-07 extension returned an invalid signed Nostr event.');
+  }
+  const attestation: BrowserNostrAttestation = {
+    id: signed.id.toLowerCase(),
+    pubkey: signed.pubkey.toLowerCase(),
+    created_at: signed.created_at,
+    kind: signed.kind,
+    tags: signed.tags,
+    content: signed.content,
+    sig: signed.sig.toLowerCase(),
+  };
+  const npub = encodeNpubBrowser(attestation.pubkey);
+  const updated = saveSellerVault({
+    ...vault,
+    nostrNpub: npub,
+    nostrAttestation: attestation,
+  });
+  return { vault: updated, npub, attestation };
+}
+
+/** Validate structure of a manually pasted NIP-01 attestation JSON event and store it in the vault. */
+export function saveManualNostrAttestation(
+  vault: SellerVault,
+  rawJson: string,
+): { vault: SellerVault; npub: string; attestation: BrowserNostrAttestation } {
+  const parsed = JSON.parse(rawJson) as Partial<BrowserNostrAttestation>;
+  if (
+    !parsed ||
+    typeof parsed.id !== 'string' ||
+    typeof parsed.pubkey !== 'string' ||
+    typeof parsed.sig !== 'string' ||
+    typeof parsed.created_at !== 'number' ||
+    typeof parsed.kind !== 'number' ||
+    !Array.isArray(parsed.tags) ||
+    typeof parsed.content !== 'string'
+  ) {
+    throw new Error('Invalid NIP-01 JSON event (expected id, pubkey, created_at, kind, tags, content, sig).');
+  }
+  if (
+    !/^[0-9a-f]{64}$/i.test(parsed.id) ||
+    !/^[0-9a-f]{64}$/i.test(parsed.pubkey) ||
+    !/^[0-9a-f]{128}$/i.test(parsed.sig)
+  ) {
+    throw new Error('Malformed Nostr event id, pubkey, or BIP-340 signature hex.');
+  }
+  const creatorId = vault.identity.creator_id;
+  const hasTagBinding = parsed.tags.some(
+    (t) => Array.isArray(t) && t[0] === 'hashwick' && t[1] === creatorId,
+  );
+  const hasContentBinding = parsed.content.includes(creatorId);
+  if (!hasTagBinding && !hasContentBinding) {
+    throw new Error(
+      `This Nostr event does not bind your Hashwick creator ID (${creatorId}). Include it in content or a ["hashwick", "${creatorId}"] tag.`,
+    );
+  }
+  const attestation: BrowserNostrAttestation = {
+    id: parsed.id.toLowerCase(),
+    pubkey: parsed.pubkey.toLowerCase(),
+    created_at: parsed.created_at,
+    kind: parsed.kind,
+    tags: parsed.tags,
+    content: parsed.content,
+    sig: parsed.sig.toLowerCase(),
+  };
+  const npub = encodeNpubBrowser(attestation.pubkey);
+  const updated = saveSellerVault({
+    ...vault,
+    nostrNpub: npub,
+    nostrAttestation: attestation,
+  });
+  return { vault: updated, npub, attestation };
 }
 
 export function exportSellerVaultJson(vault: SellerVault): string {
@@ -567,6 +741,7 @@ export function importSellerVaultJson(rawText: string): SellerVault {
       : {}),
     ...(candidate.tipAddress ? { tipAddress: candidate.tipAddress } : {}),
     ...(candidate.nostrNpub ? { nostrNpub: candidate.nostrNpub } : {}),
+    ...(candidate.nostrAttestation ? { nostrAttestation: candidate.nostrAttestation } : {}),
     ...(candidate.creatorLinks?.length ? { creatorLinks: candidate.creatorLinks } : {}),
     identity: candidate.identity,
     ...(candidate.kemKey?.encapsKeyHex && candidate.kemKey?.decapsKeyHex
@@ -595,6 +770,7 @@ export interface BrowserListingBody {
   creatorName: string;
   verifiedDomain: string | null;
   nostrNpub?: string | null;
+  nostrAttestation?: BrowserNostrAttestation | null;
   creatorLinks?: Array<{ label: string; url: string }>;
   sellerKemPubkeyHex?: string;
   tipAddress?: string | null;
@@ -746,8 +922,13 @@ export async function prepareListingFromBrowserVault(params: {
     usedIds.add(itemId);
 
     if (isFreeRelease) {
-      const plainBytes = new Uint8Array(await entry.file.arrayBuffer());
-      const plaintextSha256 = await sha256HexBrowser(plainBytes);
+      const plaintextSha256 = await sha256BlobStreamHex(entry.file, {
+        onProgress: (processed) =>
+          params.onEncryptionProgress?.({
+            processedBytes: completedBytes + processed,
+            totalBytes: totalInputBytes,
+          }),
+      });
       completedBytes += entry.file.size;
       params.onEncryptionProgress?.({
         processedBytes: completedBytes,
@@ -874,6 +1055,7 @@ export async function prepareListingFromBrowserVault(params: {
     creatorName: params.creatorName.trim() || vaultWithKem.creatorName,
     verifiedDomain: vaultWithKem.verifiedDomain || null,
     ...(vaultWithKem.nostrNpub ? { nostrNpub: vaultWithKem.nostrNpub } : {}),
+    ...(vaultWithKem.nostrAttestation ? { nostrAttestation: vaultWithKem.nostrAttestation } : {}),
     ...(vaultWithKem.creatorLinks?.length ? { creatorLinks: vaultWithKem.creatorLinks } : {}),
     sellerKemPubkeyHex: vaultWithKem.kemKey!.encapsKeyHex,
     ...(cleanTip ? { tipAddress: cleanTip } : {}),
@@ -921,6 +1103,7 @@ export async function prepareListingFromBrowserVault(params: {
     title: body.title,
     revision: body.revision,
     priceSats: body.priceSats,
+    ...(body.pricing ? { pricing: body.pricing } : {}),
     refundTimeoutBlocks: body.fulfillment.refundTimeoutBlocks,
     kMasterHex,
     hMasterHex,
@@ -984,6 +1167,7 @@ export async function prepareListingRevisionFromBrowserVault(params: {
     status: params.status ?? current.status,
     verifiedDomain: vaultWithKem.verifiedDomain || null,
     ...(vaultWithKem.nostrNpub ? { nostrNpub: vaultWithKem.nostrNpub } : {}),
+    ...(vaultWithKem.nostrAttestation ? { nostrAttestation: vaultWithKem.nostrAttestation } : {}),
     ...(vaultWithKem.creatorLinks?.length ? { creatorLinks: vaultWithKem.creatorLinks } : {}),
     sellerKemPubkeyHex: vaultWithKem.kemKey!.encapsKeyHex,
     ...(nextTip ? { tipAddress: nextTip } : {}),
@@ -1031,6 +1215,7 @@ export async function prepareListingRevisionFromBrowserVault(params: {
     title: nextBody.title,
     revision: nextBody.revision,
     priceSats: nextBody.priceSats,
+    pricing: nextBody.pricing ?? null,
     refundTimeoutBlocks: nextBody.fulfillment.refundTimeoutBlocks,
   };
 
@@ -1116,8 +1301,25 @@ export async function approveRequestFromBrowserVault(
 
   const purchaseMode = request.purchaseMode;
   const quantity = Math.max(1, Math.min(100, Math.floor(request.quantity ?? 1)));
-  const minTotalSats = item.priceSats * quantity;
-  let totalPriceSats = minTotalSats;
+  let quotedUnitSats = item.priceSats;
+  let minUnitSats = item.priceSats;
+  if (item.pricing) {
+    try {
+      const rates = await fetchFiatRatesLive();
+      const bchPrice = rates.bchPerCurrency[item.pricing.displayCurrency];
+      if (bchPrice && bchPrice > 0) {
+        quotedUnitSats = Math.max(
+          1000,
+          Math.round(((item.pricing.targetCents / 100) / bchPrice) * 1e8),
+        );
+        minUnitSats = Math.floor(quotedUnitSats * 0.98);
+      }
+    } catch {
+      // Fall back to static publish-time priceSats if rate fetch fails
+    }
+  }
+  const minTotalSats = minUnitSats * quantity;
+  let totalPriceSats = quotedUnitSats * quantity;
   if (typeof request.offerSats === 'number' && Number.isInteger(request.offerSats)) {
     if (request.offerSats < minTotalSats) {
       throw new Error(
@@ -1151,7 +1353,7 @@ export async function approveRequestFromBrowserVault(
       listingId: item.listingId,
       revision: item.revision,
       quantity,
-      unitPriceSats: item.priceSats,
+      unitPriceSats: Math.floor(totalPriceSats / quantity),
       amountSats: totalPriceSats,
       payoutAddress: offerPayoutAddress,
       expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),

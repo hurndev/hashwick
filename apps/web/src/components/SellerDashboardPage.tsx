@@ -32,7 +32,9 @@ import {
   importSellerVaultJson,
   loadSellerVault,
   prepareListingRevisionFromBrowserVault,
+  saveManualNostrAttestation,
   sellerPayoutDisplayValue,
+  signNostrAttestationWithNip07,
   updateSellerVaultProfile,
   type BrowserSignedListing,
   type SellerVault,
@@ -98,6 +100,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
   );
   const [wellKnownJson, setWellKnownJson] = useState<string | null>(null);
   const [domainBusy, setDomainBusy] = useState(false);
+  const [nostrBusy, setNostrBusy] = useState(false);
   const [busyDaemonToggle, setBusyDaemonToggle] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -292,6 +295,41 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
     }
   };
 
+  const handleSignNostrNip07 = async () => {
+    if (!browserVault) return;
+    setNostrBusy(true);
+    setErrorMessage(null);
+    setStatusMessage(null);
+    try {
+      const result = await signNostrAttestationWithNip07(browserVault);
+      setBrowserVault(result.vault);
+      setNostrNpubDraft(result.npub);
+      setStatusMessage(
+        `Signed mutual Nostr attestation for ${result.npub}. Publish or update a listing to display your verified Nostr badge.`,
+      );
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : String(err));
+    } finally {
+      setNostrBusy(false);
+    }
+  };
+
+  const handleSaveManualNostrJson = (rawJson: string) => {
+    if (!browserVault) return;
+    setErrorMessage(null);
+    setStatusMessage(null);
+    try {
+      const result = saveManualNostrAttestation(browserVault, rawJson);
+      setBrowserVault(result.vault);
+      setNostrNpubDraft(result.npub);
+      setStatusMessage(
+        `Attached signed NIP-01 attestation for ${result.npub}. Publish or update a listing to verify it on the storefront.`,
+      );
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : String(err));
+    }
+  };
+
   const handleGenerateDomainFile = async () => {
     if (!browserVault) return;
     setDomainBusy(true);
@@ -424,6 +462,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
         payoutDraft={payoutDraft}
         domainDraft={domainDraft}
         nostrNpubDraft={nostrNpubDraft}
+        nostrBusy={nostrBusy}
         creatorLinkUrlDraft={creatorLinkUrlDraft}
         domainBusy={domainBusy}
         wellKnownJson={wellKnownJson}
@@ -435,6 +474,8 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
         onPayoutChange={setPayoutDraft}
         onDomainChange={setDomainDraft}
         onNostrNpubChange={setNostrNpubDraft}
+        onSignNostrNip07={() => void handleSignNostrNip07()}
+        onSaveManualNostrJson={handleSaveManualNostrJson}
         onCreatorLinkUrlChange={setCreatorLinkUrlDraft}
         onSaveProfile={handleSaveVaultProfile}
         onGenerateDomainFile={() => void handleGenerateDomainFile()}

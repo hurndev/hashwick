@@ -22,6 +22,7 @@ interface SellerVaultCardProps {
   payoutDraft: string;
   domainDraft: string;
   nostrNpubDraft: string;
+  nostrBusy: boolean;
   creatorLinkUrlDraft: string;
   domainBusy: boolean;
   wellKnownJson: string | null;
@@ -33,6 +34,8 @@ interface SellerVaultCardProps {
   onPayoutChange: (value: string) => void;
   onDomainChange: (value: string) => void;
   onNostrNpubChange: (value: string) => void;
+  onSignNostrNip07: () => void;
+  onSaveManualNostrJson: (rawJson: string) => void;
   onCreatorLinkUrlChange: (value: string) => void;
   onSaveProfile: (event: React.FormEvent) => void;
   onGenerateDomainFile: () => void;
@@ -48,6 +51,7 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
   payoutDraft,
   domainDraft,
   nostrNpubDraft,
+  nostrBusy,
   creatorLinkUrlDraft,
   domainBusy,
   wellKnownJson,
@@ -59,12 +63,17 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
   onPayoutChange,
   onDomainChange,
   onNostrNpubChange,
+  onSignNostrNip07,
+  onSaveManualNostrJson,
   onCreatorLinkUrlChange,
   onSaveProfile,
   onGenerateDomainFile,
   onDownloadKeyfile,
   onImportVault,
 }) => {
+  const [manualNostrOpen, setManualNostrOpen] = React.useState(false);
+  const [manualNostrDraft, setManualNostrDraft] = React.useState('');
+  const hasNip07 = typeof window !== 'undefined' && Boolean(window.nostr?.signEvent);
   return (
       <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] overflow-hidden">
         <div className="px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -283,19 +292,79 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="space-y-1.5">
-                  <label className="block text-sm font-medium text-[var(--hw-ink-muted)]">
-                    Nostr npub (optional)
-                  </label>
-                  <input
-                    type="text"
-                    value={nostrNpubDraft}
-                    onChange={(event) => onNostrNpubChange(event.target.value)}
-                    placeholder="npub1..."
-                    className="hw-input w-full rounded-xl px-3.5 py-2.5 font-mono-code text-sm"
-                  />
-                  <p className="text-sm text-[var(--hw-ink-faint)]">
-                    Shown on your creator profile for Web-of-Trust discovery across Nostr clients.
-                  </p>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="block text-sm font-medium text-[var(--hw-ink-muted)]">
+                      Nostr npub (optional)
+                    </label>
+                    {browserVault.nostrAttestation && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-[var(--hw-verified-soft)] px-2 py-0.5 text-sm font-medium text-[var(--hw-verified)]">
+                        <ShieldCheck className="h-3.5 w-3.5" />
+                        Mutual proof signed
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      type="text"
+                      value={nostrNpubDraft}
+                      onChange={(event) => onNostrNpubChange(event.target.value)}
+                      placeholder="npub1..."
+                      className="hw-input flex-1 rounded-xl px-3.5 py-2.5 font-mono-code text-sm"
+                    />
+                    <button
+                      type="button"
+                      onClick={onSignNostrNip07}
+                      disabled={nostrBusy}
+                      title={
+                        hasNip07
+                          ? 'Sign mutual BIP-340 Nostr attestation with your NIP-07 extension'
+                          : 'Requires a NIP-07 browser extension such as Alby or nos2x'
+                      }
+                      className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[var(--hw-border-strong)] bg-[var(--hw-surface)] px-3 py-2.5 text-sm font-semibold text-[var(--hw-ink)] hover:border-[var(--hw-accent)] disabled:opacity-60 cursor-pointer shrink-0"
+                    >
+                      {nostrBusy ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <ShieldCheck className="h-3.5 w-3.5 text-[var(--hw-verified)]" />
+                      )}
+                      Sign via NIP-07
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-[var(--hw-ink-faint)]">
+                    <span>
+                      Proves mutual control of your Nostr key &amp; Hashwick ID on new listings.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setManualNostrOpen((open) => !open)}
+                      className="text-[var(--hw-accent)] hover:underline cursor-pointer"
+                    >
+                      {manualNostrOpen ? 'Hide JSON' : 'Paste NIP-01 JSON'}
+                    </button>
+                  </div>
+                  {manualNostrOpen && (
+                    <div className="space-y-2 pt-1">
+                      <textarea
+                        rows={3}
+                        value={manualNostrDraft}
+                        onChange={(e) => setManualNostrDraft(e.target.value)}
+                        placeholder={`Paste signed NIP-01 JSON containing ["hashwick", "${browserVault.identity.creator_id}"]`}
+                        className="hw-input w-full rounded-xl px-3 py-2 font-mono-code text-sm"
+                      />
+                      <button
+                        type="button"
+                        disabled={!manualNostrDraft.trim()}
+                        onClick={() => {
+                          onSaveManualNostrJson(manualNostrDraft);
+                          setManualNostrDraft('');
+                          setManualNostrOpen(false);
+                        }}
+                        className="rounded-lg border border-[var(--hw-border-strong)] bg-[var(--hw-surface)] px-3 py-1.5 text-sm font-semibold text-[var(--hw-ink)] hover:border-[var(--hw-accent)] disabled:opacity-50 cursor-pointer"
+                      >
+                        Attach signed attestation
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 <div className="space-y-1.5">

@@ -15,12 +15,13 @@ import {
 } from 'lucide-react';
 import type { Listing, ProvableSampleItem } from '../data/catalog';
 import {
+  fetchBlobWithMirrorsAndResume,
   fetchDefectReportsLive,
   submitSellerReportReplyLive,
   type LiveDefectReport,
 } from '../lib/liveApi';
 import { buildSignedSellerReportReply, loadSellerVault } from '../lib/sellerVault';
-import { wasmCrypto } from '../lib/wasmCrypto';
+import { computeItemTag16Hex, wasmCrypto } from '../lib/wasmCrypto';
 import { CopyableHash } from './CopyableHash';
 
 function formatPreviewBytes(bytes: number): string {
@@ -113,10 +114,16 @@ export const ListingAbout: React.FC<{ listing: Listing }> = ({ listing }) => {
       [sample.artifactId]: { status: 'loading' },
     }));
     try {
+      // Recompute tag16 client-side from committed (artifact.id, artifact.keySaltHex)
+      // rather than trusting seller-supplied tag16Hex blindly.
+      const recomputedTag16Hex = computeItemTag16Hex(artifact.id, artifact.keySaltHex);
+      if (recomputedTag16Hex.toLowerCase() !== sample.tag16Hex.toLowerCase()) {
+        throw new Error('Sample tag16 does not match committed artifact ID and salt.');
+      }
       const t0 = performance.now();
       const valid = await wasmCrypto.verifySample({
         hMasterHex: listing.protocol.masterKeyCommitment,
-        tag16Hex: sample.tag16Hex,
+        tag16Hex: recomputedTag16Hex,
         kItemHex: sample.kItemHex,
         piSampleHex: sample.piSampleHex,
       });
@@ -124,9 +131,10 @@ export const ListingAbout: React.FC<{ listing: Listing }> = ({ listing }) => {
       if (!valid) {
         throw new Error('2-block pi_sample ZK proof failed verification against h_master!');
       }
-      const res = await fetch(artifact.mirrors[0]);
-      if (!res.ok) throw new Error(`Could not fetch committed sample blob (${res.status})`);
-      const ctBlob = await res.blob();
+      const { blob: ctBlob } = await fetchBlobWithMirrorsAndResume(
+        artifact.mirrors,
+        artifact.ciphertextSha256,
+      );
       const decrypted = await wasmCrypto.decryptArchiveStream(
         ctBlob,
         sample.kItemHex,

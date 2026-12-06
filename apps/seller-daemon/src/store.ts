@@ -1,11 +1,13 @@
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
+import type { FiatPricingSpec } from '@hashwick/protocol';
 
 export interface DaemonCatalogItem {
   listingId: string;
   revision: number;
   priceSats: number;
+  pricing?: FiatPricingSpec | null;
   fulfillmentMode: 'instant' | 'next-block';
   refundTimeoutBlocks: number;
   kMasterHex: string;
@@ -47,6 +49,7 @@ export class DaemonStore {
         listing_id TEXT PRIMARY KEY,
         revision INTEGER NOT NULL,
         price_sats INTEGER NOT NULL,
+        pricing_json TEXT,
         fulfillment_mode TEXT NOT NULL,
         refund_timeout_blocks INTEGER NOT NULL,
         k_master_hex TEXT NOT NULL,
@@ -77,6 +80,13 @@ export class DaemonStore {
         value TEXT NOT NULL
       );
     `);
+
+    const catalogColumns = this.db.prepare(`PRAGMA table_info(catalog)`).all() as Array<{
+      name: string;
+    }>;
+    if (!catalogColumns.some((c) => c.name === 'pricing_json')) {
+      this.db.exec(`ALTER TABLE catalog ADD COLUMN pricing_json TEXT`);
+    }
 
     const sessionColumns = this.db.prepare(`PRAGMA table_info(sessions)`).all() as Array<{
       name: string;
@@ -119,12 +129,13 @@ export class DaemonStore {
     this.db
       .prepare(
         `INSERT INTO catalog (
-          listing_id, revision, price_sats, fulfillment_mode, refund_timeout_blocks,
+          listing_id, revision, price_sats, pricing_json, fulfillment_mode, refund_timeout_blocks,
           k_master_hex, h_master_hex, ciphertext_sha256
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(listing_id) DO UPDATE SET
           revision = excluded.revision,
           price_sats = excluded.price_sats,
+          pricing_json = excluded.pricing_json,
           fulfillment_mode = excluded.fulfillment_mode,
           refund_timeout_blocks = excluded.refund_timeout_blocks,
           k_master_hex = excluded.k_master_hex,
@@ -135,6 +146,7 @@ export class DaemonStore {
         item.listingId,
         item.revision,
         item.priceSats,
+        item.pricing ? JSON.stringify(item.pricing) : null,
         item.fulfillmentMode,
         item.refundTimeoutBlocks,
         item.kMasterHex,
@@ -163,6 +175,7 @@ export class DaemonStore {
       listingId: String(row.listing_id),
       revision: Number(row.revision),
       priceSats: Number(row.price_sats),
+      pricing: row.pricing_json ? (JSON.parse(String(row.pricing_json)) as FiatPricingSpec) : null,
       fulfillmentMode: String(row.fulfillment_mode) as 'instant' | 'next-block',
       refundTimeoutBlocks: Number(row.refund_timeout_blocks),
       kMasterHex: String(row.k_master_hex),

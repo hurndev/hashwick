@@ -270,3 +270,169 @@ test('Phase 1.7 E2E: Pay-What-You-Want buyer offerSats >= minimum settles atomic
     rmSync(workDir, { recursive: true, force: true });
   }
 });
+
+test('Fiat-pegged listing accepts downward satoshi quote when BCH appreciates', async () => {
+  const workDir = mkdtempSync(join(tmpdir(), 'hashwick-fiat-down-'));
+  let indexer: Awaited<ReturnType<typeof startIndexerServer>> | null = null;
+  let sellerStore: DaemonStore | null = null;
+  try {
+    const provider = new MockNetworkProvider();
+    const creator = await pqCrypto.generateIdentity();
+    const sellerKem = await pqCrypto.generateKem();
+    const sellerRoot = generateBchKeypair('chipnet');
+    const sellerPayout = generateBchKeypair('chipnet');
+    const sellerFunder = generateBchKeypair('chipnet');
+
+    // Live BCH rate rose to $500 (so $10 USD = 2,000,000 sats), while publish-time priceSats was 2,500,000 ($400/BCH)
+    indexer = await startIndexerServer({
+      dbPath: join(workDir, 'indexer.sqlite'),
+      blobDir: join(workDir, 'blobs'),
+      network: 'chipnet',
+      name: 'Fiat Peg Storefront',
+      policy: 'free',
+      feeAddress: null,
+      minFeeSats: 0,
+      approvalRequired: false,
+      adminToken: 'secret',
+      fiatRatesOverride: { USD: 500, EUR: 460, GBP: 390 },
+    });
+
+    sellerStore = new DaemonStore(join(workDir, 'seller.sqlite'));
+    const enc = await pqCrypto.encryptArchive(Buffer.from('Fiat pegged book content', 'utf8'));
+    const publishPriceSats = 2_500_000;
+    const liveQuotedSats = 2_000_000;
+    const pricing = { displayCurrency: 'USD' as const, targetCents: 1000 };
+
+    const listingBody: ListingBody = {
+      version: 1,
+      listingId: 'fiat-peg-book',
+      revision: 1,
+      status: 'active',
+      creatorId: creator.creator_id,
+      creatorName: 'Pegged Author',
+      verifiedDomain: null,
+      sellerKemPubkeyHex: sellerKem.encaps_key_hex,
+      title: 'Ten Dollar Book',
+      subtitle: 'Live USD pegged',
+      description: 'Tests downward satoshi adjustment when BCH rises.',
+      category: 'Books & Zines',
+      formatSummary: 'EPUB',
+      contents: ['book.epub'],
+      priceSats: publishPriceSats,
+      pricing,
+      fulfillment: {
+        mode: 'manual',
+        daemonEndpoint: null,
+        typicalWaitLabel: '~1 hour',
+        refundTimeoutBlocks: 144,
+      },
+      masterKeyCommitment: enc.h_master_hex,
+      archive: {
+        sha256: enc.ciphertext_sha256,
+        sizeBytes: enc.size_bytes,
+        mimeType: 'application/octet-stream',
+        mirrors: [`${indexer.baseUrl}/blobs/${enc.ciphertext_sha256}`],
+      },
+      cover: null,
+      previews: [],
+      publishedAt: new Date().toISOString(),
+    };
+
+    const { signature_hex: listSig } = await pqCrypto.sign(
+      creator.public_key_hex,
+      creator.secret_key_hex,
+      canonicalListingBytes(listingBody),
+    );
+    const signedListing: SignedListing = {
+      body: listingBody,
+      creatorPublicKeyHex: creator.public_key_hex,
+      signatureHex: listSig,
+    };
+    const listingSha256 = sha256Hex(canonicalJson(signedListing));
+    provider.addUtxo(sellerFunder.p2pkhAddress, {
+      txid: '33'.repeat(32),
+      vout: 0,
+      satoshis: 100_000n,
+    });
+    const anchorTx = await buildAnchorTx({
+      provider,
+      sellerPrivateKey: sellerFunder.privateKey,
+      sellerUtxos: await provider.getUtxos(sellerFunder.p2pkhAddress),
+      changeAddress: sellerFunder.p2pkhAddress,
+      anchor: {
+        creatorIdPrefixHex: creator.creator_id_prefix_hex,
+        listingSha256Hex: listingSha256,
+      },
+    }).send();
+    const pubRes = await fetch(`${indexer.baseUrl}/api/listings`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ signedListing, anchorTxHex: anchorTx.hex, anchorTxId: anchorTx.txid }),
+    });
+    assert.equal(pubRes.status, 201);
+
+    sellerStore.upsertCatalogItem({
+      listingId: listingBody.listingId,
+      revision: 1,
+      priceSats: publishPriceSats,
+      pricing,
+      refundTimeoutBlocks: 144,
+      fulfillmentMode: 'instant',
+      kMasterHex: enc.k_master_hex,
+      hMasterHex: enc.h_master_hex,
+      ciphertextSha256: enc.ciphertext_sha256,
+    });
+    assert.deepEqual(sellerStore.getCatalogItem(listingBody.listingId)?.pricing, pricing);
+
+    const worker = new OutboundSellerWorker({
+      indexerUrl: indexer.baseUrl,
+      store: sellerStore,
+      provider,
+      network: 'chipnet',
+      creatorId: creator.creator_id,
+      creatorPublicKeyHex: creator.public_key_hex,
+      creatorSecretKeyHex: creator.secret_key_hex,
+      sellerBchPrivateKeyHex: sellerRoot.privateKeyHex,
+      sellerBchPublicKeyHex: sellerRoot.publicKeyHex,
+      sellerKemEncapsKeyHex: sellerKem.encaps_key_hex,
+      sellerKemDecapsKeyHex: sellerKem.decaps_key_hex,
+      payoutAddress: sellerPayout.p2pkhAddress,
+    });
+
+    const buyerKem = await pqCrypto.generateKem();
+    const reqRes = await fetch(`${indexer.baseUrl}/api/requests`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        listingId: listingBody.listingId,
+        buyerKemPubkeyHex: buyerKem.encaps_key_hex,
+        purchaseMode: 'manual',
+        offerSats: liveQuotedSats,
+      }),
+    });
+    assert.equal(reqRes.status, 201);
+    const { request: createdReq } = (await reqRes.json()) as { request: PurchaseRequestRecord };
+
+    // Outbound worker accepts liveQuotedSats (2,000,000) even though static priceSats was 2,500,000
+    const offered = await worker.sealOfferForRequest(createdReq);
+    assert.equal(offered.status, 'offered');
+    const offerBytes = await pqCrypto.openEnvelope(
+      buyerKem.decaps_key_hex,
+      offered.sealedOfferEnvelope!,
+    );
+    const signedOffer = JSON.parse(
+      Buffer.from(offerBytes).toString('utf8'),
+    ) as SignedWrappedOffer;
+    assert.equal(signedOffer.body.priceSats, liveQuotedSats);
+
+    // Underpaying below 2% slippage cushion (e.g. 1,900,000 < 1,960,000) is still rejected
+    await assert.rejects(
+      () => worker.sealOfferForRequest({ ...createdReq, offerSats: 1_900_000 }),
+      /below listing minimum/,
+    );
+  } finally {
+    if (sellerStore) sellerStore.close();
+    if (indexer) await indexer.close();
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});

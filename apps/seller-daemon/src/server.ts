@@ -5,6 +5,8 @@ import {
   canonicalOfferBytes,
   INSTANT_REFUND_TIMEOUT_BLOCKS,
   pqCrypto,
+  type FiatCurrencyCode,
+  type FiatRatesSnapshot,
   type SignedWrappedOffer,
   type WrappedOfferBody,
 } from '@hashwick/protocol';
@@ -44,6 +46,10 @@ export interface SellerDaemonOptions {
   host?: string;
   /** Optional public URL advertised by this daemon. */
   publicBaseUrl?: string;
+  /** Optional indexer base URL for live fiat rate quoting on fiat-pegged catalog items. */
+  indexerUrl?: string;
+  /** Optional static fiat rates override for tests or offline quoting. */
+  fiatRatesOverride?: Record<FiatCurrencyCode, number>;
 }
 
 export interface RunningSellerDaemon {
@@ -149,8 +155,34 @@ export async function startSellerDaemon(
         }
 
         const quantity = Math.max(1, Math.min(100, Math.floor(requestedQuantity ?? 1)));
-        const minTotalSats = item.priceSats * quantity;
-        let totalPriceSats = minTotalSats;
+        let quotedUnitSats = item.priceSats;
+        let minUnitSats = item.priceSats;
+        if (item.pricing) {
+          let rates: Record<FiatCurrencyCode, number> | null = opts.fiatRatesOverride ?? null;
+          if (!rates && opts.indexerUrl) {
+            try {
+              const rateRes = await fetch(`${opts.indexerUrl}/api/rates`, {
+                signal: AbortSignal.timeout(5_000),
+              });
+              if (rateRes.ok) {
+                const snap = (await rateRes.json()) as FiatRatesSnapshot;
+                if (snap?.bchPerCurrency?.USD > 0) rates = snap.bchPerCurrency;
+              }
+            } catch {
+              // Fall back to static priceSats
+            }
+          }
+          const bchPrice = rates?.[item.pricing.displayCurrency];
+          if (bchPrice && bchPrice > 0) {
+            quotedUnitSats = Math.max(
+              1000,
+              Math.round(((item.pricing.targetCents / 100) / bchPrice) * 1e8),
+            );
+            minUnitSats = Math.floor(quotedUnitSats * 0.98);
+          }
+        }
+        const minTotalSats = minUnitSats * quantity;
+        let totalPriceSats = quotedUnitSats * quantity;
         if (requestedOfferSats !== undefined && requestedOfferSats !== null) {
           if (!Number.isInteger(requestedOfferSats) || requestedOfferSats < minTotalSats) {
             sendJson(res, 400, {

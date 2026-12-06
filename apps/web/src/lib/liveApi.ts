@@ -8,7 +8,7 @@ import {
 import type { CoverVariant, FreePreviewKind, Listing, SignedMediaSource } from '../data/catalog';
 import type { LiveSignedDirectInvoice, LiveSignedWrappedOffer } from './checkoutTypes';
 import { estimateUsdFromBch, formatFileSize, formatRefundWindow, formatWaitBadge } from './format';
-import type { WasmSealedEnvelope } from './wasmCrypto';
+import { sha256BlobStreamHex, type WasmSealedEnvelope } from './wasmCrypto';
 
 export const INDEXER_URL =
   (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_HASHWICK_INDEXER_URL ??
@@ -1026,12 +1026,6 @@ export function convertFiatCentsToSats(
   return Math.max(2000, Math.round(((targetCents / 100) / bchPrice) * 1e8));
 }
 
-async function sha256BlobHex(blob: Blob): Promise<string> {
-  const buffer = await blob.arrayBuffer();
-  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', buffer));
-  return Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
-}
-
 /**
  * Download a content-addressed blob trying every mirror in order (storefront, Arweave, custom HTTPS),
  * using HTTP `Range` chunked requests with automatic resume on transient failures, and verifying
@@ -1128,7 +1122,7 @@ export async function fetchBlobWithMirrorsAndResume(
       }
 
       if (expectedSha256 && /^[0-9a-f]{64}$/i.test(expectedSha256)) {
-        const actualSha256 = await sha256BlobHex(resultBlob);
+        const actualSha256 = await sha256BlobStreamHex(resultBlob);
         if (actualSha256.toLowerCase() !== expectedSha256.toLowerCase()) {
           throw new Error(`SHA-256 mismatch from mirror ${mirrorUrl}`);
         }

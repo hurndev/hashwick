@@ -12,6 +12,8 @@ import {
   sha256Hex,
   type ClaimedEscrowNotice,
   type DirectPaymentInvoiceBody,
+  type FiatCurrencyCode,
+  type FiatRatesSnapshot,
   type FundedEscrowNotice,
   type MailboxClaimSubmissionBody,
   type MailboxOfferSubmissionBody,
@@ -34,7 +36,7 @@ import {
   type BchNetwork,
   type ZeroConfElectrumClient,
 } from '@hashwick/contracts';
-import type { DaemonStore } from './store.js';
+import type { DaemonCatalogItem, DaemonStore } from './store.js';
 
 export interface OutboundSellerWorkerOptions {
   indexerUrl: string;
@@ -79,8 +81,48 @@ export class OutboundSellerWorker {
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private sseAbort: AbortController | null = null;
   private readonly inFlight = new Set<string>();
+  private cachedRates: { bchPerCurrency: Record<FiatCurrencyCode, number>; fetchedAtMs: number } | null =
+    null;
 
   constructor(private readonly opts: OutboundSellerWorkerOptions) {}
+
+  private async resolveLiveUnitSats(
+    item: DaemonCatalogItem,
+  ): Promise<{ quotedUnitSats: number; minUnitSats: number }> {
+    if (!item.pricing) {
+      return { quotedUnitSats: item.priceSats, minUnitSats: item.priceSats };
+    }
+    const now = Date.now();
+    let rates = this.cachedRates?.bchPerCurrency ?? null;
+    if (!this.cachedRates || now - this.cachedRates.fetchedAtMs > 30_000) {
+      try {
+        const res = await fetch(`${this.opts.indexerUrl}/api/rates`, {
+          signal: AbortSignal.timeout(5_000),
+        });
+        if (res.ok) {
+          const snapshot = (await res.json()) as FiatRatesSnapshot;
+          if (snapshot?.bchPerCurrency?.USD > 0) {
+            this.cachedRates = { bchPerCurrency: snapshot.bchPerCurrency, fetchedAtMs: now };
+            rates = snapshot.bchPerCurrency;
+          }
+        }
+      } catch {
+        // Fall back to cached or publish-time static priceSats
+      }
+    }
+    const bchPrice = rates?.[item.pricing.displayCurrency];
+    if (!bchPrice || bchPrice <= 0) {
+      return { quotedUnitSats: item.priceSats, minUnitSats: item.priceSats };
+    }
+    const quotedUnitSats = Math.max(
+      1000,
+      Math.round(((item.pricing.targetCents / 100) / bchPrice) * 1e8),
+    );
+    return {
+      quotedUnitSats,
+      minUnitSats: Math.floor(quotedUnitSats * 0.98),
+    };
+  }
 
   isRunning(): boolean {
     return this.running;
@@ -175,8 +217,9 @@ export class OutboundSellerWorker {
     }
 
     const quantity = Math.max(1, Math.min(100, Math.floor(request.quantity ?? 1)));
-    const minTotalSats = item.priceSats * quantity;
-    let totalPriceSats = minTotalSats;
+    const { quotedUnitSats, minUnitSats } = await this.resolveLiveUnitSats(item);
+    const minTotalSats = minUnitSats * quantity;
+    let totalPriceSats = quotedUnitSats * quantity;
     if (typeof request.offerSats === 'number' && Number.isInteger(request.offerSats)) {
       if (request.offerSats < minTotalSats) {
         throw new Error(
@@ -202,7 +245,7 @@ export class OutboundSellerWorker {
         listingId: item.listingId,
         revision: item.revision,
         quantity,
-        unitPriceSats: item.priceSats,
+        unitPriceSats: Math.floor(totalPriceSats / quantity),
         amountSats: totalPriceSats,
         payoutAddress: offerPayoutAddress,
         expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
