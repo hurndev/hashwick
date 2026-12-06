@@ -4,8 +4,10 @@ import { createHash } from 'node:crypto';
 import { MockNetworkProvider } from 'cashscript';
 import {
   binToHex,
+  deriveHdPathRelative,
   deriveHdPrivateNodeFromSeed,
   deriveHdPublicNode,
+  deriveHdPublicNodeChild,
   encodeHdPublicKey,
   encodeTransaction,
   hexToBin,
@@ -161,4 +163,30 @@ test('per-offer seller keys and watch-only HD xpub payouts derive unique unlinka
   assert.ok(addr1.startsWith('bchtest:'));
   assert.ok(addr0Mainnet.startsWith('bitcoincash:'));
   assert.notEqual(addr0, addr1);
+});
+
+test('payout derivation accepts both account-level and chain-level (WizardConnect receive) xpubs', () => {
+  const root = deriveHdPrivateNodeFromSeed(new Uint8Array(32).fill(7), { throwErrors: true });
+  assert.ok(typeof root !== 'string');
+  const accountPrivate = deriveHdPathRelative(root, "44'/145'/0'");
+  assert.ok(typeof accountPrivate !== 'string');
+  const accountPublic = deriveHdPublicNode(accountPrivate);
+  assert.ok(typeof accountPublic !== 'string');
+
+  const chainPublic = deriveHdPublicNodeChild(accountPublic, 0);
+  assert.ok(typeof chainPublic !== 'string');
+
+  const accountEncoded = encodeHdPublicKey({ network: 'mainnet', node: accountPublic });
+  assert.ok(typeof accountEncoded !== 'string');
+  const chainEncoded = encodeHdPublicKey({ network: 'mainnet', node: chainPublic });
+  assert.ok(typeof chainEncoded !== 'string');
+
+  // A depth-3 account xpub derives 0/index; a depth-4 receive-chain xpub derives index directly.
+  // Both must yield the same address the wallet controls.
+  for (const index of [0, 1, 7, 250]) {
+    assert.equal(
+      derivePayoutAddressFromXpub(chainEncoded.hdPublicKey, index, 'chipnet'),
+      derivePayoutAddressFromXpub(accountEncoded.hdPublicKey, index, 'chipnet'),
+    );
+  }
 });

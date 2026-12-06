@@ -15,7 +15,7 @@ import {
 } from '@hashwick/contracts/browser';
 import { binToHex, hexToBin, stringify as libauthStringify } from '@bitauth/libauth';
 import { DappConnectionManager } from '@wizardconnect/dapp';
-import { initiateDappRelay, type DappRelayResult, type PathName } from '@wizardconnect/core';
+import { initiateDappRelay, PATH_RECEIVE, type DappRelayResult, type PathName } from '@wizardconnect/core';
 import type SignClientType from '@walletconnect/sign-client';
 import { INDEXER_URL } from './liveApi';
 
@@ -187,6 +187,25 @@ class BchWalletConnector {
 
   getState(): ConnectedWalletState | null {
     return this.state;
+  }
+
+  /**
+   * The connected wallet's receive-path extended public key, when the wallet protocol shares one.
+   * WizardConnect ships per-path xpubs; WalletConnect v2's `bch_*` methods do not expose any.
+   * Only ever kept privately in the Seller Vault for watch-only per-sale address derivation.
+   */
+  getReceiveXpub(): string | null {
+    const manager = this.wizardManager;
+    if (!manager) return null;
+    try {
+      const receive = manager
+        .getSessionPaths()
+        .find((entry) => entry.name === PATH_RECEIVE);
+      const xpub = receive?.xpub?.trim();
+      return xpub || null;
+    } catch {
+      return null;
+    }
   }
 
   subscribe(listener: (state: ConnectedWalletState | null) => void): () => void {

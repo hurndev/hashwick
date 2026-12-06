@@ -167,8 +167,12 @@ export function isValidHdXpub(value: string): boolean {
 }
 
 /**
- * Derive a fresh watch-only P2PKH CashAddress at external BIP44 receive path `0/<index>`
- * from a seller's extended public key (`xpub...` / `tpub...`).
+ * Derive a fresh watch-only P2PKH CashAddress at receive index `index` from a seller's extended
+ * public key (`xpub...` / `tpub...`).
+ *
+ * Account-level xpubs (BIP32 depth ≤ 3, e.g. `m/44'/145'/0'`) derive the external receive chain
+ * `0` first. Chain-level xpubs (depth ≥ 4, e.g. the `receive` path shared by WizardConnect
+ * wallets) already point at that chain, so an index is derived directly.
  */
 export function derivePayoutAddressFromXpub(
   xpub: string,
@@ -182,7 +186,8 @@ export function derivePayoutAddressFromXpub(
   if (typeof decoded === 'string') {
     throw new Error(`Invalid BIP32 extended public key: ${decoded}`);
   }
-  const externalChain = deriveHdPublicNodeChild(decoded.node, 0);
+  const externalChain =
+    decoded.node.depth >= 4 ? decoded.node : deriveHdPublicNodeChild(decoded.node, 0);
   if (typeof externalChain === 'string') {
     throw new Error(`Failed to derive external receive chain (0): ${externalChain}`);
   }

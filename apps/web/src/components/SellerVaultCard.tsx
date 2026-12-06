@@ -27,6 +27,8 @@ interface SellerVaultCardProps {
   domainBusy: boolean;
   wellKnownJson: string | null;
   connectedWallet: ConnectedWalletState | null;
+  /** Receive-path xpub exposed by the connected wallet, when available. */
+  walletPayoutXpub: string | null;
   onOpenWalletConnect?: () => void;
   onToggleSettings: () => void;
   onCreateVault: () => void;
@@ -56,6 +58,7 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
   domainBusy,
   wellKnownJson,
   connectedWallet,
+  walletPayoutXpub,
   onOpenWalletConnect,
   onToggleSettings,
   onCreateVault,
@@ -74,6 +77,7 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
   const [manualNostrOpen, setManualNostrOpen] = React.useState(false);
   const [manualNostrDraft, setManualNostrDraft] = React.useState('');
   const hasNip07 = typeof window !== 'undefined' && Boolean(window.nostr?.signEvent);
+  const preferredWalletPayout = walletPayoutXpub || connectedWallet?.address || null;
   return (
       <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] overflow-hidden">
         <div className="px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -223,10 +227,10 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
                     <label className="block text-sm font-medium text-[var(--hw-ink-muted)]">
                       BCH payout (private)
                     </label>
-                    {connectedWallet && payoutDraft !== connectedWallet.address && (
+                    {connectedWallet && payoutDraft !== preferredWalletPayout && preferredWalletPayout && (
                       <button
                         type="button"
-                        onClick={() => onPayoutChange(connectedWallet.address)}
+                        onClick={() => onPayoutChange(preferredWalletPayout)}
                         className="text-sm text-[var(--hw-accent)] hover:underline cursor-pointer"
                       >
                         Use connected wallet

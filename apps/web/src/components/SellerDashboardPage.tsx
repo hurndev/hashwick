@@ -17,6 +17,7 @@ import {
   Zap,
 } from 'lucide-react';
 import type { BrowserBchNetwork } from '@hashwick/contracts/browser';
+import { isValidHdXpub } from '@hashwick/contracts/browser';
 import {
   INDEXER_URL,
   toggleOutboundDaemonLive,
@@ -88,9 +89,13 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
   const [browserVault, setBrowserVault] = useState<SellerVault | null>(() => loadSellerVault());
   const [vaultSettingsOpen, setVaultSettingsOpen] = useState(false);
   const [vaultInitBusy, setVaultInitBusy] = useState(false);
-  const [payoutDraft, setPayoutDraft] = useState(
-    () => sellerPayoutDisplayValue(loadSellerVault()) || connectedWallet?.address || '',
-  );
+  const [payoutDraft, setPayoutDraft] = useState(() => {
+    const stored = sellerPayoutDisplayValue(loadSellerVault());
+    if (stored) return stored;
+    if (!connectedWallet) return '';
+    const xpub = bchWalletConnector.getReceiveXpub();
+    return xpub && isValidHdXpub(xpub) ? xpub : connectedWallet.address || '';
+  });
   const [creatorNameDraft, setCreatorNameDraft] = useState(
     () => loadSellerVault()?.creatorName || '',
   );
@@ -220,11 +225,21 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
       (entry) => entry.requestId === requestId && entry.action === action,
     );
 
+  const walletPayoutXpub = (() => {
+    if (!connectedWallet) return null;
+    const xpub = bchWalletConnector.getReceiveXpub();
+    return xpub && isValidHdXpub(xpub) ? xpub : null;
+  })();
+
   useEffect(() => {
-    if (connectedWallet?.address && !payoutDraft.trim()) {
-      setPayoutDraft(connectedWallet.address);
-    }
-  }, [connectedWallet?.address, payoutDraft]);
+    if (!connectedWallet) return;
+    const preferred = walletPayoutXpub ?? connectedWallet.address;
+    if (!preferred) return;
+    setPayoutDraft((current) => {
+      const trimmed = current.trim();
+      return !trimmed || trimmed === connectedWallet.address ? preferred : current;
+    });
+  }, [connectedWallet, walletPayoutXpub]);
 
   const handleCreateBrowserVault = async () => {
     if (!creatorNameDraft.trim()) {
@@ -237,7 +252,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
     try {
       const created = await ensureSellerVault({
         creatorName: creatorNameDraft,
-        payoutAddress: payoutDraft || connectedWallet?.address || '',
+        payoutAddress: payoutDraft || walletPayoutXpub || connectedWallet?.address || '',
       });
       setBrowserVault(created);
       setPayoutDraft(sellerPayoutDisplayValue(created));
@@ -469,6 +484,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
         domainBusy={domainBusy}
         wellKnownJson={wellKnownJson}
         connectedWallet={connectedWallet}
+        walletPayoutXpub={walletPayoutXpub}
         onOpenWalletConnect={onOpenWalletConnect}
         onToggleSettings={() => setVaultSettingsOpen((open) => !open)}
         onCreateVault={() => void handleCreateBrowserVault()}

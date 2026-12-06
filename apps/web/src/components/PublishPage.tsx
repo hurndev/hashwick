@@ -211,11 +211,22 @@ export const PublishPage: React.FC<PublishPageProps> = ({
     };
   }, [pricingMode]);
 
+  const walletPayoutXpub = (() => {
+    if (!connectedWallet) return null;
+    const xpub = bchWalletConnector.getReceiveXpub();
+    return xpub && isValidHdXpub(xpub) ? xpub : null;
+  })();
+
   useEffect(() => {
-    if (connectedWallet?.address && !payoutAddress.trim()) {
-      setPayoutAddress(connectedWallet.address);
-    }
-  }, [connectedWallet?.address, payoutAddress]);
+    if (!connectedWallet) return;
+    const preferred = walletPayoutXpub ?? connectedWallet.address;
+    if (!preferred) return;
+    setPayoutAddress((current) => {
+      const trimmed = current.trim();
+      // Fill when empty, or upgrade the static-address fallback to the wallet's private xpub.
+      return !trimmed || trimmed === connectedWallet.address ? preferred : current;
+    });
+  }, [connectedWallet, walletPayoutXpub]);
 
   useEffect(() => {
     if (submitted || isEditing) return;
@@ -726,15 +737,27 @@ export const PublishPage: React.FC<PublishPageProps> = ({
               </div>
 
               <div>
-                <label className="block text-sm font-medium text-[var(--hw-ink-muted)] mb-1.5">
-                  Your BCH payout <span className="font-normal text-[var(--hw-ink-faint)]">(xpub, tpub, or address{pricingMode !== 'free' ? '; required' : ''})</span>
-                </label>
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <label className="block text-sm font-medium text-[var(--hw-ink-muted)]">
+                    Your BCH payout <span className="font-normal text-[var(--hw-ink-faint)]">(xpub, tpub, or address{pricingMode !== 'free' ? '; required' : ''})</span>
+                  </label>
+                  {connectedWallet && (
+                    <button
+                      type="button"
+                      onClick={() => setPayoutAddress(walletPayoutXpub ?? connectedWallet.address)}
+                      className="text-sm font-medium text-[var(--hw-accent)] hover:underline cursor-pointer shrink-0"
+                    >
+                      Use connected wallet
+                    </button>
+                  )}
+                </div>
                 <input
                   type="text"
                   required={pricingMode !== 'free'}
                   value={payoutAddress}
                   onChange={(e) => setPayoutAddress(e.target.value)}
                   placeholder={
+                    walletPayoutXpub ||
                     connectedWallet?.address ||
                     'xpub... / tpub... (recommended) or bchtest:q...'
                   }
@@ -743,7 +766,9 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                 <p className="mt-1.5 text-sm text-[var(--hw-ink-faint)]">
                   {isValidHdXpub(payoutAddress)
                     ? 'A fresh payout address will be used for every sale. This is never shown publicly.'
-                    : 'Use an xpub or tpub for a fresh address per sale, or paste a BCH address. Never shown publicly.'}
+                    : walletPayoutXpub
+                      ? 'Use your connected wallet’s private xpub for a fresh address per sale.'
+                      : 'Use an xpub or tpub for a fresh address per sale, or paste a BCH address. Never shown publicly.'}
                 </p>
               </div>
 
