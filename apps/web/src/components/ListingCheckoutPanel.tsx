@@ -713,7 +713,7 @@ export const ListingCheckoutPanel: React.FC<ListingCheckoutPanelProps> = (props)
                         phase="decrypt"
                         processedBytes={decryptProgress.processedBytes}
                         totalBytes={decryptProgress.totalBytes}
-                        label="Verifying and decrypting chunk-by-chunk"
+                        label="Verifying and decrypting"
                       />
                     )}
                     {listing.randomSampling?.containerShellArtifactId && onDownloadContainer ? (

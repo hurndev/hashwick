@@ -119,7 +119,7 @@ export const PublishSummary: React.FC<PublishSummaryProps> = ({
           phase="encrypt"
           processedBytes={encryptionProgress.processedBytes}
           totalBytes={encryptionProgress.totalBytes}
-          label="Encrypting your file chunk-by-chunk"
+          label="Encrypting your files"
         />
       )}
 

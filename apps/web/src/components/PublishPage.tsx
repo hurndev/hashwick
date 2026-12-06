@@ -24,6 +24,7 @@ import {
   prepareListingRevisionFromBrowserVault,
   sellerPayoutDisplayValue,
   suggestArtifactLabel,
+  type BrowserPreparedListing,
   type BrowserSignedListing,
 } from '../lib/sellerVault';
 import { bchWalletConnector, type ConnectedWalletState } from '../lib/walletConnector';
@@ -49,6 +50,16 @@ interface PublishPageProps {
 const PUBLISH_CATEGORIES = LISTING_CATEGORIES;
 
 const PUBLISH_DRAFT_STORAGE_KEY = 'hashwick.publish-draft.v1';
+
+/**
+ * In-memory checkpoint of a fully encrypted/uploaded/signed listing. Kept when anchoring fails
+ * (for example an underfunded wallet) so retrying only needs a new anchor, not a re-encryption.
+ */
+interface PublishCheckpoint {
+  fingerprint: string;
+  prepared: BrowserPreparedListing;
+  anchor?: { anchorTxHex: string; anchorTxId: string };
+}
 
 interface PublishDraft {
   title: string;
@@ -190,6 +201,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
     totalBytes: number;
   } | null>(null);
   const [publishError, setPublishError] = useState<string | null>(null);
+  const [publishCheckpoint, setPublishCheckpoint] = useState<PublishCheckpoint | null>(null);
   const [livePublish, setLivePublish] = useState<{
     listingId?: string;
     revision?: number;
@@ -281,6 +293,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
     e.preventDefault();
     setWorking(true);
     setPublishError(null);
+    let preparedCheckpointReady = false;
     try {
       const cleanTitle = title.trim();
       const isFreeRelease = pricingMode === 'free';
@@ -454,70 +467,133 @@ export const PublishPage: React.FC<PublishPageProps> = ({
 
       // Path 1: Browser Seller Vault + Connected BCH Wallet (WizardConnect / WalletConnect — zero :4789 bridge!)
       if (liveMode && connectedWallet) {
-        setWorkingLabel('Encrypting & signing in WASM…');
         const effectivePayout = payoutAddress.trim() || connectedWallet.address;
         const vault = await ensureSellerVault({
           creatorName: cleanCreatorName,
           payoutAddress: effectivePayout,
         });
-        const prepared = await prepareListingFromBrowserVault({
-          vault,
+
+        // Reuse an already encrypted/uploaded/signed listing when nothing that affects the signed
+        // body has changed. This makes an underfunded wallet recoverable: top up, publish again,
+        // and only the anchor transaction is retried.
+        const fingerprint = JSON.stringify({
+          creatorId: vault.identity.creator_id,
+          creatorName: cleanCreatorName,
           title: cleanTitle,
           subtitle: subtitle.trim(),
           description: description.trim(),
           category,
-          priceSats,
-          allowPayWhatYouWant: !isFreeRelease && allowPayWhatYouWant,
           isFreeRelease,
+          priceSats,
           pricing: pricingSpec,
-          extraMirrors,
+          payWhatYouWant: !isFreeRelease && allowPayWhatYouWant,
+          mirrors: extraMirrors,
           autoSpeed,
-          typicalWaitLabel: isFreeRelease ? 'Free download' : manualTypicalWait,
+          wait: isFreeRelease ? 'Free download' : manualTypicalWait,
           refundTimeoutBlocks: effectiveRefundTimeoutBlocks,
-          fileName,
-          fileSource,
-          files: publishFiles,
-          randomSampling: randomSamplingSpec,
-          sourceFiles: randomSamplingSourceFiles,
-          onEncryptionProgress: setEncryptionProgress,
-          onUploadRetry: (retry) => {
-            const seconds = Math.max(1, Math.ceil(retry.delayMs / 1000));
-            setWorkingLabel(
-              retry.status === 429
-                ? `Storefront is limiting uploads — retrying in ${seconds}s…`
-                : `Upload interrupted — retrying in ${seconds}s…`,
-            );
-          },
-          cover: coverFile
-            ? {
-                bytes: new Uint8Array(await coverFile.arrayBuffer()),
-                mimeType: coverFile.type || 'image/jpeg',
-              }
+          payout: effectivePayout,
+          sampling: useRandomSampling
+            ? { count: randomSampleCount, spoiler: spoilerWindowPercent }
             : null,
-          payoutAddress: effectivePayout,
-          creatorName: cleanCreatorName,
+          files: selectedFiles.map((entry) => [
+            entry.file.name,
+            entry.file.size,
+            entry.file.lastModified,
+            entry.file.type,
+            entry.label,
+            entry.provableSample,
+          ]),
+          cover: coverFile
+            ? [coverFile.name, coverFile.size, coverFile.lastModified, coverFile.type]
+            : null,
         });
 
-        setWalletConfirmationPending(true);
-        setWorkingLabel(`Confirm in ${connectedWallet.walletName}…`);
-        const anchored = await bchWalletConnector.anchorListingWithConnectedWallet({
-          creatorIdPrefixHex: prepared.creatorIdPrefixHex,
-          listingSha256Hex: prepared.listingSha256,
-          listingTitle: cleanTitle,
-          storefrontFeeAddress:
-            indexerInfo?.policy === 'fee' ? indexerInfo.feeAddress : undefined,
-          storefrontFeeSats:
-            indexerInfo?.policy === 'fee' ? indexerInfo.minFeeSats : 0,
-        });
-        setWalletConfirmationPending(false);
+        const reusable =
+          publishCheckpoint && publishCheckpoint.fingerprint === fingerprint
+            ? publishCheckpoint
+            : null;
+
+        let prepared: BrowserPreparedListing;
+        let checkpoint: PublishCheckpoint;
+        if (reusable) {
+          prepared = reusable.prepared;
+          checkpoint = reusable;
+          preparedCheckpointReady = true;
+          setEncryptionProgress(null);
+          setWorkingLabel('Using the files you already encrypted…');
+        } else {
+          setWorkingLabel('Encrypting & signing in WASM…');
+          prepared = await prepareListingFromBrowserVault({
+            vault,
+            title: cleanTitle,
+            subtitle: subtitle.trim(),
+            description: description.trim(),
+            category,
+            priceSats,
+            allowPayWhatYouWant: !isFreeRelease && allowPayWhatYouWant,
+            isFreeRelease,
+            pricing: pricingSpec,
+            extraMirrors,
+            autoSpeed,
+            typicalWaitLabel: isFreeRelease ? 'Free download' : manualTypicalWait,
+            refundTimeoutBlocks: effectiveRefundTimeoutBlocks,
+            fileName,
+            fileSource,
+            files: publishFiles,
+            randomSampling: randomSamplingSpec,
+            sourceFiles: randomSamplingSourceFiles,
+            onEncryptionProgress: setEncryptionProgress,
+            onUploadRetry: (retry) => {
+              const seconds = Math.max(1, Math.ceil(retry.delayMs / 1000));
+              setWorkingLabel(
+                retry.status === 429
+                  ? `Storefront is limiting uploads — retrying in ${seconds}s…`
+                  : `Upload interrupted — retrying in ${seconds}s…`,
+              );
+            },
+            cover: coverFile
+              ? {
+                  bytes: new Uint8Array(await coverFile.arrayBuffer()),
+                  mimeType: coverFile.type || 'image/jpeg',
+                }
+              : null,
+            payoutAddress: effectivePayout,
+            creatorName: cleanCreatorName,
+          });
+          checkpoint = { fingerprint, prepared };
+          setPublishCheckpoint(checkpoint);
+          preparedCheckpointReady = true;
+        }
+
+        let anchor = checkpoint.anchor;
+        if (anchor) {
+          setWorkingLabel('Reusing the listing anchor you already approved…');
+        } else {
+          setWalletConfirmationPending(true);
+          setWorkingLabel(`Confirm in ${connectedWallet.walletName}…`);
+          const anchored = await bchWalletConnector.anchorListingWithConnectedWallet({
+            creatorIdPrefixHex: prepared.creatorIdPrefixHex,
+            listingSha256Hex: prepared.listingSha256,
+            listingTitle: cleanTitle,
+            storefrontFeeAddress:
+              indexerInfo?.policy === 'fee' ? indexerInfo.feeAddress : undefined,
+            storefrontFeeSats:
+              indexerInfo?.policy === 'fee' ? indexerInfo.minFeeSats : 0,
+          });
+          setWalletConfirmationPending(false);
+          anchor = { anchorTxHex: anchored.signedTransaction, anchorTxId: anchored.txid };
+          checkpoint = { ...checkpoint, anchor };
+          setPublishCheckpoint(checkpoint);
+        }
 
         setWorkingLabel('Submitting listing to storefront…');
         const submittedRes = await finalizeBrowserListingSubmission({
           vault,
           prepared,
-          anchorTxHex: anchored.signedTransaction,
-          anchorTxId: anchored.txid,
+          anchorTxHex: anchor.anchorTxHex,
+          anchorTxId: anchor.anchorTxId,
         });
+        setPublishCheckpoint(null);
 
         setLivePublish({
           listingId: submittedRes.listingId,
@@ -596,7 +672,12 @@ export const PublishPage: React.FC<PublishPageProps> = ({
       clearPublishDraft();
       setSubmitted(true);
     } catch (err) {
-      setPublishError(err instanceof Error ? err.message : String(err));
+      const message = err instanceof Error ? err.message : String(err);
+      setPublishError(
+        preparedCheckpointReady
+          ? `${message} Your files are already encrypted, so you can retry without re-encrypting.`
+          : message,
+      );
     } finally {
       setWorking(false);
       setWalletConfirmationPending(false);
@@ -623,6 +704,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
     setRandomSampleCount(3);
     setSpoilerWindowPercent(85);
     setCoverFile(null);
+    setPublishCheckpoint(null);
     setLivePublish(null);
     setPublishError(null);
     setSubmitted(false);
