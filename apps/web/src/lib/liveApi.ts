@@ -6,7 +6,7 @@ import {
   type BrowserBchNetwork,
 } from '@hashwick/contracts/browser';
 import type { CoverVariant, FreePreviewKind, Listing, SignedMediaSource } from '../data/catalog';
-import type { LiveSignedWrappedOffer } from './checkoutTypes';
+import type { LiveSignedDirectInvoice, LiveSignedWrappedOffer } from './checkoutTypes';
 import { estimateUsdFromBch, formatFileSize, formatRefundWindow, formatWaitBadge } from './format';
 import type { WasmSealedEnvelope } from './wasmCrypto';
 
@@ -54,6 +54,8 @@ export interface LivePurchaseRequest {
   creatorId: string;
   buyerKemPubkeyHex: string;
   purchaseMode: 'instant' | 'next-block' | 'manual';
+  quantity?: number;
+  requestKind?: 'escrow' | 'direct_invoice';
   offerDeadlineAt: string | null;
   status: LivePurchaseRequestStatus;
   offerId: string | null;
@@ -101,6 +103,7 @@ export interface LiveEscrowStatus {
 export interface LiveDefectReport {
   version: 1;
   listingId: string;
+  settlement?: 'escrow' | 'direct';
   escrowTxId: string;
   escrowVout: number;
   buyerBchPubkeyHex: string;
@@ -109,6 +112,7 @@ export interface LiveDefectReport {
   buyerSignatureHex: string;
   createdAt: string;
   signedOffer?: LiveSignedWrappedOffer;
+  signedInvoice?: LiveSignedDirectInvoice;
 }
 
 export interface RemoteSignedListingRow {
@@ -742,12 +746,23 @@ export async function createPurchaseRequestLive(
   buyerKemPubkeyHex: string,
   cancelToken: string,
   purchaseMode: 'instant' | 'next-block' | 'manual' = 'manual',
+  options?: {
+    quantity?: number;
+    requestKind?: 'escrow' | 'direct_invoice';
+  },
 ): Promise<{ request: LivePurchaseRequest; sellerOnline: boolean }> {
   const cancelTokenHash = await hashCancelToken(cancelToken);
   const res = await fetch(`${INDEXER_URL}/api/requests`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ listingId, buyerKemPubkeyHex, cancelTokenHash, purchaseMode }),
+    body: JSON.stringify({
+      listingId,
+      buyerKemPubkeyHex,
+      cancelTokenHash,
+      purchaseMode,
+      ...(options?.quantity && options.quantity > 1 ? { quantity: options.quantity } : {}),
+      ...(options?.requestKind ? { requestKind: options.requestKind } : {}),
+    }),
     signal: AbortSignal.timeout(10_000),
   });
   const json = (await res.json()) as {

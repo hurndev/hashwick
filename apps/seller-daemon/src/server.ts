@@ -128,10 +128,16 @@ export async function startSellerDaemon(
 
       // Phase 2: Buyer requests fresh per-buyer (h_t, e, pi_wrap), optionally sealed in ML-KEM-768
       if (req.method === 'POST' && path === '/purchase') {
-        const { listingId, buyerKemEncapsKeyHex, purchaseMode: requestedMode } = await readJson<{
+        const {
+          listingId,
+          buyerKemEncapsKeyHex,
+          purchaseMode: requestedMode,
+          quantity: requestedQuantity,
+        } = await readJson<{
           listingId: string;
           buyerKemEncapsKeyHex?: string;
           purchaseMode?: 'instant' | 'next-block' | 'manual';
+          quantity?: number;
         }>(req);
 
         const item = store.getCatalogItem(listingId);
@@ -140,6 +146,8 @@ export async function startSellerDaemon(
           return;
         }
 
+        const quantity = Math.max(1, Math.min(100, Math.floor(requestedQuantity ?? 1)));
+        const totalPriceSats = item.priceSats * quantity;
         const purchaseMode = requestedMode ?? item.fulfillmentMode;
         if (purchaseMode === 'instant' && item.fulfillmentMode !== 'instant') {
           sendJson(res, 409, { error: 'Instant fulfilment is not configured for this listing' });
@@ -171,7 +179,8 @@ export async function startSellerDaemon(
           piWrapHex: proven.pi_wrap_hex,
           sellerBchPubkeyHex: perOfferKey.publicKeyHex,
           payoutAddress: offerPayoutAddress,
-          priceSats: item.priceSats,
+          ...(quantity > 1 ? { quantity } : {}),
+          priceSats: totalPriceSats,
           purchaseMode,
           refundTimeoutBlocks,
           expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
@@ -195,7 +204,7 @@ export async function startSellerDaemon(
           preimageTHex: proven.preimage_t_hex,
           hashLockHex: proven.h_t_hex,
           wrappedKeyHex: proven.e_hex,
-          priceSats: item.priceSats,
+          priceSats: totalPriceSats,
           refundTimeoutBlocks,
           sellerBchPrivKeyHex: perOfferKey.privateKeyHex,
           sellerBchPubKeyHex: perOfferKey.publicKeyHex,

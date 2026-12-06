@@ -178,6 +178,10 @@ export function canonicalOfferBytesBrowser(body: unknown): Uint8Array {
   return new TextEncoder().encode(`hashwick:offer:v1\n${canonicalJson(body)}`);
 }
 
+export function canonicalDirectInvoiceBytesBrowser(body: unknown): Uint8Array {
+  return new TextEncoder().encode(`hashwick:direct-invoice:v1\n${canonicalJson(body)}`);
+}
+
 export function canonicalMailboxOfferSubmissionBytesBrowser(body: unknown): Uint8Array {
   return new TextEncoder().encode(`hashwick:mailbox-offer:v1\n${canonicalJson(body)}`);
 }
@@ -952,15 +956,8 @@ export async function approveRequestFromBrowserVault(
   }
 
   const purchaseMode = request.purchaseMode;
-  const refundTimeoutBlocks =
-    purchaseMode === 'instant' ? INSTANT_REFUND_TIMEOUT_BLOCKS : item.refundTimeoutBlocks;
-  const proven = await wasmCrypto.proveWrap(item.kMasterHex);
-  const offerId = generateUuid();
-  const perOfferKey = derivePerOfferSellerKeypairBrowser(
-    vaultWithKem.escrowClaimKey.privateKeyHex,
-    offerId,
-    network,
-  );
+  const quantity = Math.max(1, Math.min(100, Math.floor(request.quantity ?? 1)));
+  const totalPriceSats = item.priceSats * quantity;
   let offerPayoutAddress = vaultWithKem.payoutAddress.trim();
   let payoutIndex: number | undefined;
   let nextPayoutIndex = vaultWithKem.nextPayoutIndex ?? 0;
@@ -974,6 +971,79 @@ export async function approveRequestFromBrowserVault(
     nextPayoutIndex = payoutIndex + 1;
   }
 
+  // Existing-owner extra-copy direct invoice: skip pi_wrap & HashLockEscrow!
+  if (request.requestKind === 'direct_invoice') {
+    if (!offerPayoutAddress) {
+      throw new Error('Set a BCH payout xpub or address in your Seller Vault to issue direct invoices.');
+    }
+    const invoiceId = generateUuid();
+    const invoiceBody = {
+      version: 1 as const,
+      invoiceId,
+      listingId: item.listingId,
+      revision: item.revision,
+      quantity,
+      unitPriceSats: item.priceSats,
+      amountSats: totalPriceSats,
+      payoutAddress: offerPayoutAddress,
+      expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+    };
+    const { signature_hex: invSig } = await wasmCrypto.sign(
+      vaultWithKem.identity.public_key_hex,
+      vaultWithKem.identity.secret_key_hex,
+      canonicalDirectInvoiceBytesBrowser(invoiceBody),
+    );
+    const signedInvoice = {
+      body: invoiceBody,
+      creatorPublicKeyHex: vaultWithKem.identity.public_key_hex,
+      signatureHex: invSig,
+    };
+    const sealedOfferEnvelope = await wasmCrypto.sealEnvelope(
+      request.buyerKemPubkeyHex,
+      new TextEncoder().encode(JSON.stringify(signedInvoice)),
+    );
+    if (vaultWithKem.payoutXpub) {
+      saveSellerVault({ ...vaultWithKem, nextPayoutIndex });
+    }
+    const subBody = {
+      version: 1 as const,
+      requestId: request.requestId,
+      listingId: request.listingId,
+      offerId: invoiceId,
+      envelopeSha256: await sha256HexBrowser(canonicalJson(sealedOfferEnvelope)),
+    };
+    const { signature_hex: subSig } = await wasmCrypto.sign(
+      vaultWithKem.identity.public_key_hex,
+      vaultWithKem.identity.secret_key_hex,
+      canonicalMailboxOfferSubmissionBytesBrowser(subBody),
+    );
+    const res = await fetch(`${INDEXER_URL}/api/requests/${request.requestId}/offer`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        body: subBody,
+        sealedOfferEnvelope,
+        creatorPublicKeyHex: vaultWithKem.identity.public_key_hex,
+        signatureHex: subSig,
+      }),
+    });
+    const data = (await res.json()) as { request?: LivePurchaseRequest; error?: string };
+    if (!res.ok || !data.request) {
+      throw new Error(data.error ?? `Failed to post sealed direct invoice (${res.status})`);
+    }
+    return data.request;
+  }
+
+  const refundTimeoutBlocks =
+    purchaseMode === 'instant' ? INSTANT_REFUND_TIMEOUT_BLOCKS : item.refundTimeoutBlocks;
+  const proven = await wasmCrypto.proveWrap(item.kMasterHex);
+  const offerId = generateUuid();
+  const perOfferKey = derivePerOfferSellerKeypairBrowser(
+    vaultWithKem.escrowClaimKey.privateKeyHex,
+    offerId,
+    network,
+  );
+
   const offerBody = {
     version: 1 as const,
     offerId,
@@ -985,7 +1055,8 @@ export async function approveRequestFromBrowserVault(
     sellerBchPubkeyHex: perOfferKey.publicKeyHex,
     ...(offerPayoutAddress ? { payoutAddress: offerPayoutAddress } : {}),
     sellerKemPubkeyHex: vaultWithKem.kemKey!.encapsKeyHex,
-    priceSats: item.priceSats,
+    ...(quantity > 1 ? { quantity } : {}),
+    priceSats: totalPriceSats,
     purchaseMode,
     refundTimeoutBlocks,
     expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
@@ -1018,7 +1089,7 @@ export async function approveRequestFromBrowserVault(
     preimageTHex: proven.preimage_t_hex,
     hashLockHex: proven.h_t_hex,
     wrappedKeyHex: proven.e_hex,
-    priceSats: item.priceSats,
+    priceSats: totalPriceSats,
     refundTimeoutBlocks,
     sellerBchPrivKeyHex: perOfferKey.privateKeyHex,
     sellerBchPubKeyHex: perOfferKey.publicKeyHex,

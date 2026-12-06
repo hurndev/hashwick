@@ -16,9 +16,26 @@ export interface LiveSignedWrappedOffer {
     sellerBchPubkeyHex: string;
     payoutAddress?: string;
     sellerKemPubkeyHex?: string;
+    quantity?: number;
     priceSats: number;
     purchaseMode?: PurchaseMode;
     refundTimeoutBlocks: number;
+    expiresAt: string;
+  };
+  creatorPublicKeyHex: string;
+  signatureHex: string;
+}
+
+export interface LiveSignedDirectInvoice {
+  body: {
+    version: 1;
+    invoiceId: string;
+    listingId: string;
+    revision: number;
+    quantity: number;
+    unitPriceSats: number;
+    amountSats: number;
+    payoutAddress: string;
     expiresAt: string;
   };
   creatorPublicKeyHex: string;
@@ -33,6 +50,7 @@ export interface LiveSwapArtifacts {
   sellerKemPubkeyHex?: string;
   cancelTokenHex?: string;
   purchaseMode?: PurchaseMode;
+  quantity?: number;
   refundTimeoutBlocks?: number;
   offerId?: string;
   signedOffer?: LiveSignedWrappedOffer;

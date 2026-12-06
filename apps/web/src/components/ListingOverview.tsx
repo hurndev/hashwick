@@ -2,6 +2,7 @@ import React from 'react';
 import {
   AlertTriangle,
   Clock,
+  Copy,
   Download,
   Globe,
   Heart,
@@ -23,8 +24,12 @@ interface ListingOverviewProps {
   stage: CheckoutStage;
   isOwnListing: boolean;
   ownedSwapId: string | null;
+  purchaseQuantity: number;
+  onPurchaseQuantityChange: (qty: number) => void;
   showSupportPanel: boolean;
   onToggleSupportPanel: () => void;
+  showExtraCopiesPanel: boolean;
+  onToggleExtraCopiesPanel: () => void;
   onStartCheckout: (mode?: PurchaseMode) => void;
   onOpenSellerDash?: () => void;
   onOpenCreator?: (creatorId: string) => void;
@@ -38,8 +43,12 @@ export const ListingOverview: React.FC<ListingOverviewProps> = ({
   stage,
   isOwnListing,
   ownedSwapId,
+  purchaseQuantity,
+  onPurchaseQuantityChange,
   showSupportPanel,
   onToggleSupportPanel,
+  showExtraCopiesPanel,
+  onToggleExtraCopiesPanel,
   onStartCheckout,
   onOpenSellerDash,
   onOpenCreator,
@@ -181,6 +190,18 @@ export const ListingOverview: React.FC<ListingOverviewProps> = ({
                       <Download className="h-4 w-4" />
                       Download
                     </a>
+                    <button
+                      type="button"
+                      onClick={onToggleExtraCopiesPanel}
+                      className={`flex-1 sm:flex-none inline-flex items-center justify-center gap-2 rounded-xl px-4 py-3 text-sm font-semibold border transition-colors cursor-pointer ${
+                        showExtraCopiesPanel
+                          ? 'border-[var(--hw-accent)] bg-[var(--hw-accent-soft)] text-[var(--hw-accent)]'
+                          : 'border-[var(--hw-border-strong)] bg-[var(--hw-surface)] text-[var(--hw-ink)] hover:border-[var(--hw-accent)]'
+                      }`}
+                    >
+                      <Copy className="h-4 w-4" />
+                      Buy extra copies
+                    </button>
                     {(listing.tipAddress || listing.payoutAddress) && (
                       <button
                         type="button"
@@ -197,27 +218,60 @@ export const ListingOverview: React.FC<ListingOverviewProps> = ({
                     )}
                   </div>
                 ) : (
-                  <button
-                    onClick={() =>
-                      onStartCheckout(
-                        fulfillment.kind === 'manual' ? 'manual' : fulfillment.kind,
-                      )
-                    }
-                    className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-xl px-7 py-3.5 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] shadow-sm hover:bg-[var(--hw-accent-hover)] transition-colors cursor-pointer"
-                  >
-                    {fulfillment.kind === 'instant' ? (
-                      <Zap className="h-4 w-4" />
-                    ) : fulfillment.kind === 'next-block' ? (
-                      <Clock className="h-4 w-4" />
-                    ) : (
-                      <Lock className="h-4 w-4" />
-                    )}
-                    {fulfillment.kind === 'instant'
-                      ? 'Buy instantly'
-                      : fulfillment.kind === 'next-block'
-                        ? 'Buy now'
-                        : 'Request purchase'}
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
+                    <div
+                      className="inline-flex items-center rounded-xl border border-[var(--hw-border-strong)] bg-[var(--hw-surface)]"
+                      aria-label="Quantity"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onPurchaseQuantityChange(Math.max(1, purchaseQuantity - 1))}
+                        disabled={purchaseQuantity <= 1}
+                        className="px-3 py-3 text-sm font-bold text-[var(--hw-ink)] hover:text-[var(--hw-accent)] disabled:opacity-40 cursor-pointer"
+                        aria-label="Decrease quantity"
+                      >
+                        -
+                      </button>
+                      <span className="px-2.5 py-3 font-mono-code text-sm font-bold text-[var(--hw-ink)]">
+                        {purchaseQuantity}×
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => onPurchaseQuantityChange(Math.min(99, purchaseQuantity + 1))}
+                        className="px-3 py-3 text-sm font-bold text-[var(--hw-ink)] hover:text-[var(--hw-accent)] cursor-pointer"
+                        aria-label="Increase quantity"
+                      >
+                        +
+                      </button>
+                    </div>
+                    <button
+                      onClick={() =>
+                        onStartCheckout(
+                          fulfillment.kind === 'manual' ? 'manual' : fulfillment.kind,
+                        )
+                      }
+                      className="flex-1 sm:flex-none inline-flex items-center justify-center gap-2 rounded-xl px-7 py-3.5 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] shadow-sm hover:bg-[var(--hw-accent-hover)] transition-colors cursor-pointer"
+                    >
+                      {fulfillment.kind === 'instant' ? (
+                        <Zap className="h-4 w-4" />
+                      ) : fulfillment.kind === 'next-block' ? (
+                        <Clock className="h-4 w-4" />
+                      ) : (
+                        <Lock className="h-4 w-4" />
+                      )}
+                      {fulfillment.kind === 'instant'
+                        ? purchaseQuantity > 1
+                          ? `Buy ${purchaseQuantity}× instantly`
+                          : 'Buy instantly'
+                        : fulfillment.kind === 'next-block'
+                          ? purchaseQuantity > 1
+                            ? `Buy ${purchaseQuantity}× now`
+                            : 'Buy now'
+                          : purchaseQuantity > 1
+                            ? `Request ${purchaseQuantity} copies`
+                            : 'Request purchase'}
+                    </button>
+                  </div>
                 ))}
             </div>
           </div>

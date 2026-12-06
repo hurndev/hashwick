@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { NetworkProvider } from 'cashscript';
 import {
+  canonicalDirectInvoiceBytes,
   canonicalHeartbeatBytes,
   canonicalJson,
   canonicalMailboxClaimSubmissionBytes,
@@ -10,11 +11,13 @@ import {
   pqCrypto,
   sha256Hex,
   type ClaimedEscrowNotice,
+  type DirectPaymentInvoiceBody,
   type FundedEscrowNotice,
   type MailboxClaimSubmissionBody,
   type MailboxOfferSubmissionBody,
   type PurchaseRequestRecord,
   type SellerHeartbeatBody,
+  type SignedDirectPaymentInvoice,
   type SignedMailboxClaimSubmission,
   type SignedMailboxOfferSubmission,
   type SignedSellerHeartbeat,
@@ -171,23 +174,84 @@ export class OutboundSellerWorker {
       throw new Error(`Listing "${request.listingId}" master key not found on this seller device`);
     }
 
-    const purchaseMode = request.purchaseMode;
-    const refundTimeoutBlocks =
-      purchaseMode === 'instant' ? INSTANT_REFUND_TIMEOUT_BLOCKS : item.refundTimeoutBlocks;
-    const proven = await pqCrypto.proveWrap({ kMasterHex: item.kMasterHex });
-    const offerId = randomUUID();
+    const quantity = Math.max(1, Math.min(100, Math.floor(request.quantity ?? 1)));
+    const totalPriceSats = item.priceSats * quantity;
     const network: BchNetwork = this.opts.network ?? 'chipnet';
-    const perOfferKey = derivePerOfferSellerKeypair(
-      this.opts.sellerBchPrivateKeyHex,
-      offerId,
-      network,
-    );
     let offerPayoutAddress = this.opts.payoutAddress;
     let payoutIndex: number | null = null;
     if (this.opts.payoutXpub && isValidHdXpub(this.opts.payoutXpub)) {
       payoutIndex = this.opts.store.allocatePayoutIndex();
       offerPayoutAddress = derivePayoutAddressFromXpub(this.opts.payoutXpub, payoutIndex, network);
     }
+
+    // Direct extra-copy invoice path (existing owners already hold K_master -> skip pi_wrap & escrow!)
+    if (request.requestKind === 'direct_invoice') {
+      const invoiceId = randomUUID();
+      const invoiceBody: DirectPaymentInvoiceBody = {
+        version: 1,
+        invoiceId,
+        listingId: item.listingId,
+        revision: item.revision,
+        quantity,
+        unitPriceSats: item.priceSats,
+        amountSats: totalPriceSats,
+        payoutAddress: offerPayoutAddress,
+        expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+      };
+      const { signature_hex: invSig } = await pqCrypto.sign(
+        this.opts.creatorPublicKeyHex,
+        this.opts.creatorSecretKeyHex,
+        canonicalDirectInvoiceBytes(invoiceBody),
+      );
+      const signedInvoice: SignedDirectPaymentInvoice = {
+        body: invoiceBody,
+        creatorPublicKeyHex: this.opts.creatorPublicKeyHex,
+        signatureHex: invSig,
+      };
+      const sealedOfferEnvelope = await pqCrypto.sealEnvelope(
+        request.buyerKemPubkeyHex,
+        Buffer.from(JSON.stringify(signedInvoice), 'utf8'),
+      );
+      const subBody: MailboxOfferSubmissionBody = {
+        version: 1,
+        requestId: request.requestId,
+        listingId: request.listingId,
+        offerId: invoiceId,
+        envelopeSha256: sha256Hex(canonicalJson(sealedOfferEnvelope)),
+      };
+      const { signature_hex: subSig } = await pqCrypto.sign(
+        this.opts.creatorPublicKeyHex,
+        this.opts.creatorSecretKeyHex,
+        canonicalMailboxOfferSubmissionBytes(subBody),
+      );
+      const submission: SignedMailboxOfferSubmission = {
+        body: subBody,
+        sealedOfferEnvelope,
+        creatorPublicKeyHex: this.opts.creatorPublicKeyHex,
+        signatureHex: subSig,
+      };
+      const res = await fetch(`${this.opts.indexerUrl}/api/requests/${request.requestId}/offer`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(submission),
+      });
+      const data = (await res.json()) as { request?: PurchaseRequestRecord; error?: string };
+      if (!res.ok || !data.request) {
+        throw new Error(data.error ?? `Failed to submit sealed direct invoice (${res.status})`);
+      }
+      return data.request;
+    }
+
+    const purchaseMode = request.purchaseMode;
+    const refundTimeoutBlocks =
+      purchaseMode === 'instant' ? INSTANT_REFUND_TIMEOUT_BLOCKS : item.refundTimeoutBlocks;
+    const proven = await pqCrypto.proveWrap({ kMasterHex: item.kMasterHex });
+    const offerId = randomUUID();
+    const perOfferKey = derivePerOfferSellerKeypair(
+      this.opts.sellerBchPrivateKeyHex,
+      offerId,
+      network,
+    );
     const offerBody: WrappedOfferBody = {
       version: 1,
       offerId,
@@ -201,7 +265,8 @@ export class OutboundSellerWorker {
       ...(this.opts.sellerKemEncapsKeyHex
         ? { sellerKemPubkeyHex: this.opts.sellerKemEncapsKeyHex }
         : {}),
-      priceSats: item.priceSats,
+      ...(quantity > 1 ? { quantity } : {}),
+      priceSats: totalPriceSats,
       purchaseMode,
       refundTimeoutBlocks,
       expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
@@ -232,7 +297,7 @@ export class OutboundSellerWorker {
       preimageTHex: proven.preimage_t_hex,
       hashLockHex: proven.h_t_hex,
       wrappedKeyHex: proven.e_hex,
-      priceSats: item.priceSats,
+      priceSats: totalPriceSats,
       refundTimeoutBlocks,
       sellerBchPrivKeyHex: perOfferKey.privateKeyHex,
       sellerBchPubKeyHex: perOfferKey.publicKeyHex,

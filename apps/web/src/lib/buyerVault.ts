@@ -1,7 +1,7 @@
 // Browser-native self-custodial buyer vault, secp256k1 key derivation, and swap recovery store.
 // Zero external dependencies; keys stay in browser localStorage and portable JSON recovery receipts.
 
-import type { LiveSignedWrappedOffer } from './checkoutTypes';
+import type { LiveSignedDirectInvoice, LiveSignedWrappedOffer } from './checkoutTypes';
 
 const VAULT_STORAGE_KEY = 'hashwick.buyer.vault.v1';
 
@@ -156,7 +156,12 @@ export interface StoredBuyerSwap {
   listingId: string;
   listingTitle: string;
   creatorName: string;
+  creatorId?: string;
   category: string;
+  /** Number of copies/licenses purchased (default 1). */
+  quantity?: number;
+  /** Settlement path: atomic escrow (default) or direct extra-copy invoice. */
+  settlement?: 'escrow' | 'direct';
   priceSats: number;
   priceBch: number;
   fulfillmentKind: 'instant' | 'next-block' | 'manual';
@@ -168,6 +173,10 @@ export interface StoredBuyerSwap {
   offerId: string;
   /** Creator-signed wrapped offer kept locally for dispute-only PoP disclosure. */
   signedOffer?: LiveSignedWrappedOffer;
+  /** Creator-signed direct invoice for extra-copy purchases. */
+  signedInvoice?: LiveSignedDirectInvoice;
+  /** Unwrapped K_master saved locally once unlocked so `.hashwick-receipt` is self-contained. */
+  kMasterHex?: string;
   orderId?: string;
   daemonEndpoint: string | null;
   escrowAddress: string;
@@ -273,25 +282,109 @@ export function removeBuyerSwap(id: string): BuyerVault {
   return vault;
 }
 
+export interface PortableHashwickReceipt {
+  schema: 'hashwick.receipt.v1';
+  settlement: 'escrow' | 'direct';
+  listingId: string;
+  listingTitle: string;
+  creatorId: string;
+  creatorName: string;
+  quantity: number;
+  unitPriceSats: number;
+  amountSats: number;
+  txid: string;
+  vout: number;
+  kMasterHex?: string;
+  hMasterHex: string;
+  mirrors: string[];
+  signedOffer?: LiveSignedWrappedOffer;
+  signedInvoice?: LiveSignedDirectInvoice;
+  createdAt: string;
+  /** Optional embedded swap recovery details for full vault restoration. */
+  swap?: StoredBuyerSwap;
+}
+
+/** Export a unified `.hashwick-receipt` JSON covering both escrow and direct extra-copy purchases. */
+export function exportHashwickReceiptJson(swap: StoredBuyerSwap): string {
+  const quantity = Math.max(1, swap.quantity ?? 1);
+  const receipt: PortableHashwickReceipt = {
+    schema: 'hashwick.receipt.v1',
+    settlement: swap.settlement ?? (swap.signedInvoice ? 'direct' : 'escrow'),
+    listingId: swap.listingId,
+    listingTitle: swap.listingTitle,
+    creatorId: swap.creatorId ?? '',
+    creatorName: swap.creatorName,
+    quantity,
+    unitPriceSats: Math.round(swap.priceSats / quantity),
+    amountSats: swap.priceSats,
+    txid: swap.fundTxId ?? swap.claimTxId ?? '',
+    vout: swap.fundVout ?? 0,
+    ...(swap.kMasterHex ? { kMasterHex: swap.kMasterHex } : {}),
+    hMasterHex: swap.hMasterHex,
+    mirrors: swap.ciphertextUrl ? [swap.ciphertextUrl] : [],
+    ...(swap.signedOffer ? { signedOffer: swap.signedOffer } : {}),
+    ...(swap.signedInvoice ? { signedInvoice: swap.signedInvoice } : {}),
+    createdAt: swap.createdAt,
+    swap,
+  };
+  return JSON.stringify(receipt, null, 2);
+}
+
 export function exportRecoveryReceiptJson(swap: StoredBuyerSwap): string {
-  return JSON.stringify(
-    {
-      schema: 'hashwick.recovery.v1',
-      exportedAt: new Date().toISOString(),
-      warning:
-        'Keep this file private: buyerPrivKeyHex allows claiming your unilateral BCH refund after refundTimeoutBlocks if the seller never claims.',
-      swap,
-    },
-    null,
-    2,
-  );
+  return exportHashwickReceiptJson(swap);
 }
 
 export function importRecoveryReceiptJson(rawText: string): StoredBuyerSwap {
-  const parsed = JSON.parse(rawText) as { schema?: string; swap?: StoredBuyerSwap };
+  const parsed = JSON.parse(rawText) as {
+    schema?: string;
+    swap?: StoredBuyerSwap;
+  } & Partial<PortableHashwickReceipt>;
   const swap = parsed.swap ?? (parsed as unknown as StoredBuyerSwap);
-  if (!swap?.escrowAddress || !swap?.hashLockHex || !swap?.buyerPrivKeyHex || !swap?.sellerPubKeyHex) {
-    throw new Error('Invalid Hashwick recovery receipt file');
+  if (parsed.schema === 'hashwick.receipt.v1' && !parsed.swap && parsed.listingId) {
+    const imported: StoredBuyerSwap = {
+      id: parsed.txid || `${parsed.listingId}-${Date.now()}`,
+      listingId: parsed.listingId,
+      listingTitle: parsed.listingTitle || parsed.listingId,
+      creatorId: parsed.creatorId,
+      creatorName: parsed.creatorName || 'Creator',
+      category: 'Other',
+      quantity: parsed.quantity ?? 1,
+      settlement: parsed.settlement ?? 'escrow',
+      priceSats: parsed.amountSats ?? 0,
+      priceBch: Number(((parsed.amountSats ?? 0) / 1e8).toFixed(8)),
+      fulfillmentKind: 'manual',
+      offerId: parsed.signedOffer?.body.offerId ?? parsed.signedInvoice?.body.invoiceId ?? '',
+      signedOffer: parsed.signedOffer,
+      signedInvoice: parsed.signedInvoice,
+      kMasterHex: parsed.kMasterHex,
+      daemonEndpoint: null,
+      escrowAddress: '',
+      buyerPrivKeyHex: '',
+      buyerPubKeyHex: '',
+      sellerPubKeyHex: parsed.signedOffer?.body.sellerBchPubkeyHex ?? '',
+      hashLockHex: parsed.signedOffer?.body.hashLockHex ?? '',
+      wrappedKeyHex: parsed.signedOffer?.body.wrappedKeyHex ?? '',
+      hMasterHex: parsed.hMasterHex ?? '',
+      refundTimeoutBlocks: parsed.signedOffer?.body.refundTimeoutBlocks ?? 0,
+      ciphertextUrl: parsed.mirrors?.[0] ?? '',
+      ciphertextSha256: '',
+      fileSize: '',
+      formatSummary: '',
+      fundTxId: parsed.txid,
+      fundVout: parsed.vout ?? 0,
+      status: parsed.kMasterHex || parsed.settlement === 'direct' ? 'unlocked' : 'settling',
+      createdAt: parsed.createdAt ?? new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    upsertBuyerSwap(imported);
+    return imported;
+  }
+  if (
+    !swap?.listingId ||
+    (swap.settlement !== 'direct' &&
+      (!swap?.escrowAddress || !swap?.hashLockHex || !swap?.buyerPrivKeyHex || !swap?.sellerPubKeyHex))
+  ) {
+    throw new Error('Invalid Hashwick receipt or recovery file');
   }
   const normalized: StoredBuyerSwap = {
     ...swap,

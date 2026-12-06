@@ -3,6 +3,7 @@ import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import {
+  canonicalDirectInvoiceBytes,
   canonicalDomainVerificationBytes,
   canonicalHeartbeatBytes,
   canonicalJson,
@@ -16,6 +17,7 @@ import {
   sha256Hex,
   type IndexerInfo,
   type ProofOfPurchaseReport,
+  type PurchaseRequestKind,
   type PurchaseRequestRecord,
   type PurchaseRequestStatus,
   type SealedEnvelope,
@@ -812,13 +814,21 @@ export async function startIndexerServer(
           return;
         }
         const raw = await readBody(req, 64 * 1024);
-        const { listingId, buyerKemPubkeyHex, cancelTokenHash, purchaseMode: requestedMode } =
-          JSON.parse(raw.toString('utf8')) as {
-            listingId: string;
-            buyerKemPubkeyHex: string;
-            cancelTokenHash?: string;
-            purchaseMode?: 'instant' | 'next-block' | 'manual';
-          };
+        const {
+          listingId,
+          buyerKemPubkeyHex,
+          cancelTokenHash,
+          purchaseMode: requestedMode,
+          quantity: requestedQuantity,
+          requestKind: requestedKind,
+        } = JSON.parse(raw.toString('utf8')) as {
+          listingId: string;
+          buyerKemPubkeyHex: string;
+          cancelTokenHash?: string;
+          purchaseMode?: 'instant' | 'next-block' | 'manual';
+          quantity?: number;
+          requestKind?: PurchaseRequestKind;
+        };
         if (!listingId || !buyerKemPubkeyHex || !/^[0-9a-f]+$/i.test(buyerKemPubkeyHex)) {
           sendJson(res, 400, { error: 'listingId and valid hex buyerKemPubkeyHex required' });
           return;
@@ -827,6 +837,21 @@ export async function startIndexerServer(
           sendJson(res, 400, { error: 'cancelTokenHash must be a SHA-256 hex digest' });
           return;
         }
+        const quantity =
+          requestedQuantity === undefined ? 1 : Number(requestedQuantity);
+        if (!Number.isInteger(quantity) || quantity < 1 || quantity > 100) {
+          sendJson(res, 400, { error: 'quantity must be an integer between 1 and 100' });
+          return;
+        }
+        if (
+          requestedKind !== undefined &&
+          requestedKind !== 'escrow' &&
+          requestedKind !== 'direct_invoice'
+        ) {
+          sendJson(res, 400, { error: 'requestKind must be escrow or direct_invoice' });
+          return;
+        }
+        const requestKind: PurchaseRequestKind = requestedKind ?? 'escrow';
         const listing = store.getListing(listingId);
         if (!listing) {
           sendJson(res, 404, { error: 'Listing not found' });
@@ -857,6 +882,8 @@ export async function startIndexerServer(
           buyerKemPubkeyHex: buyerKemPubkeyHex.toLowerCase(),
           cancelTokenHash: cancelTokenHash?.toLowerCase(),
           purchaseMode,
+          quantity,
+          requestKind,
           offerDeadlineAt:
             purchaseMode === 'instant'
               ? new Date(Date.now() + INSTANT_OFFER_TIMEOUT_MS).toISOString()
@@ -1216,14 +1243,48 @@ export async function startIndexerServer(
           sendJson(res, 404, { error: 'Listing not found for defect report' });
           return;
         }
-        if (!listing.signedListing.body.sellerBchPubkeyHex && !report.signedOffer) {
+        if (
+          !listing.signedListing.body.sellerBchPubkeyHex &&
+          !report.signedOffer &&
+          !report.signedInvoice
+        ) {
           sendJson(res, 400, {
             error:
-              'This privacy-preserving listing requires attaching the creator-signed offer (signedOffer) to prove escrow ownership.',
+              'This privacy-preserving listing requires attaching the creator-signed offer (signedOffer) or direct invoice (signedInvoice) to prove purchase ownership.',
           });
           return;
         }
-        if (report.signedOffer) {
+        if (report.signedInvoice) {
+          const invoice = report.signedInvoice;
+          if (
+            !invoice.body ||
+            !invoice.creatorPublicKeyHex ||
+            !invoice.signatureHex ||
+            invoice.body.listingId !== report.listingId
+          ) {
+            sendJson(res, 400, { error: 'Invalid signedInvoice attached to defect report' });
+            return;
+          }
+          if (invoice.creatorPublicKeyHex !== listing.signedListing.creatorPublicKeyHex) {
+            sendJson(res, 403, { error: 'signedInvoice creator key does not match listing creator' });
+            return;
+          }
+          if (invoice.body.amountSats < listing.signedListing.body.priceSats) {
+            sendJson(res, 400, {
+              error: 'Direct invoice amount is less than the listing price',
+            });
+            return;
+          }
+          const invSig = await pqCrypto.verifySignature(
+            invoice.creatorPublicKeyHex,
+            canonicalDirectInvoiceBytes(invoice.body),
+            invoice.signatureHex,
+          );
+          if (!invSig.valid || invSig.creator_id !== listing.creatorId) {
+            sendJson(res, 403, { error: 'Invalid ML-DSA-65 signature on attached signedInvoice' });
+            return;
+          }
+        } else if (report.signedOffer) {
           const offer = report.signedOffer;
           if (
             !offer.body ||

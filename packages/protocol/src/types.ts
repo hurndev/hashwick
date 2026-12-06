@@ -130,6 +130,8 @@ export interface WrappedOfferBody {
   payoutAddress?: string;
   /** Seller's ML-KEM-768 encapsulation key for encrypting the buyer's funding notice. */
   sellerKemPubkeyHex?: string;
+  /** Number of copies/licenses purchased in this offer (default 1). */
+  quantity?: number;
   priceSats: number;
   /** Optional only for backwards compatibility with offers signed before purchase modes. */
   purchaseMode?: FulfillmentMode;
@@ -141,6 +143,49 @@ export interface SignedWrappedOffer {
   body: WrappedOfferBody;
   creatorPublicKeyHex: string;
   signatureHex: string;
+}
+
+/**
+ * Lightweight creator-signed invoice for buying additional copies/seats when the buyer
+ * already owns `K_master` (skips `pi_wrap` and `HashLockEscrow` — settles in 1 direct BCH tx).
+ */
+export interface DirectPaymentInvoiceBody {
+  version: 1;
+  invoiceId: string;
+  listingId: string;
+  revision: number;
+  quantity: number;
+  unitPriceSats: number;
+  amountSats: number;
+  payoutAddress: string;
+  expiresAt: string;
+}
+
+export interface SignedDirectPaymentInvoice {
+  body: DirectPaymentInvoiceBody;
+  creatorPublicKeyHex: string;
+  signatureHex: string;
+}
+
+/** Unified portable `.hashwick-receipt` format for both atomic escrow and direct extra-copy purchases. */
+export interface HashwickReceipt {
+  schema: 'hashwick.receipt.v1';
+  settlement: 'escrow' | 'direct';
+  listingId: string;
+  listingTitle: string;
+  creatorId: string;
+  creatorName: string;
+  quantity: number;
+  unitPriceSats: number;
+  amountSats: number;
+  txid: string;
+  vout: number;
+  kMasterHex?: string;
+  hMasterHex: string;
+  mirrors: string[];
+  signedOffer?: SignedWrappedOffer;
+  signedInvoice?: SignedDirectPaymentInvoice;
+  createdAt: string;
 }
 
 /**
@@ -177,6 +222,8 @@ export interface IndexerInfo {
 export interface ProofOfPurchaseReport {
   version: 1;
   listingId: string;
+  /** Settlement path: atomic escrow (default) or direct extra-copy invoice. */
+  settlement?: 'escrow' | 'direct';
   escrowTxId: string;
   escrowVout: number;
   buyerBchPubkeyHex: string;
@@ -190,6 +237,11 @@ export interface ProofOfPurchaseReport {
    * ephemeral per-offer sellerBchPubkeyHex and hashLockHex belonged to this listing.
    */
   signedOffer?: SignedWrappedOffer;
+  /**
+   * Dispute-only disclosure for direct extra-copy purchases: creator's ML-DSA-65 signed
+   * DirectPaymentInvoice proving the direct txid paid at least the listing price.
+   */
+  signedInvoice?: SignedDirectPaymentInvoice;
 }
 
 /** Plaintext funding details sealed inside `sealedFundingEnvelope` to the seller's ML-KEM-768 key. */
@@ -230,6 +282,8 @@ export type PurchaseRequestStatus =
  * The indexer NEVER sees plaintext wrapped keys (`e`), `k_master`, or on-chain escrow txids —
  * only opaque `ML-KEM-768` envelopes addressed between buyer and seller.
  */
+export type PurchaseRequestKind = 'escrow' | 'direct_invoice';
+
 export interface PurchaseRequestRecord {
   requestId: string;
   listingId: string;
@@ -237,6 +291,10 @@ export interface PurchaseRequestRecord {
   buyerKemPubkeyHex: string;
   /** Defaults to manual for requests created before purchase-specific modes. */
   purchaseMode: FulfillmentMode;
+  /** Number of copies/licenses requested (default 1). */
+  quantity?: number;
+  /** 'escrow' for standard atomic key swap; 'direct_invoice' for existing owners buying extra copies. */
+  requestKind?: PurchaseRequestKind;
   /** Instant offers must arrive before this pre-funding deadline; null for manual requests. */
   offerDeadlineAt: string | null;
   status: PurchaseRequestStatus;

@@ -4,6 +4,7 @@ import { dirname } from 'node:path';
 import type {
   FulfillmentMode,
   ProofOfPurchaseReport,
+  PurchaseRequestKind,
   PurchaseRequestRecord,
   PurchaseRequestStatus,
   SealedEnvelope,
@@ -65,6 +66,8 @@ export class IndexerStore {
         buyer_kem_pubkey_hex TEXT NOT NULL,
         cancel_token_hash TEXT,
         purchase_mode TEXT NOT NULL DEFAULT 'manual',
+        quantity INTEGER NOT NULL DEFAULT 1,
+        request_kind TEXT NOT NULL DEFAULT 'escrow',
         offer_deadline_at TEXT,
         status TEXT NOT NULL,
         offer_id TEXT,
@@ -126,6 +129,14 @@ export class IndexerStore {
     }
     if (!requestColumns.some((column) => column.name === 'sealed_claim_json')) {
       this.db.exec(`ALTER TABLE purchase_requests ADD COLUMN sealed_claim_json TEXT`);
+    }
+    if (!requestColumns.some((column) => column.name === 'quantity')) {
+      this.db.exec(`ALTER TABLE purchase_requests ADD COLUMN quantity INTEGER NOT NULL DEFAULT 1`);
+    }
+    if (!requestColumns.some((column) => column.name === 'request_kind')) {
+      this.db.exec(
+        `ALTER TABLE purchase_requests ADD COLUMN request_kind TEXT NOT NULL DEFAULT 'escrow'`,
+      );
     }
   }
 
@@ -311,15 +322,20 @@ export class IndexerStore {
     buyerKemPubkeyHex: string;
     cancelTokenHash?: string;
     purchaseMode: FulfillmentMode;
+    quantity?: number;
+    requestKind?: PurchaseRequestKind;
     offerDeadlineAt: string | null;
   }): PurchaseRequestRecord {
     const now = new Date().toISOString();
+    const quantity = Math.max(1, Math.min(100, Math.floor(params.quantity ?? 1)));
+    const requestKind: PurchaseRequestKind =
+      params.requestKind === 'direct_invoice' ? 'direct_invoice' : 'escrow';
     this.db
       .prepare(
         `INSERT INTO purchase_requests (
           request_id, listing_id, creator_id, buyer_kem_pubkey_hex, cancel_token_hash,
-          purchase_mode, offer_deadline_at, status, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'requested', ?, ?)`,
+          purchase_mode, quantity, request_kind, offer_deadline_at, status, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'requested', ?, ?)`,
       )
       .run(
         params.requestId,
@@ -328,6 +344,8 @@ export class IndexerStore {
         params.buyerKemPubkeyHex,
         params.cancelTokenHash ?? null,
         params.purchaseMode,
+        quantity,
+        requestKind,
         params.offerDeadlineAt,
         now,
         now,
@@ -614,6 +632,10 @@ export class IndexerStore {
         row.purchase_mode === 'instant' || row.purchase_mode === 'next-block'
           ? (String(row.purchase_mode) as FulfillmentMode)
           : 'manual',
+      quantity:
+        row.quantity !== null && row.quantity !== undefined ? Math.max(1, Number(row.quantity)) : 1,
+      requestKind:
+        row.request_kind === 'direct_invoice' ? 'direct_invoice' : 'escrow',
       offerDeadlineAt: row.offer_deadline_at ? String(row.offer_deadline_at) : null,
       status: String(row.status) as PurchaseRequestStatus,
       offerId: row.offer_id ? String(row.offer_id) : null,

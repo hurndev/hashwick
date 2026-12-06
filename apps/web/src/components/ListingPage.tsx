@@ -62,6 +62,7 @@ import {
 import { ListingOverview } from './ListingOverview';
 import { ListingAbout } from './ListingAbout';
 import { ListingCheckoutPanel } from './ListingCheckoutPanel';
+import { DirectExtraCopiesPanel } from './DirectExtraCopiesPanel';
 import { DirectSupportPanel } from './DirectSupportPanel';
 import { downloadBlob, downloadJsonFile } from '../lib/download';
 
@@ -115,6 +116,8 @@ export const ListingPage: React.FC<ListingPageProps> = ({
   const [instantFailureReason, setInstantFailureReason] =
     useState<InstantFailureReason>(null);
   const [showSupportPanel, setShowSupportPanel] = useState(false);
+  const [showExtraCopiesPanel, setShowExtraCopiesPanel] = useState(false);
+  const [purchaseQuantity, setPurchaseQuantity] = useState(1);
   const [transactionReview, setTransactionReview] = useState<WalletTransactionReview | null>(null);
   const [reviewBusy, setReviewBusy] = useState(false);
   const [waitingConfirmReason, setWaitingConfirmReason] = useState<string | null>(
@@ -203,10 +206,13 @@ export const ListingPage: React.FC<ListingPageProps> = ({
         id: swapKey,
         listingId: listing.id,
         listingTitle: listing.title,
+        creatorId: listing.creatorId,
         creatorName: listing.creatorName,
         category: listing.category,
-        priceSats: Math.round(listing.priceBch * 1e8),
-        priceBch: listing.priceBch,
+        quantity: swap.quantity ?? 1,
+        settlement: 'escrow',
+        priceSats: Math.round(listing.priceBch * 1e8) * Math.max(1, swap.quantity ?? 1),
+        priceBch: Number((listing.priceBch * Math.max(1, swap.quantity ?? 1)).toFixed(8)),
         fulfillmentKind: swap.purchaseMode ?? fulfillment.kind,
         requestId: swap.requestId,
         buyerKemEncapsKeyHex: swap.buyerKemEncapsKeyHex,
@@ -215,6 +221,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
         cancelTokenHex: swap.cancelTokenHex,
         offerId: swap.offerId ?? '',
         signedOffer: swap.signedOffer ?? existing?.signedOffer,
+        kMasterHex: swap.kMasterHex ?? existing?.kMasterHex,
         daemonEndpoint: null,
         escrowAddress: swap.escrowAddress,
         buyerPrivKeyHex: swap.buyerPrivkeyHex ?? '',
@@ -275,6 +282,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
           sellerBchPubkeyHex: string;
           payoutAddress?: string;
           sellerKemPubkeyHex?: string;
+          quantity?: number;
           priceSats: number;
           purchaseMode?: PurchaseMode;
           refundTimeoutBlocks: number;
@@ -295,8 +303,13 @@ export const ListingPage: React.FC<ListingPageProps> = ({
       ) {
         throw new Error('Instant offer did not use the required 2-block refund timeout.');
       }
-      if (signedOffer.body.priceSats !== Math.round(listing.priceBch * 1e8)) {
-        throw new Error('Seller offer price does not match the listing.');
+      const expectedQty = Math.max(1, req.quantity ?? 1);
+      const offeredQty = Math.max(1, signedOffer.body.quantity ?? 1);
+      if (offeredQty !== expectedQty) {
+        throw new Error(`Seller offered ${offeredQty} copies instead of requested ${expectedQty}.`);
+      }
+      if (signedOffer.body.priceSats !== Math.round(listing.priceBch * 1e8) * expectedQty) {
+        throw new Error('Seller offer price does not match the listing total.');
       }
 
       const t0 = performance.now();
@@ -331,6 +344,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
         sellerKemPubkeyHex: signedOffer.body.sellerKemPubkeyHex ?? listing.sellerKemPubkeyHex,
         cancelTokenHex,
         purchaseMode: req.purchaseMode,
+        quantity: expectedQty,
         refundTimeoutBlocks: signedOffer.body.refundTimeoutBlocks,
         offerId: signedOffer.body.offerId,
         signedOffer,
@@ -392,9 +406,11 @@ export const ListingPage: React.FC<ListingPageProps> = ({
           sellerKemPubkeyHex: resumeSwap.sellerKemPubkeyHex ?? listing.sellerKemPubkeyHex,
           cancelTokenHex: resumeSwap.cancelTokenHex,
           purchaseMode: resumeSwap.fulfillmentKind,
+          quantity: resumeSwap.quantity ?? 1,
           refundTimeoutBlocks: resumeSwap.refundTimeoutBlocks,
           offerId: resumeSwap.offerId || undefined,
           signedOffer: resumeSwap.signedOffer,
+          kMasterHex: resumeSwap.kMasterHex,
           escrowAddress: resumeSwap.escrowAddress,
           buyerPrivkeyHex: resumeSwap.buyerPrivKeyHex || undefined,
           buyerPubkeyHex: resumeSwap.buyerPubKeyHex || undefined,
@@ -453,6 +469,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
             kem.encaps_key_hex,
             cancelTokenHex,
             selectedPurchaseMode,
+            { quantity: purchaseQuantity },
           );
           if (cancelled) return;
           setNegotiationStatus(
@@ -468,6 +485,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
             buyerKemDecapsKeyHex: kem.decaps_key_hex,
             cancelTokenHex,
             purchaseMode: request.purchaseMode,
+            quantity: request.quantity ?? purchaseQuantity,
             refundTimeoutBlocks:
               request.purchaseMode === 'instant'
                 ? INSTANT_REFUND_TIMEOUT_BLOCKS
@@ -623,7 +641,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     };
     // Keyed only to the stable checkout inputs. Callbacks are read through checkoutRuntimeRef,
     // so parent re-renders cannot restart a live negotiation.
-  }, [stage, listing.id, liveMode, selectedPurchaseMode, transitionTo]);
+  }, [stage, listing.id, liveMode, purchaseQuantity, selectedPurchaseMode, transitionTo]);
 
   // While waiting in 'requested' (seller offline), listen via SSE + polling for sealed offer arrival!
   useEffect(() => {
@@ -741,7 +759,8 @@ export const ListingPage: React.FC<ListingPageProps> = ({
       // first result should advance checkout and notify the seller.
       if (completedFundingRef.current === `${liveSwap.requestId}:${fundTxId}`) return;
       completedFundingRef.current = `${liveSwap.requestId}:${fundTxId}`;
-      const amountSats = Math.round(listing.priceBch * 1e8);
+      const amountSats =
+        Math.round(listing.priceBch * 1e8) * Math.max(1, liveSwap.quantity ?? purchaseQuantity);
       const fundedSwap: LiveSwapArtifacts = { ...liveSwap, fundTxId, fundVout };
       setLiveSwap(fundedSwap);
       setPayingBusy(false);
@@ -797,6 +816,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
       liveSwap,
       onRefreshLive,
       persistSwap,
+      purchaseQuantity,
       transitionTo,
     ],
   );
@@ -1084,7 +1104,8 @@ export const ListingPage: React.FC<ListingPageProps> = ({
   const checkExternalEscrowFunding = useCallback(async () => {
     if (!liveSwap?.isOnChainChipnet || liveSwap.fundTxId) return;
     try {
-      const amountSats = Math.round(listing.priceBch * 1e8);
+      const amountSats =
+        Math.round(listing.priceBch * 1e8) * Math.max(1, liveSwap.quantity ?? purchaseQuantity);
       const utxos = await fetchEscrowUtxosLive(liveSwap.escrowAddress);
       const funded = utxos.find((u) => u.satoshis >= amountSats);
       if (funded) {
@@ -1094,7 +1115,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     } catch {
       // ignore transient background poll errors
     }
-  }, [completeAfterFunding, listing.priceBch, liveSwap]);
+  }, [completeAfterFunding, listing.priceBch, liveSwap, purchaseQuantity]);
 
   useEffect(() => {
     if (stage !== 'funding' || !liveSwap?.isOnChainChipnet || liveSwap.fundTxId) return;
@@ -1131,7 +1152,8 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     setWasmError(null);
     try {
       if (!(await confirmInstantSellerOnline())) return;
-      const amountSats = Math.round(listing.priceBch * 1e8);
+      const amountSats =
+        Math.round(listing.priceBch * 1e8) * Math.max(1, liveSwap.quantity ?? purchaseQuantity);
       const fundRes = await fetch(`${WALLET_BRIDGE_URL}/api/wallet/fund-escrow`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -1166,7 +1188,8 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     try {
       const prepared = await bchWalletConnector.prepareEscrowFundingWithConnectedWallet({
         escrowAddress: liveSwap.escrowAddress,
-        amountSats: Math.round(listing.priceBch * 1e8),
+        amountSats:
+          Math.round(listing.priceBch * 1e8) * Math.max(1, liveSwap.quantity ?? purchaseQuantity),
         listingTitle: listing.title,
         refundTimeoutBlocks,
       });
@@ -1231,7 +1254,8 @@ export const ListingPage: React.FC<ListingPageProps> = ({
         preparedFundingRef.current ??
         (await bchWalletConnector.prepareEscrowFundingWithConnectedWallet({
           escrowAddress: liveSwap.escrowAddress,
-          amountSats: Math.round(listing.priceBch * 1e8),
+          amountSats:
+            Math.round(listing.priceBch * 1e8) * Math.max(1, liveSwap.quantity ?? purchaseQuantity),
           listingTitle: listing.title,
           refundTimeoutBlocks,
         }));
@@ -1463,13 +1487,33 @@ export const ListingPage: React.FC<ListingPageProps> = ({
       stage={stage}
       isOwnListing={isOwnListing}
       ownedSwapId={ownedSwap?.id ?? null}
+      purchaseQuantity={purchaseQuantity}
+      onPurchaseQuantityChange={setPurchaseQuantity}
       showSupportPanel={showSupportPanel}
-      onToggleSupportPanel={() => setShowSupportPanel((open) => !open)}
+      onToggleSupportPanel={() => {
+        setShowExtraCopiesPanel(false);
+        setShowSupportPanel((open) => !open);
+      }}
+      showExtraCopiesPanel={showExtraCopiesPanel}
+      onToggleExtraCopiesPanel={() => {
+        setShowSupportPanel(false);
+        setShowExtraCopiesPanel((open) => !open);
+      }}
       onStartCheckout={handleStartCheckout}
       onOpenSellerDash={onOpenSellerDash}
       onOpenCreator={onOpenCreator}
       onBack={onBack}
     >
+          {stage === 'browse' && showExtraCopiesPanel && ownedSwap && (
+            <DirectExtraCopiesPanel
+              listing={listing}
+              ownedSwap={ownedSwap}
+              connectedWallet={connectedWallet}
+              onVaultChange={onVaultChange}
+              onClose={() => setShowExtraCopiesPanel(false)}
+            />
+          )}
+
           {stage === 'browse' && showSupportPanel && (listing.tipAddress || listing.payoutAddress) && (
             <DirectSupportPanel
               creatorName={listing.creatorName}
