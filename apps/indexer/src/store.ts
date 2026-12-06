@@ -108,6 +108,14 @@ export class IndexerStore {
         created_at TEXT NOT NULL,
         UNIQUE(escrow_txid, escrow_vout)
       );
+
+      -- Blind end-to-end encrypted buyer library backups (keyed by opaque slot hash).
+      CREATE TABLE IF NOT EXISTS library_sync (
+        slot_id TEXT PRIMARY KEY,
+        auth_token_hash TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
     `);
 
     const requestColumns = this.db.prepare(`PRAGMA table_info(purchase_requests)`).all() as Array<{
@@ -604,6 +612,40 @@ export class IndexerStore {
         : this.db.prepare(`SELECT report_json FROM defect_reports ORDER BY id DESC`).all()
     ) as Array<{ report_json: string }>;
     return rows.map((r) => JSON.parse(r.report_json) as ProofOfPurchaseReport);
+  }
+
+  // --- Blind E2E-Encrypted Buyer Library Sync ---
+
+  putEncryptedLibrary(
+    slotId: string,
+    authTokenHash: string,
+    payloadJson: string,
+  ): { ok: true; updatedAt: string } | { ok: false; reason: 'auth_mismatch' } {
+    const existing = this.db
+      .prepare(`SELECT auth_token_hash FROM library_sync WHERE slot_id = ?`)
+      .get(slotId) as { auth_token_hash: string } | undefined;
+    if (existing && existing.auth_token_hash !== authTokenHash) {
+      return { ok: false, reason: 'auth_mismatch' };
+    }
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO library_sync (slot_id, auth_token_hash, payload_json, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(slot_id) DO UPDATE SET
+           payload_json = excluded.payload_json,
+           updated_at = excluded.updated_at`,
+      )
+      .run(slotId, authTokenHash, payloadJson, now);
+    return { ok: true, updatedAt: now };
+  }
+
+  getEncryptedLibrary(slotId: string): { payloadJson: string; updatedAt: string } | null {
+    const row = this.db
+      .prepare(`SELECT payload_json, updated_at FROM library_sync WHERE slot_id = ?`)
+      .get(slotId) as { payload_json: string; updated_at: string } | undefined;
+    if (!row) return null;
+    return { payloadJson: String(row.payload_json), updatedAt: String(row.updated_at) };
   }
 
   private mapListing(row: Record<string, unknown>): StoredListingRow {

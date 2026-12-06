@@ -1,6 +1,11 @@
 // Browser-native self-custodial buyer vault, secp256k1 key derivation, and swap recovery store.
 // Zero external dependencies; keys stay in browser localStorage and portable JSON recovery receipts.
 
+import {
+  decodeBip39Mnemonic,
+  deriveSeedFromBip39Mnemonic,
+  generateBip39Mnemonic,
+} from '@bitauth/libauth';
 import type { LiveSignedDirectInvoice, LiveSignedWrappedOffer } from './checkoutTypes';
 
 const VAULT_STORAGE_KEY = 'hashwick.buyer.vault.v1';
@@ -205,6 +210,8 @@ export interface StoredBuyerSwap {
 export interface BuyerVault {
   version: 1;
   seedHex: string;
+  /** Optional 12-word BIP39 mnemonic that deterministically derives `seedHex` and blind library sync keys. */
+  mnemonic?: string;
   defaultRefundAddress: string;
   swaps: StoredBuyerSwap[];
 }
@@ -224,6 +231,9 @@ export function loadBuyerVault(): BuyerVault {
         return {
           version: 1,
           seedHex: parsed.seedHex,
+          ...(typeof parsed.mnemonic === 'string' && parsed.mnemonic.trim()
+            ? { mnemonic: parsed.mnemonic.trim() }
+            : {}),
           defaultRefundAddress: parsed.defaultRefundAddress ?? '',
           swaps: Array.isArray(parsed.swaps) ? parsed.swaps : [],
         };
@@ -393,4 +403,273 @@ export function importRecoveryReceiptJson(rawText: string): StoredBuyerSwap {
   };
   upsertBuyerSwap(normalized);
   return normalized;
+}
+
+const RECEIPT_PBKDF2_ITERATIONS = 250_000;
+
+async function derivePassphraseAesKey(passphrase: string, salt: Uint8Array): Promise<CryptoKey> {
+  const keyMaterial = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(passphrase),
+    'PBKDF2',
+    false,
+    ['deriveKey'],
+  );
+  const saltCopy = new Uint8Array(salt.byteLength);
+  saltCopy.set(salt);
+  return crypto.subtle.deriveKey(
+    {
+      name: 'PBKDF2',
+      salt: saltCopy,
+      iterations: RECEIPT_PBKDF2_ITERATIONS,
+      hash: 'SHA-256',
+    },
+    keyMaterial,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt'],
+  );
+}
+
+/**
+ * Export a `.hashwick-receipt` JSON file, optionally encrypted with a user passphrase
+ * using PBKDF2-SHA256 (250k iterations) + AES-256-GCM.
+ */
+export async function exportHashwickReceiptAsync(
+  swap: StoredBuyerSwap,
+  passphrase?: string,
+): Promise<string> {
+  const plainJson = exportHashwickReceiptJson(swap);
+  if (!passphrase?.trim()) return plainJson;
+
+  const salt = new Uint8Array(16);
+  const iv = new Uint8Array(12);
+  crypto.getRandomValues(salt);
+  crypto.getRandomValues(iv);
+  const key = await derivePassphraseAesKey(passphrase, salt);
+  const ct = new Uint8Array(
+    await crypto.subtle.encrypt(
+      { name: 'AES-GCM', iv },
+      key,
+      new TextEncoder().encode(plainJson),
+    ),
+  );
+  return JSON.stringify(
+    {
+      schema: 'hashwick.receipt.encrypted.v1',
+      kdf: 'PBKDF2-SHA256',
+      iterations: RECEIPT_PBKDF2_ITERATIONS,
+      saltHex: bytesToHex(salt),
+      ivHex: bytesToHex(iv),
+      ciphertextHex: bytesToHex(ct),
+    },
+    null,
+    2,
+  );
+}
+
+/**
+ * Import a plain OR passphrase-encrypted `.hashwick-receipt` file.
+ * Throws `Error('PASSPHRASE_REQUIRED')` if encrypted and no passphrase was provided.
+ */
+export async function importHashwickReceiptAsync(
+  rawText: string,
+  passphrase?: string,
+): Promise<StoredBuyerSwap> {
+  const parsed = JSON.parse(rawText) as {
+    schema?: string;
+    saltHex?: string;
+    ivHex?: string;
+    ciphertextHex?: string;
+  };
+  if (parsed.schema === 'hashwick.receipt.encrypted.v1') {
+    if (!passphrase?.trim()) {
+      throw new Error('PASSPHRASE_REQUIRED');
+    }
+    if (!parsed.saltHex || !parsed.ivHex || !parsed.ciphertextHex) {
+      throw new Error('Encrypted receipt is malformed.');
+    }
+    const salt = hexToBytes(parsed.saltHex);
+    const iv = hexToBytes(parsed.ivHex);
+    const ivCopy = new Uint8Array(iv.byteLength);
+    ivCopy.set(iv);
+    const ct = hexToBytes(parsed.ciphertextHex);
+    const ctCopy = new Uint8Array(ct.byteLength);
+    ctCopy.set(ct);
+    const key = await derivePassphraseAesKey(passphrase, salt);
+    try {
+      const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: ivCopy }, key, ctCopy);
+      return importRecoveryReceiptJson(new TextDecoder().decode(pt));
+    } catch {
+      throw new Error('Incorrect passphrase or corrupted encrypted receipt.');
+    }
+  }
+  return importRecoveryReceiptJson(rawText);
+}
+
+async function sha256Bytes(parts: Uint8Array[]): Promise<Uint8Array> {
+  let total = 0;
+  for (const p of parts) total += p.length;
+  const buf = new Uint8Array(total);
+  let offset = 0;
+  for (const p of parts) {
+    buf.set(p, offset);
+    offset += p.length;
+  }
+  return new Uint8Array(await crypto.subtle.digest('SHA-256', buf));
+}
+
+async function deriveSeedHexFromMnemonic(mnemonic: string): Promise<string> {
+  const normalized = mnemonic.trim().toLowerCase().replace(/\s+/g, ' ');
+  const decoded = decodeBip39Mnemonic(normalized);
+  if (typeof decoded === 'string') {
+    throw new Error('Invalid 12-word BIP39 recovery phrase. Check spelling and word order.');
+  }
+  const bip39Seed = deriveSeedFromBip39Mnemonic(normalized);
+  const hash = await sha256Bytes([
+    new TextEncoder().encode('hashwick:buyer-seed:v1'),
+    bip39Seed,
+  ]);
+  return bytesToHex(hash);
+}
+
+/** Generate and persist a standard 12-word BIP39 recovery seed for the buyer vault. */
+export async function generateBuyerRecoveryMnemonic(): Promise<BuyerVault> {
+  const vault = loadBuyerVault();
+  const mnemonic = generateBip39Mnemonic();
+  const seedHex = await deriveSeedHexFromMnemonic(mnemonic);
+  const next: BuyerVault = {
+    ...vault,
+    mnemonic,
+    seedHex,
+  };
+  saveBuyerVault(next);
+  return next;
+}
+
+/** Restore deterministic buyer vault seed from an existing 12-word BIP39 recovery phrase. */
+export async function restoreBuyerVaultFromMnemonic(mnemonic: string): Promise<BuyerVault> {
+  const normalized = mnemonic.trim().toLowerCase().replace(/\s+/g, ' ');
+  const seedHex = await deriveSeedHexFromMnemonic(normalized);
+  const vault = loadBuyerVault();
+  const next: BuyerVault = {
+    ...vault,
+    mnemonic: normalized,
+    seedHex,
+  };
+  saveBuyerVault(next);
+  return next;
+}
+
+/**
+ * Derive blind library sync credentials strictly from the buyer vault seed:
+ *   - `slotId = SHA256("hashwick:library-slot:v1" || seed)` (opaque server lookup key)
+ *   - `authToken = SHA256("hashwick:library-auth:v1" || seed)` (write authorization token)
+ *   - `encKeyBytes = SHA256("hashwick:library-key:v1" || seed)` (local-only AES-256-GCM key)
+ */
+export async function deriveBuyerLibrarySyncCredentials(seedHex: string): Promise<{
+  slotId: string;
+  authToken: string;
+  encKey: CryptoKey;
+}> {
+  const seedBytes = hexToBytes(seedHex);
+  const [slotBytes, authBytes, keyBytes] = await Promise.all([
+    sha256Bytes([new TextEncoder().encode('hashwick:library-slot:v1'), seedBytes]),
+    sha256Bytes([new TextEncoder().encode('hashwick:library-auth:v1'), seedBytes]),
+    sha256Bytes([new TextEncoder().encode('hashwick:library-key:v1'), seedBytes]),
+  ]);
+  const keyCopy = new Uint8Array(keyBytes.byteLength);
+  keyCopy.set(keyBytes);
+  const encKey = await crypto.subtle.importKey('raw', keyCopy, { name: 'AES-GCM' }, false, [
+    'encrypt',
+    'decrypt',
+  ]);
+  return {
+    slotId: bytesToHex(slotBytes),
+    authToken: bytesToHex(authBytes),
+    encKey,
+  };
+}
+
+/** Encrypt and upload the buyer's purchase library to a blind storefront sync slot. */
+export async function pushEncryptedBuyerLibrary(
+  indexerUrl: string,
+): Promise<{ slotId: string; updatedAt: string; swapCount: number }> {
+  const vault = loadBuyerVault();
+  const { slotId, authToken, encKey } = await deriveBuyerLibrarySyncCredentials(vault.seedHex);
+  const iv = new Uint8Array(12);
+  crypto.getRandomValues(iv);
+  const plaintext = new TextEncoder().encode(
+    JSON.stringify({
+      version: 1,
+      defaultRefundAddress: vault.defaultRefundAddress,
+      swaps: vault.swaps,
+    }),
+  );
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, encKey, plaintext));
+  const res = await fetch(`${indexerUrl}/api/library-sync/${slotId}`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      authToken,
+      ivHex: bytesToHex(iv),
+      ciphertextHex: bytesToHex(ct),
+    }),
+  });
+  const json = (await res.json()) as { updatedAt?: string; error?: string };
+  if (!res.ok) {
+    throw new Error(json.error ?? `Library sync upload failed (${res.status})`);
+  }
+  return { slotId, updatedAt: json.updatedAt ?? new Date().toISOString(), swapCount: vault.swaps.length };
+}
+
+/** Fetch, decrypt, and merge the buyer's encrypted library backup from a blind sync slot. */
+export async function pullEncryptedBuyerLibrary(
+  indexerUrl: string,
+): Promise<{ importedCount: number; updatedAt: string }> {
+  const vault = loadBuyerVault();
+  const { slotId, encKey } = await deriveBuyerLibrarySyncCredentials(vault.seedHex);
+  const res = await fetch(`${indexerUrl}/api/library-sync/${slotId}`);
+  const json = (await res.json()) as {
+    ivHex?: string;
+    ciphertextHex?: string;
+    updatedAt?: string;
+    error?: string;
+  };
+  if (!res.ok || !json.ivHex || !json.ciphertextHex) {
+    throw new Error(json.error ?? `No synced backup found (${res.status})`);
+  }
+  const iv = hexToBytes(json.ivHex);
+  const ivCopy = new Uint8Array(iv.byteLength);
+  ivCopy.set(iv);
+  const ct = hexToBytes(json.ciphertextHex);
+  const ctCopy = new Uint8Array(ct.byteLength);
+  ctCopy.set(ct);
+  let decrypted: ArrayBuffer;
+  try {
+    decrypted = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: ivCopy }, encKey, ctCopy);
+  } catch {
+    throw new Error('Could not decrypt synced library with this recovery seed.');
+  }
+  const parsed = JSON.parse(new TextDecoder().decode(decrypted)) as {
+    defaultRefundAddress?: string;
+    swaps?: StoredBuyerSwap[];
+  };
+  const existingById = new Map(vault.swaps.map((s) => [s.id, s]));
+  let importedCount = 0;
+  for (const incoming of parsed.swaps ?? []) {
+    if (!existingById.has(incoming.id)) {
+      importedCount++;
+    }
+    existingById.set(incoming.id, incoming);
+  }
+  const merged: BuyerVault = {
+    ...vault,
+    defaultRefundAddress: vault.defaultRefundAddress || parsed.defaultRefundAddress || '',
+    swaps: Array.from(existingById.values())
+      .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
+      .slice(0, 50),
+  };
+  saveBuyerVault(merged);
+  return { importedCount, updatedAt: json.updatedAt ?? new Date().toISOString() };
 }

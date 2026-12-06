@@ -1395,6 +1395,62 @@ export async function startIndexerServer(
         return;
       }
 
+      // 10. Optional blind end-to-end encrypted buyer library sync (opaque AES-256-GCM blob)
+      const syncMatch = path.match(/^\/api\/library-sync\/([0-9a-f]{64})$/);
+      if (syncMatch && req.method === 'PUT') {
+        if (!requestLimiter.consume(clientKey(req)).allowed) {
+          sendJson(res, 429, { error: 'Library sync rate limit exceeded; retry shortly' });
+          return;
+        }
+        const slotId = syncMatch[1];
+        const raw = await readBody(req, 2 * 1024 * 1024);
+        const body = JSON.parse(raw.toString('utf8')) as {
+          authToken?: string;
+          ivHex?: string;
+          ciphertextHex?: string;
+        };
+        if (
+          !body.authToken ||
+          !/^[0-9a-f]{64}$/i.test(body.authToken) ||
+          !body.ivHex ||
+          !body.ciphertextHex
+        ) {
+          sendJson(res, 400, { error: 'Valid authToken, ivHex, and ciphertextHex required' });
+          return;
+        }
+        const authTokenHash = createHash('sha256')
+          .update(body.authToken.toLowerCase(), 'utf8')
+          .digest('hex');
+        const saved = store.putEncryptedLibrary(
+          slotId,
+          authTokenHash,
+          JSON.stringify({ ivHex: body.ivHex, ciphertextHex: body.ciphertextHex }),
+        );
+        if (!saved.ok) {
+          sendJson(res, 403, { error: 'Invalid library sync auth token for this slot' });
+          return;
+        }
+        sendJson(res, 200, { ok: true, slotId, updatedAt: saved.updatedAt });
+        return;
+      }
+
+      if (syncMatch && req.method === 'GET') {
+        const slotId = syncMatch[1];
+        const found = store.getEncryptedLibrary(slotId);
+        if (!found) {
+          sendJson(res, 404, { error: 'No encrypted library backup found for this recovery seed' });
+          return;
+        }
+        const parsed = JSON.parse(found.payloadJson) as { ivHex: string; ciphertextHex: string };
+        sendJson(res, 200, {
+          slotId,
+          ivHex: parsed.ivHex,
+          ciphertextHex: parsed.ciphertextHex,
+          updatedAt: found.updatedAt,
+        });
+        return;
+      }
+
       sendJson(res, 404, { error: 'Not found' });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
