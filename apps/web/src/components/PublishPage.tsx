@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
   FileArchive,
-  Plus,
   Shuffle,
   Upload,
   X,
@@ -866,7 +865,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                 <div className="space-y-1">
                   <h2 className="text-base font-semibold text-[var(--hw-ink)]">Files buyers receive <span className="text-sm font-normal text-[var(--hw-ink-faint)]">(required)</span></h2>
                   <p className="text-sm text-[var(--hw-ink-muted)]">
-                    Add one file or several formats. Files cannot be changed after publishing.
+                    Choose one or more files. They cannot be changed after publishing.
                   </p>
                 </div>
 
@@ -876,14 +875,14 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                   </span>
                   <span className="space-y-1">
                     <span className="block text-base font-semibold text-[var(--hw-ink)]">
-                      {selectedFiles.length > 0 ? 'Replace the first file' : 'Choose your digital file'}
+                      {selectedFiles.length > 0 ? 'Add more files' : 'Choose your files'}
                     </span>
                     <span className="block max-w-md text-sm text-[var(--hw-ink-muted)]">
                       {selectedFiles.length > 0
-                        ? 'Or use “Add files” below to include another format.'
+                        ? 'Pick additional files to include in this listing.'
                         : initialDraft?.fileName
                           ? `Your draft remembers ${initialDraft.fileName}. Choose it again to continue.`
-                          : 'Music, books, comics, software, artwork, and more'}
+                          : 'Select one or more — music, books, comics, software, artwork, and more'}
                     </span>
                   </span>
                   <span className="rounded-lg bg-[var(--hw-accent)] px-4 py-2 text-sm font-semibold text-[var(--hw-accent-fg)]">
@@ -891,18 +890,34 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                   </span>
                   <input
                     type="file"
+                    multiple
                     className="hidden"
                     onChange={(e) => {
-                      const picked = e.target.files?.[0] ?? null;
-                      if (!picked) return;
-                      setSelectedFiles((prev) => {
-                        const nextEntry = {
-                          file: picked,
-                          label: suggestArtifactLabel(picked.name),
-                          provableSample: false,
-                        };
-                        return prev.length > 1 ? [nextEntry, ...prev.slice(1)] : [nextEntry];
-                      });
+                      const picked = Array.from(e.target.files ?? []);
+                      if (picked.length > 0) {
+                        setSelectedFiles((prev) => {
+                          const seen = new Set(
+                            prev.map(
+                              (entry) =>
+                                `${entry.file.name}:${entry.file.size}:${entry.file.lastModified}`,
+                            ),
+                          );
+                          const additions = picked
+                            .filter((file) => {
+                              const key = `${file.name}:${file.size}:${file.lastModified}`;
+                              if (seen.has(key)) return false;
+                              seen.add(key);
+                              return true;
+                            })
+                            .map((file) => ({
+                              file,
+                              label: suggestArtifactLabel(file.name),
+                              provableSample: false,
+                            }));
+                          return [...prev, ...additions];
+                        });
+                      }
+                      e.target.value = '';
                     }}
                   />
                 </label>
@@ -928,34 +943,9 @@ export const PublishPage: React.FC<PublishPageProps> = ({
 
               {!isEditing && selectedFiles.length > 0 && (
                 <div className="rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] p-4 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-sm font-semibold text-[var(--hw-ink)]">
-                      Selected files ({selectedFiles.length})
-                    </span>
-                    <label className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--hw-border-strong)] bg-[var(--hw-surface)] px-3 py-1.5 text-sm font-semibold text-[var(--hw-ink)] hover:border-[var(--hw-accent)] cursor-pointer">
-                      <Plus className="h-3.5 w-3.5 text-[var(--hw-accent)]" />
-                      Add files
-                      <input
-                        type="file"
-                        multiple
-                        className="hidden"
-                        onChange={(e) => {
-                          const picked = Array.from(e.target.files ?? []);
-                          if (picked.length > 0) {
-                            setSelectedFiles((prev) => [
-                              ...prev,
-                              ...picked.map((file) => ({
-                                file,
-                                label: suggestArtifactLabel(file.name),
-                                provableSample: false,
-                              })),
-                            ]);
-                          }
-                          e.target.value = '';
-                        }}
-                      />
-                    </label>
-                  </div>
+                  <span className="text-sm font-semibold text-[var(--hw-ink)]">
+                    Selected files ({selectedFiles.length})
+                  </span>
                   <div className="space-y-2">
                     {selectedFiles.map((entry, idx) => (
                       <div
