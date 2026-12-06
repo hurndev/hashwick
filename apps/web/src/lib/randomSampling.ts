@@ -1,7 +1,14 @@
-// Client-side BCH block-hash deterministic slice selection + EPUB/CBZ page slicing & reassembly.
+// Client-side BCH block-hash deterministic slice selection + multi-format slicing & reassembly.
 // Zero server trust: every slice is encrypted under its own K_item = SHA256(tag16 || K_master),
-// sampled by byte offset using the confirmed BCH anchor block hash, and stitched back into a
-// standard DRM-free `.epub` or `.cbz` locally in the buyer's browser after purchase.
+// sampled by byte offset using the confirmed BCH anchor block hash, and stitched back into the
+// original file(s) locally in the buyer's browser after purchase.
+//
+// Supported sampling shapes:
+//  - `epub`: XHTML chapter text sliced at block boundaries (readable text previews)
+//  - `cbz`:  image pages (readable image previews)
+//  - `bundle`: any mix of EPUB/CBZ, standalone images, plain-text files, or arbitrary binary
+//    files. Readable filetypes (text, images) get human-inspectable slices; everything else is
+//    split into fixed-size byte chunks that still carry block-hash selection + pi_sample proofs.
 
 import { sha256 as libauthSha256 } from '@bitauth/libauth';
 import { bytesToHex } from './wasmCrypto';
@@ -138,6 +145,54 @@ export interface ContainerReassemblyManifest {
   entryOrder: string[];
 }
 
+export interface EpubChapterRecipe {
+  zipPath: string;
+  prefix: string;
+  suffix: string;
+  sliceIds: string[];
+}
+
+export interface CbzPageRecipe {
+  sliceId: string;
+  zipPath: string;
+}
+
+/** Per-file recipe in a multi-file `bundle` shell. */
+export type BundleManifestEntry =
+  | {
+      kind: 'epub';
+      entryId: string;
+      filename: string;
+      mimeType: string;
+      chapters: EpubChapterRecipe[];
+      entryOrder: string[];
+    }
+  | {
+      kind: 'cbz';
+      entryId: string;
+      filename: string;
+      mimeType: string;
+      pages: CbzPageRecipe[];
+      entryOrder: string[];
+    }
+  | {
+      kind: 'file';
+      entryId: string;
+      filename: string;
+      mimeType: string;
+      /** Ordered slice IDs concatenated to rebuild the original file byte-for-byte. */
+      sliceIds: string[];
+    };
+
+export interface BundleManifest {
+  version: 2;
+  originalFilename: string;
+  originalMimeType: string;
+  entries: BundleManifestEntry[];
+}
+
+type AnyReassemblyManifest = ContainerReassemblyManifest | BundleManifest;
+
 export interface SlicedArtifactPayload {
   id: string;
   label: string;
@@ -146,15 +201,25 @@ export interface SlicedArtifactPayload {
   bytes: Uint8Array;
 }
 
-export interface SlicedContainerPackage {
-  containerFormat: 'epub' | 'cbz';
+export interface SamplingInputFile {
+  filename: string;
+  mimeType: string;
+  bytes: Uint8Array;
+}
+
+export interface SlicedRandomSamplingPackage {
+  containerFormat: 'epub' | 'cbz' | 'bundle';
   originalFilename: string;
   originalMimeType: string;
   slices: SlicedArtifactPayload[];
   containerShell: SlicedArtifactPayload;
+  /** Original files (never slices) for catalog display. */
+  sourceFiles: Array<{ filename: string; mimeType: string }>;
 }
 
 const naturalCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+const TEXT_SLICE_TARGET_BYTES = 3_200;
+const BINARY_CHUNK_BYTES = 64 * 1024;
 
 function guessImageMimeType(path: string): string | null {
   const lower = path.toLowerCase();
@@ -162,7 +227,53 @@ function guessImageMimeType(path: string): string | null {
   if (lower.endsWith('.png')) return 'image/png';
   if (lower.endsWith('.webp')) return 'image/webp';
   if (lower.endsWith('.gif')) return 'image/gif';
+  if (lower.endsWith('.avif')) return 'image/avif';
+  if (lower.endsWith('.svg')) return 'image/svg+xml';
   return null;
+}
+
+/**
+ * Map a committed slice filename to the MIME type of its PLAINTEXT, used to decide how a buyer
+ * can preview a random sample. Both sellers (when signing reveal sidecars) and buyers (when
+ * rendering them) derive this deterministically from the signed artifact filename.
+ */
+export function guessPreviewMimeType(filename: string): string {
+  const lower = filename.toLowerCase();
+  if (lower.endsWith('.html') || lower.endsWith('.htm') || lower.endsWith('.xhtml')) {
+    return 'text/html';
+  }
+  const imageMime = guessImageMimeType(lower);
+  if (imageMime) return imageMime;
+  if (
+    /\.(txt|md|markdown|csv|tsv|json|xml|yaml|yml|log|srt|vtt|ini|toml)$/.test(lower)
+  ) {
+    return 'text/plain';
+  }
+  return 'application/octet-stream';
+}
+
+function isEpubFile(filename: string, mimeType: string): boolean {
+  return /\.epub$/i.test(filename) || mimeType === 'application/epub+zip';
+}
+
+function isCbzFile(filename: string, mimeType: string): boolean {
+  const m = mimeType.toLowerCase();
+  return (
+    /\.cbz$/i.test(filename) ||
+    m === 'application/vnd.comicbook+zip' ||
+    m === 'application/x-cbz' ||
+    m === 'application/comicbook+zip'
+  );
+}
+
+function isImageFile(filename: string, mimeType: string): boolean {
+  return guessImageMimeType(filename) !== null || mimeType.toLowerCase().startsWith('image/');
+}
+
+function isTextFile(filename: string, mimeType: string): boolean {
+  if (guessPreviewMimeType(filename) === 'text/plain') return true;
+  const m = mimeType.toLowerCase();
+  return m.startsWith('text/') && !m.includes('html');
 }
 
 function isEpubContentPath(path: string): boolean {
@@ -229,7 +340,6 @@ export function splitHtmlIntoPageSlices(innerHtml: string, targetBytes = 3_200):
     return [innerHtml];
   }
 
-  // Split after closing block tags (preserving exact delimiters so join('') is byte-identical!)
   const segments: string[] = [];
   const boundaryRegex = /<\/(?:p|div|section|blockquote|li|h[1-6]|pre)>/gi;
   let lastIndex = 0;
@@ -244,7 +354,6 @@ export function splitHtmlIntoPageSlices(innerHtml: string, targetBytes = 3_200):
   }
 
   if (segments.length <= 1) {
-    // Fallback: split on double newlines or fixed char chunks if no block tags exist
     const fallback: string[] = [];
     let offset = 0;
     while (offset < innerHtml.length) {
@@ -274,15 +383,42 @@ export function splitHtmlIntoPageSlices(innerHtml: string, targetBytes = 3_200):
   return slices;
 }
 
-/**
- * Client-side EPUB slicer: unzips an `.epub`, splits `.xhtml` chapters at `</p>` boundaries
- * into ~3 KB page slices, and packs static assets + reassembly manifest into `container-shell`.
- */
-export async function sliceEpubForRandomSampling(
+/** Split plain text at line boundaries into ~3 KB slices whose concatenation is lossless. */
+export function splitTextIntoSlices(text: string, targetBytes = TEXT_SLICE_TARGET_BYTES): string[] {
+  const encoder = new TextEncoder();
+  if (encoder.encode(text).byteLength <= targetBytes * 1.25) return [text];
+  const lines = text.match(/[^\n]*\n|[^\n]+/g) ?? [text];
+  const slices: string[] = [];
+  let current = '';
+  let currentBytes = 0;
+  for (const line of lines) {
+    const lineBytes = encoder.encode(line).byteLength;
+    if (current.length > 0 && currentBytes + lineBytes > targetBytes) {
+      slices.push(current);
+      current = line;
+      currentBytes = lineBytes;
+    } else {
+      current += line;
+      currentBytes += lineBytes;
+    }
+  }
+  if (current.length > 0) slices.push(current);
+  return slices;
+}
+
+interface ContainerSliceBuild {
+  slices: SlicedArtifactPayload[];
+  chapters?: EpubChapterRecipe[];
+  pages?: CbzPageRecipe[];
+  staticFiles: Array<{ path: string; data: Uint8Array }>;
+  entryOrder: string[];
+}
+
+/** Shared EPUB slicing used by both the single-container and bundle paths. */
+async function buildEpubSlices(
   epubBytes: Uint8Array,
-  originalFilename: string,
-  opts?: { targetSliceBytes?: number },
-): Promise<SlicedContainerPackage> {
+  opts: { filename: string; idPrefix: string; targetSliceBytes?: number },
+): Promise<ContainerSliceBuild> {
   const entries = await unzipEntries(epubBytes);
   const allPaths = [...entries.keys()];
   const spinePaths = resolveEpubSpinePaths(entries);
@@ -293,14 +429,14 @@ export async function sliceEpubForRandomSampling(
   const chapterPaths = [...spinePaths, ...extraHtmlPaths];
 
   if (chapterPaths.length === 0) {
-    throw new Error('This EPUB does not contain readable XHTML/HTML chapter files.');
+    throw new Error(`"${opts.filename}" does not contain readable XHTML/HTML chapter files.`);
   }
 
   const decoder = new TextDecoder('utf-8');
   const encoder = new TextEncoder();
-  const targetSliceBytes = opts?.targetSliceBytes ?? 3_200;
+  const targetSliceBytes = opts.targetSliceBytes ?? 3_200;
   const slices: SlicedArtifactPayload[] = [];
-  const epubChapters: NonNullable<ContainerReassemblyManifest['epubChapters']> = [];
+  const chapters: EpubChapterRecipe[] = [];
   const slicedPaths = new Set<string>();
   let pageNumber = 1;
 
@@ -316,7 +452,6 @@ export async function sliceEpubForRandomSampling(
     const innerHtml = rawHtml.slice(innerStart, bodyCloseIdx);
     const suffix = rawHtml.slice(bodyCloseIdx);
 
-    // Skip empty or tiny stub documents (e.g. blank title-page wrappers) from slice sampling
     const strippedTextLen = innerHtml.replace(/<[^>]+>/g, '').trim().length;
     if (strippedTextLen < 40) {
       continue;
@@ -332,7 +467,7 @@ export async function sliceEpubForRandomSampling(
     const sliceIds: string[] = [];
 
     for (const part of chapterParts) {
-      const id = `slice-${String(pageNumber).padStart(3, '0')}`;
+      const id = `${opts.idPrefix}slice-${String(pageNumber).padStart(3, '0')}`;
       sliceIds.push(id);
       slices.push({
         id,
@@ -344,84 +479,51 @@ export async function sliceEpubForRandomSampling(
       pageNumber += 1;
     }
 
-    epubChapters.push({ zipPath, prefix, suffix, sliceIds });
+    chapters.push({ zipPath, prefix, suffix, sliceIds });
   }
 
   if (slices.length === 0) {
-    throw new Error('No readable chapter text found inside this EPUB.');
+    throw new Error(`No readable chapter text found inside "${opts.filename}".`);
   }
 
-  // Build entryOrder preserving EPUB spec requirement: `mimetype` first!
   const entryOrder = [
     ...(entries.has('mimetype') ? ['mimetype'] : []),
     ...allPaths.filter((p) => p !== 'mimetype'),
   ];
-
-  const manifest: ContainerReassemblyManifest = {
-    version: 1,
-    format: 'epub',
-    originalFilename,
-    originalMimeType: 'application/epub+zip',
-    epubChapters,
-    entryOrder,
-  };
-
-  const shellInputs: ZipEntryInput[] = [];
+  const staticFiles: Array<{ path: string; data: Uint8Array }> = [];
   for (const p of entryOrder) {
     if (slicedPaths.has(p)) continue;
-    shellInputs.push({
-      name: p,
-      data: entries.get(p)!,
-      storeOnly: p === 'mimetype',
-    });
+    staticFiles.push({ path: p, data: entries.get(p)! });
   }
-  shellInputs.push({
-    name: CONTAINER_MANIFEST_ENTRY,
-    data: encoder.encode(JSON.stringify(manifest)),
-  });
 
-  const shellZip = await zipEntries(shellInputs);
-  return {
-    containerFormat: 'epub',
-    originalFilename,
-    originalMimeType: 'application/epub+zip',
-    slices,
-    containerShell: {
-      id: 'container-shell',
-      label: 'EPUB Container Assets',
-      filename: 'container-shell.zip',
-      mimeType: 'application/zip',
-      bytes: shellZip,
-    },
-  };
+  return { slices, chapters, staticFiles, entryOrder };
 }
 
-/**
- * Client-side CBZ comic slicer: unzips a `.cbz`, turns every image page into an individually
- * encrypted slice, and packs any XML metadata + reassembly manifest into `container-shell`.
- */
-export async function sliceCbzForRandomSampling(
+/** Shared CBZ slicing used by both the single-container and bundle paths. */
+async function buildCbzSlices(
   cbzBytes: Uint8Array,
-  originalFilename: string,
-): Promise<SlicedContainerPackage> {
+  opts: { filename: string; idPrefix: string },
+): Promise<ContainerSliceBuild> {
   const entries = await unzipEntries(cbzBytes);
   const allPaths = [...entries.keys()].sort((a, b) => naturalCollator.compare(a, b));
   const imagePaths = allPaths.filter((p) => guessImageMimeType(p) !== null);
   if (imagePaths.length === 0) {
-    throw new Error('This CBZ archive does not contain supported image pages (.jpg, .png, .webp, .gif).');
+    throw new Error(
+      `"${opts.filename}" does not contain supported image pages (.jpg, .png, .webp, .gif, .avif, .svg).`,
+    );
   }
 
   const imageSet = new Set(imagePaths);
   const slices: SlicedArtifactPayload[] = [];
-  const cbzPages: NonNullable<ContainerReassemblyManifest['cbzPages']> = [];
+  const pages: CbzPageRecipe[] = [];
 
   for (let i = 0; i < imagePaths.length; i++) {
     const zipPath = imagePaths[i];
     const mimeType = guessImageMimeType(zipPath)!;
     const pageNum = i + 1;
-    const id = `page-${String(pageNum).padStart(3, '0')}`;
+    const id = `${opts.idPrefix}page-${String(pageNum).padStart(3, '0')}`;
     const basename = zipPath.split('/').pop() || `${id}.img`;
-    cbzPages.push({ sliceId: id, zipPath });
+    pages.push({ sliceId: id, zipPath });
     slices.push({
       id,
       label: `Page ${pageNum}`,
@@ -431,109 +533,500 @@ export async function sliceCbzForRandomSampling(
     });
   }
 
-  const manifest: ContainerReassemblyManifest = {
-    version: 1,
-    format: 'cbz',
-    originalFilename,
-    originalMimeType: 'application/vnd.comicbook+zip',
-    cbzPages,
-    entryOrder: allPaths,
-  };
-
-  const encoder = new TextEncoder();
-  const shellInputs: ZipEntryInput[] = [];
+  const staticFiles: Array<{ path: string; data: Uint8Array }> = [];
   for (const p of allPaths) {
     if (imageSet.has(p)) continue;
-    shellInputs.push({ name: p, data: entries.get(p)! });
+    staticFiles.push({ path: p, data: entries.get(p)! });
   }
-  shellInputs.push({
-    name: CONTAINER_MANIFEST_ENTRY,
-    data: encoder.encode(JSON.stringify(manifest)),
-  });
 
-  const shellZip = await zipEntries(shellInputs);
+  return { slices, pages, staticFiles, entryOrder: allPaths };
+}
+
+function shellPayload(bytes: Uint8Array, label: string): SlicedArtifactPayload {
+  return {
+    id: 'container-shell',
+    label,
+    filename: 'container-shell.zip',
+    mimeType: 'application/zip',
+    bytes,
+  };
+}
+
+async function buildV1Shell(
+  format: 'epub' | 'cbz',
+  originalFilename: string,
+  originalMimeType: string,
+  chapters: EpubChapterRecipe[] | undefined,
+  pages: CbzPageRecipe[] | undefined,
+  staticFiles: Array<{ path: string; data: Uint8Array }>,
+  entryOrder: string[],
+): Promise<SlicedArtifactPayload> {
+  const manifest: ContainerReassemblyManifest = {
+    version: 1,
+    format,
+    originalFilename,
+    originalMimeType,
+    ...(chapters ? { epubChapters: chapters } : {}),
+    ...(pages ? { cbzPages: pages } : {}),
+    entryOrder,
+  };
+  const encoder = new TextEncoder();
+  const inputs: ZipEntryInput[] = staticFiles.map((f) => ({
+    name: f.path,
+    data: f.data,
+    storeOnly: format === 'epub' && f.path === 'mimetype',
+  }));
+  inputs.push({ name: CONTAINER_MANIFEST_ENTRY, data: encoder.encode(JSON.stringify(manifest)) });
+  const shellZip = await zipEntries(inputs);
+  return shellPayload(
+    shellZip,
+    format === 'epub' ? 'EPUB Container Assets' : 'CBZ Container Metadata',
+  );
+}
+
+/**
+ * Client-side single EPUB slicer (kept for backward-compatible revision-1 listings and tests).
+ */
+export async function sliceEpubForRandomSampling(
+  epubBytes: Uint8Array,
+  originalFilename: string,
+  opts?: { targetSliceBytes?: number },
+): Promise<SlicedRandomSamplingPackage> {
+  const build = await buildEpubSlices(epubBytes, {
+    filename: originalFilename,
+    idPrefix: '',
+    targetSliceBytes: opts?.targetSliceBytes,
+  });
+  const containerShell = await buildV1Shell(
+    'epub',
+    originalFilename,
+    'application/epub+zip',
+    build.chapters,
+    undefined,
+    build.staticFiles,
+    build.entryOrder,
+  );
+  return {
+    containerFormat: 'epub',
+    originalFilename,
+    originalMimeType: 'application/epub+zip',
+    slices: build.slices,
+    containerShell,
+    sourceFiles: [{ filename: originalFilename, mimeType: 'application/epub+zip' }],
+  };
+}
+
+/** Client-side single CBZ slicer (kept for backward-compatible revision-1 listings and tests). */
+export async function sliceCbzForRandomSampling(
+  cbzBytes: Uint8Array,
+  originalFilename: string,
+): Promise<SlicedRandomSamplingPackage> {
+  const build = await buildCbzSlices(cbzBytes, { filename: originalFilename, idPrefix: '' });
+  const containerShell = await buildV1Shell(
+    'cbz',
+    originalFilename,
+    'application/vnd.comicbook+zip',
+    undefined,
+    build.pages,
+    build.staticFiles,
+    build.entryOrder,
+  );
   return {
     containerFormat: 'cbz',
     originalFilename,
     originalMimeType: 'application/vnd.comicbook+zip',
-    slices,
-    containerShell: {
-      id: 'container-shell',
-      label: 'CBZ Container Metadata',
-      filename: 'container-shell.zip',
-      mimeType: 'application/zip',
-      bytes: shellZip,
-    },
+    slices: build.slices,
+    containerShell,
+    sourceFiles: [{ filename: originalFilename, mimeType: 'application/vnd.comicbook+zip' }],
   };
 }
 
 /**
+ * Slice any combination of files for BCH block-hash random sampling.
+ *
+ * - A single EPUB/CBZ keeps the dedicated `epub`/`cbz` container format.
+ * - Everything else (single images/text/PDF/audio/etc. or multiple files) becomes a `bundle`
+ *   whose encrypted shell carries a per-file reassembly manifest.
+ */
+export async function sliceFilesForRandomSampling(
+  inputs: SamplingInputFile[],
+): Promise<SlicedRandomSamplingPackage> {
+  if (inputs.length === 0) throw new Error('Choose at least one file to sample.');
+
+  if (inputs.length === 1) {
+    const only = inputs[0];
+    if (isEpubFile(only.filename, only.mimeType)) {
+      return sliceEpubForRandomSampling(only.bytes, only.filename);
+    }
+    if (isCbzFile(only.filename, only.mimeType)) {
+      return sliceCbzForRandomSampling(only.bytes, only.filename);
+    }
+  }
+
+  const encoder = new TextEncoder();
+  const slices: SlicedArtifactPayload[] = [];
+  const entries: BundleManifestEntry[] = [];
+  const shellInputs: ZipEntryInput[] = [];
+
+  for (let index = 0; index < inputs.length; index++) {
+    const input = inputs[index];
+    const entryId = `f${index}`;
+
+    if (isEpubFile(input.filename, input.mimeType)) {
+      const build = await buildEpubSlices(input.bytes, { filename: input.filename, idPrefix: `${entryId}-` });
+      slices.push(...build.slices);
+      entries.push({
+        kind: 'epub',
+        entryId,
+        filename: input.filename,
+        mimeType: 'application/epub+zip',
+        chapters: build.chapters!,
+        entryOrder: build.entryOrder,
+      });
+      for (const file of build.staticFiles) {
+        shellInputs.push({
+          name: `${entryId}/${file.path}`,
+          data: file.data,
+          storeOnly: file.path === 'mimetype',
+        });
+      }
+      continue;
+    }
+
+    if (isCbzFile(input.filename, input.mimeType)) {
+      const build = await buildCbzSlices(input.bytes, { filename: input.filename, idPrefix: `${entryId}-` });
+      slices.push(...build.slices);
+      entries.push({
+        kind: 'cbz',
+        entryId,
+        filename: input.filename,
+        mimeType: 'application/vnd.comicbook+zip',
+        pages: build.pages!,
+        entryOrder: build.entryOrder,
+      });
+      for (const file of build.staticFiles) {
+        shellInputs.push({ name: `${entryId}/${file.path}`, data: file.data });
+      }
+      continue;
+    }
+
+    const baseName = input.filename.replace(/\.[^./\\]+$/, '') || input.filename;
+
+    if (isImageFile(input.filename, input.mimeType)) {
+      const id = `${entryId}-image-001`;
+      slices.push({
+        id,
+        label: input.filename,
+        filename: input.filename,
+        mimeType: guessImageMimeType(input.filename) ?? (input.mimeType || 'image/png'),
+        bytes: input.bytes,
+      });
+      entries.push({
+        kind: 'file',
+        entryId,
+        filename: input.filename,
+        mimeType: input.mimeType || guessImageMimeType(input.filename) || 'application/octet-stream',
+        sliceIds: [id],
+      });
+      continue;
+    }
+
+    if (isTextFile(input.filename, input.mimeType)) {
+      const decoder = new TextDecoder('utf-8');
+      const text = decoder.decode(input.bytes);
+      const parts = splitTextIntoSlices(text);
+      const sliceIds: string[] = [];
+      parts.forEach((part, i) => {
+        const id = `${entryId}-text-${String(i + 1).padStart(3, '0')}`;
+        sliceIds.push(id);
+        slices.push({
+          id,
+          label: `${baseName} · part ${i + 1}`,
+          filename: `${id}.txt`,
+          mimeType: 'text/plain',
+          bytes: encoder.encode(part),
+        });
+      });
+      entries.push({
+        kind: 'file',
+        entryId,
+        filename: input.filename,
+        mimeType: input.mimeType || 'text/plain',
+        sliceIds,
+      });
+      continue;
+    }
+
+    // Arbitrary binary file: fixed-size byte chunks, losslessly concatenated on reassembly.
+    const sliceIds: string[] = [];
+    let offset = 0;
+    let chunk = 1;
+    while (offset < input.bytes.byteLength || (input.bytes.byteLength === 0 && chunk === 1)) {
+      const end = Math.min(input.bytes.byteLength, offset + BINARY_CHUNK_BYTES);
+      const id = `${entryId}-bin-${String(chunk).padStart(3, '0')}`;
+      sliceIds.push(id);
+      slices.push({
+        id,
+        label: `${input.filename} · chunk ${chunk}`,
+        filename: `${id}.bin`,
+        mimeType: 'application/octet-stream',
+        bytes: input.bytes.subarray(offset, end),
+      });
+      offset = end;
+      chunk += 1;
+      if (input.bytes.byteLength === 0) break;
+    }
+    entries.push({
+      kind: 'file',
+      entryId,
+      filename: input.filename,
+      mimeType: input.mimeType || 'application/octet-stream',
+      sliceIds,
+    });
+  }
+
+  if (slices.length === 0) throw new Error('No sampleable slices were produced from these files.');
+
+  const single = inputs.length === 1 ? inputs[0] : null;
+  const originalFilename = single ? single.filename : 'hashwick-bundle.zip';
+  const originalMimeType = single
+    ? single.mimeType || 'application/octet-stream'
+    : 'application/zip';
+
+  const manifest: BundleManifest = {
+    version: 2,
+    originalFilename,
+    originalMimeType,
+    entries,
+  };
+  shellInputs.push({
+    name: CONTAINER_MANIFEST_ENTRY,
+    data: encoder.encode(JSON.stringify(manifest)),
+  });
+  const containerShell = shellPayload(await zipEntries(shellInputs), 'Sample bundle manifest');
+
+  return {
+    containerFormat: 'bundle',
+    originalFilename,
+    originalMimeType,
+    slices,
+    containerShell,
+    sourceFiles: inputs.map((input) => ({
+      filename: input.filename,
+      mimeType: input.mimeType || 'application/octet-stream',
+    })),
+  };
+}
+
+function decodeUtf8(bytes: Uint8Array): string {
+  return new TextDecoder('utf-8').decode(bytes);
+}
+
+function encodeUtf8(text: string): Uint8Array {
+  return new TextEncoder().encode(text);
+}
+
+async function assembleContainerZip(params: {
+  entryOrder: string[];
+  getStatic: (path: string) => Uint8Array | undefined;
+  finalFiles: Map<string, Uint8Array>;
+  storeMimetype: boolean;
+}): Promise<Uint8Array> {
+  const orderedEntries: ZipEntryInput[] = [];
+  const emitted = new Set<string>();
+  for (const name of params.entryOrder) {
+    const data = params.finalFiles.get(name) ?? params.getStatic(name);
+    if (!data) continue;
+    emitted.add(name);
+    orderedEntries.push({
+      name,
+      data,
+      storeOnly: params.storeMimetype && name === 'mimetype',
+    });
+  }
+  for (const [name, data] of params.finalFiles.entries()) {
+    if (emitted.has(name)) continue;
+    orderedEntries.push({ name, data });
+  }
+  return zipEntries(orderedEntries);
+}
+
+async function buildEpubBytes(
+  chapters: EpubChapterRecipe[],
+  entryOrder: string[],
+  getStatic: (path: string) => Uint8Array | undefined,
+  decryptedSlices: Map<string, Uint8Array>,
+): Promise<Uint8Array> {
+  const finalFiles = new Map<string, Uint8Array>();
+  for (const ch of chapters) {
+    let stitched = ch.prefix;
+    for (const sliceId of ch.sliceIds) {
+      const partBytes = decryptedSlices.get(sliceId);
+      if (!partBytes) {
+        throw new Error(`Missing decrypted EPUB slice "${sliceId}" during reassembly.`);
+      }
+      stitched += decodeUtf8(partBytes);
+    }
+    stitched += ch.suffix;
+    finalFiles.set(ch.zipPath, encodeUtf8(stitched));
+  }
+  return assembleContainerZip({ entryOrder, getStatic, finalFiles, storeMimetype: true });
+}
+
+async function buildCbzBytes(
+  pages: CbzPageRecipe[],
+  entryOrder: string[],
+  getStatic: (path: string) => Uint8Array | undefined,
+  decryptedSlices: Map<string, Uint8Array>,
+): Promise<Uint8Array> {
+  const finalFiles = new Map<string, Uint8Array>();
+  for (const page of pages) {
+    const imgBytes = decryptedSlices.get(page.sliceId);
+    if (!imgBytes) {
+      throw new Error(`Missing decrypted CBZ page "${page.sliceId}" during reassembly.`);
+    }
+    finalFiles.set(page.zipPath, imgBytes);
+  }
+  return assembleContainerZip({ entryOrder, getStatic, finalFiles, storeMimetype: false });
+}
+
+function parseManifest(shellEntries: Map<string, Uint8Array>): AnyReassemblyManifest {
+  const manifestBytes = shellEntries.get(CONTAINER_MANIFEST_ENTRY);
+  if (!manifestBytes) {
+    throw new Error('Container shell is missing reassembly manifest.');
+  }
+  return JSON.parse(decodeUtf8(manifestBytes)) as AnyReassemblyManifest;
+}
+
+async function buildV1File(
+  manifest: ContainerReassemblyManifest,
+  shellEntries: Map<string, Uint8Array>,
+  decryptedSlices: Map<string, Uint8Array>,
+): Promise<{ bytes: Uint8Array; filename: string; mimeType: string }> {
+  const getStatic = (path: string) => shellEntries.get(path);
+  let bytes: Uint8Array;
+  if (manifest.format === 'epub' && manifest.epubChapters) {
+    bytes = await buildEpubBytes(
+      manifest.epubChapters,
+      manifest.entryOrder,
+      getStatic,
+      decryptedSlices,
+    );
+  } else if (manifest.format === 'cbz' && manifest.cbzPages) {
+    bytes = await buildCbzBytes(manifest.cbzPages, manifest.entryOrder, getStatic, decryptedSlices);
+  } else {
+    throw new Error('Container shell has an unsupported format.');
+  }
+  return { bytes, filename: manifest.originalFilename, mimeType: manifest.originalMimeType };
+}
+
+/**
  * Reassemble all decrypted slices + `container-shell` back into a valid, DRM-free `.epub` or `.cbz`.
+ * Only understands the revision-1 single-container shell layout (kept for legacy listings/tests).
  */
 export async function reassembleContainerFromSlices(
   containerShellBytes: Uint8Array,
   decryptedSlices: Map<string, Uint8Array>,
 ): Promise<{ bytes: Uint8Array; filename: string; mimeType: string }> {
   const shellEntries = await unzipEntries(containerShellBytes);
-  const manifestBytes = shellEntries.get(CONTAINER_MANIFEST_ENTRY);
-  if (!manifestBytes) {
-    throw new Error('Container shell is missing reassembly manifest.');
+  const manifest = parseManifest(shellEntries);
+  if (manifest.version !== 1) {
+    throw new Error('This shell is a multi-file bundle; use reassembleRandomSampling instead.');
   }
-  const decoder = new TextDecoder('utf-8');
-  const encoder = new TextEncoder();
-  const manifest = JSON.parse(decoder.decode(manifestBytes)) as ContainerReassemblyManifest;
+  return buildV1File(manifest, shellEntries, decryptedSlices);
+}
 
-  const finalFiles = new Map<string, Uint8Array>();
-  for (const [name, data] of shellEntries.entries()) {
-    if (name === CONTAINER_MANIFEST_ENTRY) continue;
-    finalFiles.set(name, data);
+function dedupeFilenames(files: Array<{ filename: string; bytes: Uint8Array }>): Array<{
+  filename: string;
+  bytes: Uint8Array;
+}> {
+  const used = new Set<string>();
+  return files.map((file) => {
+    if (!used.has(file.filename)) {
+      used.add(file.filename);
+      return file;
+    }
+    const dot = file.filename.lastIndexOf('.');
+    const base = dot > 0 ? file.filename.slice(0, dot) : file.filename;
+    const ext = dot > 0 ? file.filename.slice(dot) : '';
+    let n = 2;
+    let candidate = `${base} (${n})${ext}`;
+    while (used.has(candidate)) {
+      n += 1;
+      candidate = `${base} (${n})${ext}`;
+    }
+    used.add(candidate);
+    return { filename: candidate, bytes: file.bytes };
+  });
+}
+
+/**
+ * Reassemble a sampling shell of any version into downloadable file(s):
+ *  - single EPUB/CBZ or single-file bundle → that file directly
+ *  - multi-file bundle → a `.zip` containing every original file
+ */
+export async function reassembleRandomSampling(
+  containerShellBytes: Uint8Array,
+  decryptedSlices: Map<string, Uint8Array>,
+): Promise<{ bytes: Uint8Array; filename: string; mimeType: string }> {
+  const shellEntries = await unzipEntries(containerShellBytes);
+  const manifest = parseManifest(shellEntries);
+
+  if (manifest.version === 1) {
+    return buildV1File(manifest, shellEntries, decryptedSlices);
   }
 
-  if (manifest.format === 'epub' && manifest.epubChapters) {
-    for (const ch of manifest.epubChapters) {
-      let stitched = ch.prefix;
-      for (const sliceId of ch.sliceIds) {
-        const partBytes = decryptedSlices.get(sliceId);
-        if (!partBytes) {
-          throw new Error(`Missing decrypted EPUB slice "${sliceId}" during reassembly.`);
+  const files: Array<{ filename: string; bytes: Uint8Array }> = [];
+  for (const entry of manifest.entries) {
+    if (entry.kind === 'file') {
+      const parts: Uint8Array[] = [];
+      for (const sliceId of entry.sliceIds) {
+        const bytes = decryptedSlices.get(sliceId);
+        if (!bytes) {
+          throw new Error(`Missing decrypted slice "${sliceId}" for "${entry.filename}".`);
         }
-        stitched += decoder.decode(partBytes);
+        parts.push(bytes);
       }
-      stitched += ch.suffix;
-      finalFiles.set(ch.zipPath, encoder.encode(stitched));
+      const total = parts.reduce((sum, part) => sum + part.byteLength, 0);
+      const out = new Uint8Array(total);
+      let offset = 0;
+      for (const part of parts) {
+        out.set(part, offset);
+        offset += part.byteLength;
+      }
+      files.push({ filename: entry.filename, bytes: out });
+      continue;
     }
-  } else if (manifest.format === 'cbz' && manifest.cbzPages) {
-    for (const page of manifest.cbzPages) {
-      const imgBytes = decryptedSlices.get(page.sliceId);
-      if (!imgBytes) {
-        throw new Error(`Missing decrypted CBZ page "${page.sliceId}" during reassembly.`);
-      }
-      finalFiles.set(page.zipPath, imgBytes);
+
+    const getStatic = (path: string) => shellEntries.get(`${entry.entryId}/${path}`);
+    if (entry.kind === 'epub') {
+      files.push({
+        filename: entry.filename,
+        bytes: await buildEpubBytes(entry.chapters, entry.entryOrder, getStatic, decryptedSlices),
+      });
+    } else {
+      files.push({
+        filename: entry.filename,
+        bytes: await buildCbzBytes(entry.pages, entry.entryOrder, getStatic, decryptedSlices),
+      });
     }
   }
 
-  const orderedEntries: ZipEntryInput[] = [];
-  const emitted = new Set<string>();
-  for (const name of manifest.entryOrder) {
-    const data = finalFiles.get(name);
-    if (!data) continue;
-    emitted.add(name);
-    orderedEntries.push({
-      name,
-      data,
-      storeOnly: manifest.format === 'epub' && name === 'mimetype',
-    });
-  }
-  for (const [name, data] of finalFiles.entries()) {
-    if (emitted.has(name)) continue;
-    orderedEntries.push({ name, data });
+  if (files.length === 0) throw new Error('The sample bundle did not contain any files.');
+  if (files.length === 1) {
+    const only = files[0];
+    const singleEntry = manifest.entries[0];
+    return { bytes: only.bytes, filename: only.filename, mimeType: singleEntry.mimeType };
   }
 
-  const bytes = await zipEntries(orderedEntries);
+  const deduped = dedupeFilenames(files);
+  const zip = await zipEntries(deduped.map((file) => ({ name: file.filename, data: file.bytes })));
   return {
-    bytes,
-    filename: manifest.originalFilename,
-    mimeType: manifest.originalMimeType,
+    bytes: zip,
+    filename: manifest.originalFilename.endsWith('.zip')
+      ? manifest.originalFilename
+      : 'hashwick-bundle.zip',
+    mimeType: 'application/zip',
   };
 }
 

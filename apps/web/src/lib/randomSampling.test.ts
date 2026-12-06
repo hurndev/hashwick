@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
   extractSafeReadableBlocks,
+  guessPreviewMimeType,
   reassembleContainerFromSlices,
+  reassembleRandomSampling,
   selectRandomSampleSlicesBrowser,
   sliceCbzForRandomSampling,
   sliceEpubForRandomSampling,
+  sliceFilesForRandomSampling,
 } from './randomSampling';
 import { unzipEntries, zipEntries } from './zipArchive';
 
@@ -120,5 +123,106 @@ describe('Phase 2.2 client-side ZIP, EPUB/CBZ slicing, reassembly & block-hash s
     });
     expect(picked.length).toBe(3);
     expect(picked.some((s) => s.artifactId === 'giant-fake')).toBe(true);
+  });
+
+  it('classifies slice filenames into readable preview MIME types', () => {
+    expect(guessPreviewMimeType('slice-001.html')).toBe('text/html');
+    expect(guessPreviewMimeType('page-001.jpg')).toBe('image/jpeg');
+    expect(guessPreviewMimeType('page-002.png')).toBe('image/png');
+    expect(guessPreviewMimeType('notes-text-001.txt')).toBe('text/plain');
+    expect(guessPreviewMimeType('app-bin-001.bin')).toBe('application/octet-stream');
+  });
+
+  it('slices multi-file text/image/binary bundles and reassembles them losslessly', async () => {
+    const encoder = new TextEncoder();
+    const text = Array.from(
+      { length: 220 },
+      (_, i) => `Line ${i + 1}: verifiable prose spanning multiple readable text lines.`,
+    ).join('\n');
+    const image = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4, 5, 6, 7]);
+    const binary = new Uint8Array(200_000);
+    for (let i = 0; i < binary.length; i++) binary[i] = i % 251;
+
+    const sliced = await sliceFilesForRandomSampling([
+      { filename: 'notes.md', mimeType: 'text/markdown', bytes: encoder.encode(text) },
+      { filename: 'cover.png', mimeType: 'image/png', bytes: image },
+      { filename: 'app.bin', mimeType: 'application/octet-stream', bytes: binary },
+    ]);
+
+    expect(sliced.containerFormat).toBe('bundle');
+    expect(sliced.sourceFiles.map((f) => f.filename)).toEqual(['notes.md', 'cover.png', 'app.bin']);
+    // Text splits into multiple readable slices; image is a single whole-file slice.
+    expect(sliced.slices.some((s) => s.id.startsWith('f0-text-'))).toBe(true);
+    expect(sliced.slices.filter((s) => s.id === 'f1-image-001').length).toBe(1);
+    // 200 KB / 64 KB chunks → 4 binary slices.
+    expect(sliced.slices.filter((s) => s.id.startsWith('f2-bin-')).length).toBe(4);
+
+    const sliceMap = new Map(sliced.slices.map((s) => [s.id, s.bytes]));
+    const rebuilt = await reassembleRandomSampling(sliced.containerShell.bytes, sliceMap);
+    expect(rebuilt.mimeType).toBe('application/zip');
+    const unpacked = await unzipEntries(rebuilt.bytes);
+    expect(new TextDecoder().decode(unpacked.get('notes.md')!)).toBe(text);
+    expect(Array.from(unpacked.get('cover.png')!)).toEqual(Array.from(image));
+    expect(Array.from(unpacked.get('app.bin')!)).toEqual(Array.from(binary));
+  });
+
+  it('returns a single non-container file directly instead of wrapping it in a ZIP', async () => {
+    const bytes = new Uint8Array([1, 2, 3, 4, 5]);
+    const sliced = await sliceFilesForRandomSampling([
+      { filename: 'clip.mp3', mimeType: 'audio/mpeg', bytes },
+    ]);
+    expect(sliced.containerFormat).toBe('bundle');
+    const rebuilt = await reassembleRandomSampling(
+      sliced.containerShell.bytes,
+      new Map(sliced.slices.map((s) => [s.id, s.bytes])),
+    );
+    expect(rebuilt.filename).toBe('clip.mp3');
+    expect(rebuilt.mimeType).toBe('audio/mpeg');
+    expect(Array.from(rebuilt.bytes)).toEqual([1, 2, 3, 4, 5]);
+  });
+
+  it('rebuilds an EPUB that sits inside a multi-file bundle', async () => {
+    const encoder = new TextEncoder();
+    const chapter =
+      '<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ch 1</title></head><body><h1>Bundled Chapter</h1>' +
+      Array.from(
+        { length: 20 },
+        (_, i) =>
+          `<p>Paragraph ${i + 1}: bundled ebook prose that must survive slicing and namespaced shell storage intact.</p>`,
+      ).join('\n') +
+      '</body></html>';
+    const book = await zipEntries([
+      { name: 'mimetype', data: encoder.encode('application/epub+zip'), storeOnly: true },
+      {
+        name: 'META-INF/container.xml',
+        data: encoder.encode(
+          '<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>',
+        ),
+      },
+      {
+        name: 'OEBPS/content.opf',
+        data: encoder.encode(
+          '<package><manifest><item id="c1" href="ch01.xhtml"/></manifest><spine><itemref idref="c1"/></spine></package>',
+        ),
+      },
+      { name: 'OEBPS/ch01.xhtml', data: encoder.encode(chapter) },
+    ]);
+    const art = new Uint8Array([9, 8, 7]);
+
+    const sliced = await sliceFilesForRandomSampling([
+      { filename: 'book.epub', mimeType: 'application/epub+zip', bytes: book },
+      { filename: 'art.png', mimeType: 'image/png', bytes: art },
+    ]);
+    expect(sliced.containerFormat).toBe('bundle');
+
+    const sliceMap = new Map(sliced.slices.map((s) => [s.id, s.bytes]));
+    const rebuilt = await reassembleRandomSampling(sliced.containerShell.bytes, sliceMap);
+    const unpacked = await unzipEntries(rebuilt.bytes);
+    const rebuiltEpub = unpacked.get('book.epub');
+    expect(rebuiltEpub).toBeTruthy();
+    const epubEntries = await unzipEntries(rebuiltEpub!);
+    expect(new TextDecoder().decode(epubEntries.get('mimetype')!)).toBe('application/epub+zip');
+    expect(new TextDecoder().decode(epubEntries.get('OEBPS/ch01.xhtml')!)).toBe(chapter);
+    expect(Array.from(unpacked.get('art.png')!)).toEqual([9, 8, 7]);
   });
 });

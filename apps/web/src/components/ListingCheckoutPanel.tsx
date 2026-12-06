@@ -730,7 +730,7 @@ export const ListingCheckoutPanel: React.FC<ListingCheckoutPanelProps> = (props)
                             : `Download ${listing.randomSampling.originalFilename}`}
                         </button>
                         <p className="text-sm text-[var(--hw-ink-muted)]">
-                          Decrypts every committed slice, verifies each SHA-256 hash, and rebuilds the original {listing.randomSampling.containerFormat.toUpperCase()} locally.
+                          Decrypts every committed slice, verifies each SHA-256 hash, and rebuilds {listing.randomSampling.containerFormat === 'bundle' ? 'your files' : `the original ${listing.randomSampling.containerFormat.toUpperCase()}`} locally.
                         </p>
                         <button
                           onClick={() => onShowReportFormChange(!showReportForm)}

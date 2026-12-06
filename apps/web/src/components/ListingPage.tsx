@@ -69,7 +69,7 @@ import { ListingCheckoutPanel } from './ListingCheckoutPanel';
 import { DirectExtraCopiesPanel } from './DirectExtraCopiesPanel';
 import { DirectSupportPanel } from './DirectSupportPanel';
 import { downloadBlob, downloadJsonFile } from '../lib/download';
-import { reassembleContainerFromSlices } from '../lib/randomSampling';
+import { reassembleRandomSampling } from '../lib/randomSampling';
 
 interface ListingPageProps {
   listing: Listing;
@@ -1238,7 +1238,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
         completedBytes += artifact.plaintextSizeBytes;
         setDecryptProgress({ processedBytes: completedBytes, totalBytes });
       }
-      const rebuilt = await reassembleContainerFromSlices(shellBytes, decryptedSlices);
+      const rebuilt = await reassembleRandomSampling(shellBytes, decryptedSlices);
       downloadBlob(
         new Blob([new Uint8Array(rebuilt.bytes)], { type: rebuilt.mimeType }),
         rebuilt.filename,

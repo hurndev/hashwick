@@ -226,7 +226,7 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
           <div className="space-y-1.5">
             <h2 className="text-xl font-bold tracking-[-0.02em] text-[var(--hw-ink)]">Random samples from the work itself</h2>
             <p className="max-w-3xl text-sm leading-relaxed text-[var(--hw-ink-muted)]">
-              A confirmed BCH block—not the seller—chooses samples such as book pages, comic panels, or a short segment of a song.
+              A confirmed BCH block—not the seller—chooses samples from the committed files: book pages, comic panels, or slices of documents, audio, video, and other formats.
             </p>
           </div>
         </div>

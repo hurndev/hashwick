@@ -1,13 +1,18 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { CheckCircle2, Clock3, Loader2, ShieldCheck, Shuffle } from 'lucide-react';
+import { CheckCircle2, Clock3, Download, Loader2, ShieldCheck, Shuffle } from 'lucide-react';
 import type { Listing } from '../data/catalog';
+import { formatFileSize } from '../lib/format';
 import {
   INDEXER_URL,
   fetchBlobWithMirrorsAndResume,
   fetchRandomSamplesLive,
   type LiveRandomSampleResponse,
 } from '../lib/liveApi';
-import { extractSafeReadableBlocks, selectRandomSampleSlicesBrowser } from '../lib/randomSampling';
+import {
+  extractSafeReadableBlocks,
+  guessPreviewMimeType,
+  selectRandomSampleSlicesBrowser,
+} from '../lib/randomSampling';
 import { canonicalJson } from '../lib/sellerVault';
 import { bytesToHex, computeItemTag16Hex, wasmCrypto } from '../lib/wasmCrypto';
 
@@ -16,8 +21,11 @@ interface VerifiedRandomSample {
   title: string;
   mimeType: string;
   filename: string;
+  sizeBytes: number;
   text?: ReturnType<typeof extractSafeReadableBlocks>;
+  plainText?: string;
   objectUrl?: string;
+  downloadUrl?: string;
 }
 
 export const RandomSamplesPanel: React.FC<{ listing: Listing }> = ({ listing }) => {
@@ -133,22 +141,38 @@ export const RandomSamplesPanel: React.FC<{ listing: Listing }> = ({ listing }) 
           undefined,
           artifact.plaintextSha256,
         );
-        let objectUrl: string | undefined;
-        let text: VerifiedRandomSample['text'];
-        if (sample.mimeType === 'text/html') {
-          text = extractSafeReadableBlocks(await decrypted.blob.text());
-        } else if (sample.mimeType.startsWith('image/')) {
-          objectUrl = URL.createObjectURL(new Blob([decrypted.blob], { type: sample.mimeType }));
-          objectUrls.current.push(objectUrl);
-        }
+        const plainBytes = new Uint8Array(await decrypted.blob.arrayBuffer());
         await decrypted.dispose();
+
+        // Derive the preview type from the signed artifact filename so a seller cannot spoof it.
+        const mimeType = guessPreviewMimeType(artifact.filename);
+        const previewBlob = new Blob([plainBytes], { type: mimeType });
+        let objectUrl: string | undefined;
+        let downloadUrl: string | undefined;
+        let text: VerifiedRandomSample['text'];
+        let plainText: string | undefined;
+        if (mimeType === 'text/html') {
+          text = extractSafeReadableBlocks(new TextDecoder('utf-8').decode(plainBytes));
+        } else if (mimeType === 'text/plain') {
+          plainText = new TextDecoder('utf-8').decode(plainBytes);
+        } else if (mimeType.startsWith('image/')) {
+          objectUrl = URL.createObjectURL(previewBlob);
+          objectUrls.current.push(objectUrl);
+        } else {
+          downloadUrl = URL.createObjectURL(previewBlob);
+          objectUrls.current.push(downloadUrl);
+        }
+
         verified.push({
           artifactId: sample.artifactId,
           title: sample.title,
-          mimeType: sample.mimeType,
+          mimeType,
           filename: artifact.filename,
+          sizeBytes: plainBytes.byteLength,
           text,
+          plainText,
           objectUrl,
+          downloadUrl,
         });
       }
       setSamples(verified);
@@ -166,6 +190,10 @@ export const RandomSamplesPanel: React.FC<{ listing: Listing }> = ({ listing }) 
     : response?.anchorBlock.confirmed
       ? 'awaiting_reveal'
       : 'awaiting_block';
+  const scopeLabel =
+    spec.containerFormat === 'bundle'
+      ? 'the committed files'
+      : spec.originalFilename;
 
   return (
     <section className="rounded-2xl border border-[var(--hw-verified)]/30 bg-[var(--hw-verified-soft)]/20 p-5 space-y-4">
@@ -176,7 +204,7 @@ export const RandomSamplesPanel: React.FC<{ listing: Listing }> = ({ listing }) 
             Block-hash random samples
           </h3>
           <p className="text-sm text-[var(--hw-ink-muted)]">
-            {spec.sampleCount} slices selected from the first {spec.spoilerWindowPercent}% of {spec.originalFilename} by the confirmed BCH anchor block—not by the seller.
+            {spec.sampleCount} slices selected from the first {spec.spoilerWindowPercent}% of {scopeLabel} by the confirmed BCH anchor block—not by the seller.
           </p>
         </div>
         <span className="text-sm text-[var(--hw-ink-faint)]">
@@ -229,7 +257,27 @@ export const RandomSamplesPanel: React.FC<{ listing: Listing }> = ({ listing }) 
                   ))}
                 </div>
               )}
+              {sample.plainText && (
+                <pre className="max-h-80 overflow-auto whitespace-pre-wrap rounded-lg border border-[var(--hw-border)] bg-[var(--hw-surface)] p-3 font-mono-code text-sm text-[var(--hw-ink-muted)]">
+                  {sample.plainText}
+                </pre>
+              )}
               {sample.objectUrl && <img src={sample.objectUrl} alt={sample.title} className="max-h-[36rem] rounded-lg border border-[var(--hw-border)]" />}
+              {sample.downloadUrl && (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--hw-border)] bg-[var(--hw-surface)] px-3.5 py-2.5">
+                  <span className="text-sm text-[var(--hw-ink-muted)]">
+                    Binary sample · {formatFileSize(sample.sizeBytes)} · block-hash selected
+                  </span>
+                  <a
+                    href={sample.downloadUrl}
+                    download={sample.filename}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--hw-border-strong)] bg-[var(--hw-bg)] px-3 py-1.5 text-sm font-semibold text-[var(--hw-ink)] hover:border-[var(--hw-accent)]"
+                  >
+                    <Download className="h-3.5 w-3.5 text-[var(--hw-accent)]" />
+                    Save sample
+                  </a>
+                </div>
+              )}
             </article>
           ))}
         </div>

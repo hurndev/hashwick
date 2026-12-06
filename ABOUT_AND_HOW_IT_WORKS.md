@@ -72,7 +72,7 @@ OP_RETURN "HWK1" <creator> <listing_hash>
 
 ## Know what you're buying before you pay
 
-Hashwick can randomly sample the actual work for sale: a few pages of a book, panels from a comic, or 20 seconds of a song. This gives buyers a more representative preview with less need to trust the seller.
+Hashwick can randomly sample the actual files for sale: pages from a book, panels from a comic, text from a document, or slices of any other file type—including multi-file releases. This gives buyers a more representative preview with less need to trust the seller. Text and images preview inline; other formats are revealed as verifiable slices.
 
 ### Selection cannot be cherry-picked
 

@@ -866,7 +866,7 @@ export async function prepareListingFromBrowserVault(params: {
     provableSample?: boolean;
   }>;
   randomSampling?: {
-    containerFormat: 'epub' | 'cbz';
+    containerFormat: 'epub' | 'cbz' | 'bundle';
     originalFilename: string;
     originalMimeType: string;
     sliceArtifactIds: string[];
@@ -874,6 +874,8 @@ export async function prepareListingFromBrowserVault(params: {
     sampleCount: number;
     spoilerWindowPercent: number;
   } | null;
+  /** Original files (never slices) for catalog display; used when randomSampling is set. */
+  sourceFiles?: Array<{ filename: string; mimeType: string }>;
   onEncryptionProgress?: (progress: {
     processedBytes: number;
     totalBytes: number;
@@ -1073,7 +1075,9 @@ export async function prepareListingFromBrowserVault(params: {
   const cleanTip = params.tipAddress?.trim() || vaultWithKem.tipAddress?.trim() || null;
   const primaryArtifact = artifacts[0];
   const formatSummary = params.randomSampling
-    ? `${params.randomSampling.containerFormat.toUpperCase()} · ${params.randomSampling.sliceArtifactIds.length} verifiable slices`
+    ? params.randomSampling.containerFormat === 'bundle'
+      ? `${params.sourceFiles?.length ?? 0} files · ${params.randomSampling.sliceArtifactIds.length} verifiable slices`
+      : `${params.randomSampling.containerFormat.toUpperCase()} · ${params.randomSampling.sliceArtifactIds.length} verifiable slices`
     : artifacts.length === 1
       ? primaryArtifact.filename.split('.').pop()?.toUpperCase() || primaryArtifact.label
       : artifacts.map((a) => a.label).join(' · ');
@@ -1097,7 +1101,9 @@ export async function prepareListingFromBrowserVault(params: {
     category: params.category,
     formatSummary,
     contents: params.randomSampling
-      ? [params.randomSampling.originalFilename]
+      ? (params.sourceFiles?.map((file) => file.filename) ?? [
+          params.randomSampling.originalFilename,
+        ])
       : artifacts.map((a) => a.filename),
     priceSats: isFreeRelease ? 0 : params.priceSats,
     ...(!isFreeRelease && params.allowPayWhatYouWant ? { allowPayWhatYouWant: true } : {}),

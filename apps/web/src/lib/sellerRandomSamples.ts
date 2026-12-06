@@ -7,7 +7,7 @@ import {
   type LiveRandomSampleRevealEntry,
   type LiveSignedRandomSampleSet,
 } from './liveApi';
-import { selectRandomSampleSlicesBrowser } from './randomSampling';
+import { guessPreviewMimeType, selectRandomSampleSlicesBrowser } from './randomSampling';
 import { canonicalJson, type SellerVault } from './sellerVault';
 import { hexToBytes, wasmCrypto } from './wasmCrypto';
 
@@ -68,18 +68,7 @@ export async function revealRandomSamplesForListing(
       artifactId: artifact.id,
       sliceIndex: pick.sliceIndex,
       title: artifact.label,
-      mimeType:
-        spec.containerFormat === 'epub'
-          ? 'text/html'
-          : /\.jpe?g$/i.test(artifact.filename)
-            ? 'image/jpeg'
-            : /\.png$/i.test(artifact.filename)
-              ? 'image/png'
-              : /\.webp$/i.test(artifact.filename)
-                ? 'image/webp'
-                : /\.gif$/i.test(artifact.filename)
-                  ? 'image/gif'
-                  : 'application/octet-stream',
+      mimeType: guessPreviewMimeType(artifact.filename),
       tag16Hex: proof.tag16_hex,
       kItemHex: proof.k_item_hex,
       piSampleSha256: stored.sha256,

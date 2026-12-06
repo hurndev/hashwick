@@ -143,12 +143,12 @@ export const AboutPage: React.FC<AboutPageProps> = ({
           <div className="space-y-1.5">
             <h2 className="text-lg font-bold text-[var(--hw-ink)]">Know what you&apos;re buying before you pay</h2>
             <p className="text-sm leading-relaxed text-[var(--hw-ink-muted)]">
-              Hashwick can randomly sample the actual work for sale: a few pages of a book, panels from a comic, or 20 seconds of a song. A confirmed Bitcoin Cash block hash makes the selection, so the seller cannot showcase only the best parts.
+              Hashwick can randomly sample the actual files for sale: pages from a book, panels from a comic, text from a document, or slices of any other file type—including multi-file releases. A confirmed Bitcoin Cash block hash makes the selection, so the seller cannot showcase only the best parts.
             </p>
           </div>
         </div>
         <p className="text-sm leading-relaxed text-[var(--hw-ink-muted)]">
-          Your browser verifies that every sample belongs to the exact package for sale. You get a more representative preview with less need to trust the seller.
+          Your browser verifies that every sample belongs to the exact package for sale. Text and images preview inline; other formats arrive as verifiable slices you can save and inspect. You get a more representative preview with less need to trust the seller.
         </p>
       </section>
 
