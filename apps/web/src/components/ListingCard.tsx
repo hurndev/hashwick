@@ -1,6 +1,7 @@
 import React from 'react';
 import { AlertTriangle, ArrowUpRight, Globe } from 'lucide-react';
 import type { Listing } from '../data/catalog';
+import { formatFiatCents } from '../lib/liveApi';
 import { CoverArt } from './CoverArt';
 import { FulfillmentBadge } from './FulfillmentBadge';
 
@@ -103,14 +104,29 @@ export const ListingCard: React.FC<ListingCardProps> = ({
           </div>
 
           <div className="pt-3 border-t border-[var(--hw-border)] flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <span className="inline-flex items-center rounded-full px-3 py-1 font-mono-code text-sm font-bold leading-none bg-[var(--hw-lime)] text-[var(--hw-lime-fg)]">
-                {listing.priceBch} BCH
-              </span>
-              {listing.priceUsd > 0 && (
-                <span className="font-mono-code text-sm text-[var(--hw-ink-muted)]">
-                  ${listing.priceUsd.toFixed(2)}
+            <div className="flex flex-wrap items-center gap-2">
+              {listing.isFreeRelease || listing.priceBch === 0 ? (
+                <span className="inline-flex items-center rounded-full px-3 py-1 font-mono-code text-sm font-bold leading-none bg-[var(--hw-verified-soft)] text-[var(--hw-verified)]">
+                  Free
                 </span>
+              ) : (
+                <>
+                  <span className="inline-flex items-center rounded-full px-3 py-1 font-mono-code text-sm font-bold leading-none bg-[var(--hw-lime)] text-[var(--hw-lime-fg)]">
+                    {listing.priceBch}
+                    {listing.allowPayWhatYouWant ? '+' : ''} BCH
+                  </span>
+                  {listing.pricing ? (
+                    <span className="font-mono-code text-sm text-[var(--hw-ink-muted)]">
+                      {formatFiatCents(listing.pricing.targetCents, listing.pricing.displayCurrency)}
+                    </span>
+                  ) : (
+                    listing.priceUsd > 0 && (
+                      <span className="font-mono-code text-sm text-[var(--hw-ink-muted)]">
+                        ${listing.priceUsd.toFixed(2)}
+                      </span>
+                    )
+                  )}
+                </>
               )}
             </div>
 

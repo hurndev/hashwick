@@ -10,7 +10,10 @@ import {
 import { LISTING_CATEGORIES, STOREFRONT_INFO, type Category } from '../data/catalog';
 import { formatFileSize } from '../lib/format';
 import {
+  convertFiatCentsToSats,
+  fetchFiatRatesLive,
   publishListingLive,
+  type LiveFiatRates,
   type LiveIndexerInfo,
   type RemoteSignedListingRow,
 } from '../lib/liveApi';
@@ -141,6 +144,22 @@ export const PublishPage: React.FC<PublishPageProps> = ({
       ? (editBody.priceSats / 1e8).toFixed(8).replace(/0+$/, '').replace(/\.$/, '')
       : (initialDraft?.priceBch ?? ''),
   );
+  const [pricingMode, setPricingMode] = useState<'bch' | 'fiat' | 'free'>(() => {
+    if (editBody?.isFreeRelease || editBody?.priceSats === 0) return 'free';
+    if (editBody?.pricing) return 'fiat';
+    return 'bch';
+  });
+  const [fiatCurrency, setFiatCurrency] = useState<'USD' | 'EUR' | 'GBP'>(
+    () => editBody?.pricing?.displayCurrency ?? 'USD',
+  );
+  const [fiatAmount, setFiatAmount] = useState(() =>
+    editBody?.pricing ? (editBody.pricing.targetCents / 100).toFixed(2) : '',
+  );
+  const [allowPayWhatYouWant, setAllowPayWhatYouWant] = useState(
+    () => Boolean(editBody?.allowPayWhatYouWant),
+  );
+  const [fiatRates, setFiatRates] = useState<LiveFiatRates | null>(null);
+  const [extraMirrorsText, setExtraMirrorsText] = useState('');
   const [autoSpeed, setAutoSpeed] = useState<'instant' | 'next-block'>(() =>
     editBody
       ? editBody.fulfillment.mode === 'next-block'
@@ -182,6 +201,17 @@ export const PublishPage: React.FC<PublishPageProps> = ({
     sigPreview: string;
     anchorTxId?: string;
   } | null>(null);
+
+  useEffect(() => {
+    if (pricingMode !== 'fiat') return;
+    let cancelled = false;
+    void fetchFiatRatesLive().then((rates) => {
+      if (!cancelled) setFiatRates(rates);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [pricingMode]);
 
   useEffect(() => {
     if (connectedWallet?.address && !payoutAddress.trim()) {
@@ -247,11 +277,33 @@ export const PublishPage: React.FC<PublishPageProps> = ({
     setPublishError(null);
     try {
       const cleanTitle = title.trim();
-      const priceSats = Math.round(Number(priceBch) * 1e8);
-      if (!cleanTitle) throw new Error('Enter a title for your listing.');
-      if (!Number.isFinite(priceSats) || priceSats < 2000) {
-        throw new Error('Enter a valid price of at least 0.00002 BCH.');
+      const isFreeRelease = pricingMode === 'free';
+      let priceSats = 0;
+      let pricingSpec: { displayCurrency: 'USD' | 'EUR' | 'GBP'; targetCents: number } | null = null;
+
+      if (!isFreeRelease) {
+        if (pricingMode === 'fiat') {
+          const parsedFiat = Number(fiatAmount);
+          const targetCents = Math.round(parsedFiat * 100);
+          if (!Number.isFinite(targetCents) || targetCents < 50) {
+            throw new Error(`Enter a valid ${fiatCurrency} price of at least 0.50.`);
+          }
+          const activeRates = fiatRates ?? (await fetchFiatRatesLive());
+          priceSats = convertFiatCentsToSats(targetCents, fiatCurrency, activeRates);
+          pricingSpec = { displayCurrency: fiatCurrency, targetCents };
+        } else {
+          priceSats = Math.round(Number(priceBch) * 1e8);
+          if (!Number.isFinite(priceSats) || priceSats < 2000) {
+            throw new Error('Enter a valid price of at least 0.00002 BCH.');
+          }
+        }
       }
+      if (!cleanTitle) throw new Error('Enter a title for your listing.');
+
+      const extraMirrors = extraMirrorsText
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => /^https?:\/\/.+/i.test(line));
 
       // Edit Revision flow (reuses the same UI without file upload or storefront fee)
       if (editingListing) {
@@ -276,6 +328,8 @@ export const PublishPage: React.FC<PublishPageProps> = ({
             category,
             payoutAddress: payoutAddress.trim() || undefined,
             priceSats,
+            allowPayWhatYouWant: !isFreeRelease && allowPayWhatYouWant,
+            pricing: pricingSpec,
             autoSpeed,
             typicalWaitLabel: manualTypicalWait,
             refundTimeoutBlocks: effectiveRefundTimeoutBlocks,
@@ -348,6 +402,10 @@ export const PublishPage: React.FC<PublishPageProps> = ({
           description: description.trim(),
           category,
           priceSats,
+          allowPayWhatYouWant: !isFreeRelease && allowPayWhatYouWant,
+          isFreeRelease,
+          pricing: pricingSpec,
+          extraMirrors,
           autoSpeed,
           typicalWaitLabel: manualTypicalWait,
           refundTimeoutBlocks: effectiveRefundTimeoutBlocks,
@@ -491,6 +549,10 @@ export const PublishPage: React.FC<PublishPageProps> = ({
     setSubtitle('');
     setDescription('');
     setPriceBch('');
+    setPricingMode('bch');
+    setFiatAmount('');
+    setAllowPayWhatYouWant(false);
+    setExtraMirrorsText('');
     setCategory('Music');
     setAutoSpeed('instant');
     setManualTypicalWait('~6 hours');
@@ -621,55 +683,169 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                 </p>
               </div>
 
-              <div className={`grid grid-cols-1 ${isEditing ? '' : 'sm:grid-cols-2'} gap-4`}>
-                <div>
-                  <label className="block text-sm font-medium text-[var(--hw-ink-muted)] mb-1.5">
-                    Price (BCH)
+              <div className="space-y-4">
+                <div className="space-y-2">
+                  <label className="block text-sm font-medium text-[var(--hw-ink-muted)]">
+                    Pricing model
                   </label>
-                  <input
-                    type="text"
-                    required
-                    value={priceBch}
-                    onChange={(e) => setPriceBch(e.target.value)}
-                    placeholder="e.g. 0.022"
-                    inputMode="decimal"
-                    className="w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-4 py-2.5 font-mono-code text-sm text-[var(--hw-ink)] focus:outline-none focus:border-[var(--hw-accent)]"
-                  />
+                  <div className="inline-flex flex-wrap rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] p-1 gap-1">
+                    {(
+                      [
+                        ['bch', 'Fixed BCH'],
+                        ['fiat', 'Fiat-pegged'],
+                        ...(isEditing ? [] : [['free', 'Free ($0)']]),
+                      ] as Array<['bch' | 'fiat' | 'free', string]>
+                    ).map(([mode, label]) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() => setPricingMode(mode)}
+                        className={`rounded-lg px-3.5 py-1.5 text-sm font-semibold transition-colors cursor-pointer ${
+                          pricingMode === mode
+                            ? 'bg-[var(--hw-accent)] text-[var(--hw-accent-fg)]'
+                            : 'text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)]'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-                {!isEditing && (
-                  <div>
-                    <label className="block text-sm font-medium text-[var(--hw-ink-muted)] mb-1.5">
-                      {selectedFiles.length > 1 ? `Files (${selectedFiles.length})` : 'File'}
-                    </label>
-                    <label className="flex items-center gap-2.5 rounded-xl border border-dashed border-[var(--hw-border-strong)] bg-[var(--hw-surface-subtle)]/60 px-4 py-2.5 text-sm text-[var(--hw-ink-muted)] cursor-pointer hover:border-[var(--hw-accent)]">
-                      <FileArchive className="h-4 w-4 text-[var(--hw-accent)] shrink-0" />
-                      <span className="truncate">
-                        {selectedFile
-                          ? selectedFiles.length > 1
-                            ? `${selectedFile.name} + ${selectedFiles.length - 1} more`
-                            : selectedFile.name
-                          : initialDraft?.fileName
-                            ? `Reselect ${initialDraft.fileName}…`
-                            : 'Choose file…'}
-                      </span>
+
+                <div className={`grid grid-cols-1 ${isEditing ? '' : 'sm:grid-cols-2'} gap-4`}>
+                  {pricingMode === 'bch' && (
+                    <div>
+                      <label className="block text-sm font-medium text-[var(--hw-ink-muted)] mb-1.5">
+                        {allowPayWhatYouWant ? 'Minimum price (BCH)' : 'Price (BCH)'}
+                      </label>
                       <input
-                        type="file"
-                        required={selectedFiles.length === 0}
-                        className="hidden"
-                        onChange={(e) => {
-                          const picked = e.target.files?.[0] ?? null;
-                          if (!picked) return;
-                          setSelectedFiles((prev) => {
-                            const nextEntry = {
-                              file: picked,
-                              label: suggestArtifactLabel(picked.name),
-                              provableSample: false,
-                            };
-                            return prev.length > 1 ? [nextEntry, ...prev.slice(1)] : [nextEntry];
-                          });
-                        }}
+                        type="text"
+                        required
+                        value={priceBch}
+                        onChange={(e) => setPriceBch(e.target.value)}
+                        placeholder="e.g. 0.022"
+                        inputMode="decimal"
+                        className="w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-4 py-2.5 font-mono-code text-sm text-[var(--hw-ink)] focus:outline-none focus:border-[var(--hw-accent)]"
                       />
+                    </div>
+                  )}
+
+                  {pricingMode === 'fiat' && (
+                    <div className="space-y-1.5">
+                      <label className="block text-sm font-medium text-[var(--hw-ink-muted)]">
+                        {allowPayWhatYouWant ? 'Minimum fiat price' : 'Fiat-pegged unit price'}
+                      </label>
+                      <div className="flex gap-2">
+                        <select
+                          value={fiatCurrency}
+                          onChange={(e) =>
+                            setFiatCurrency(e.target.value as 'USD' | 'EUR' | 'GBP')
+                          }
+                          className="w-24 rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-3 py-2.5 text-sm font-semibold text-[var(--hw-ink)] focus:outline-none focus:border-[var(--hw-accent)]"
+                        >
+                          <option value="USD">USD</option>
+                          <option value="EUR">EUR</option>
+                          <option value="GBP">GBP</option>
+                        </select>
+                        <input
+                          type="text"
+                          required
+                          value={fiatAmount}
+                          onChange={(e) => setFiatAmount(e.target.value)}
+                          placeholder="e.g. 12.00"
+                          inputMode="decimal"
+                          className="flex-1 rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-4 py-2.5 font-mono-code text-sm text-[var(--hw-ink)] focus:outline-none focus:border-[var(--hw-accent)]"
+                        />
+                      </div>
+                      {fiatRates && Number(fiatAmount) > 0 && (
+                        <p className="text-sm font-mono-code text-[var(--hw-ink-faint)]">
+                          Live quote: ≈{' '}
+                          {(
+                            convertFiatCentsToSats(
+                              Math.round(Number(fiatAmount) * 100),
+                              fiatCurrency,
+                              fiatRates,
+                            ) / 1e8
+                          ).toFixed(6)}{' '}
+                          BCH (locked at offer time, no revision needed)
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  {pricingMode === 'free' && (
+                    <div className="rounded-xl border border-[var(--hw-verified)]/30 bg-[var(--hw-verified-soft)] px-4 py-3 text-sm text-[var(--hw-verified)]">
+                      Unencrypted $0 release. Buyers download directly with SHA-256 verification and
+                      can optionally send you a BCH tip.
+                    </div>
+                  )}
+
+                  {!isEditing && (
+                    <div>
+                      <label className="block text-sm font-medium text-[var(--hw-ink-muted)] mb-1.5">
+                        {selectedFiles.length > 1 ? `Files (${selectedFiles.length})` : 'File'}
+                      </label>
+                      <label className="flex items-center gap-2.5 rounded-xl border border-dashed border-[var(--hw-border-strong)] bg-[var(--hw-surface-subtle)]/60 px-4 py-2.5 text-sm text-[var(--hw-ink-muted)] cursor-pointer hover:border-[var(--hw-accent)]">
+                        <FileArchive className="h-4 w-4 text-[var(--hw-accent)] shrink-0" />
+                        <span className="truncate">
+                          {selectedFile
+                            ? selectedFiles.length > 1
+                              ? `${selectedFile.name} + ${selectedFiles.length - 1} more`
+                              : selectedFile.name
+                            : initialDraft?.fileName
+                              ? `Reselect ${initialDraft.fileName}…`
+                              : 'Choose file…'}
+                        </span>
+                        <input
+                          type="file"
+                          required={selectedFiles.length === 0}
+                          className="hidden"
+                          onChange={(e) => {
+                            const picked = e.target.files?.[0] ?? null;
+                            if (!picked) return;
+                            setSelectedFiles((prev) => {
+                              const nextEntry = {
+                                file: picked,
+                                label: suggestArtifactLabel(picked.name),
+                                provableSample: false,
+                              };
+                              return prev.length > 1 ? [nextEntry, ...prev.slice(1)] : [nextEntry];
+                            });
+                          }}
+                        />
+                      </label>
+                    </div>
+                  )}
+                </div>
+
+                {pricingMode !== 'free' && (
+                  <label className="inline-flex items-center gap-2 text-sm text-[var(--hw-ink-muted)] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={allowPayWhatYouWant}
+                      onChange={(e) => setAllowPayWhatYouWant(e.target.checked)}
+                      className="rounded border-[var(--hw-border-strong)] accent-[var(--hw-accent)]"
+                    />
+                    Allow Pay-What-You-Want (buyers can pay above the minimum in one atomic escrow)
+                  </label>
+                )}
+
+                {!isEditing && (
+                  <div className="space-y-1.5">
+                    <label className="block text-sm font-medium text-[var(--hw-ink-muted)]">
+                      Additional HTTPS / Arweave mirrors (optional)
                     </label>
+                    <textarea
+                      rows={2}
+                      value={extraMirrorsText}
+                      onChange={(e) => setExtraMirrorsText(e.target.value)}
+                      placeholder="https://arweave.net/<txid> (one mirror URL per line)"
+                      className="w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-3.5 py-2 font-mono-code text-sm text-[var(--hw-ink)] placeholder:text-[var(--hw-ink-faint)] focus:outline-none focus:border-[var(--hw-accent)] resize-y"
+                    />
+                    <p className="text-sm text-[var(--hw-ink-faint)]">
+                      Added to <code className="font-mono-code">mirrors[]</code> alongside the
+                      storefront blob. Buyers fall back automatically and resume via HTTP Range.
+                    </p>
                   </div>
                 )}
               </div>
@@ -733,7 +909,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                             {formatFileSize(entry.file.size)}
                           </span>
                         </div>
-                        {selectedFiles.length > 1 && (
+                        {selectedFiles.length > 1 && pricingMode !== 'free' && (
                           <label
                             className="inline-flex items-center gap-1.5 text-sm font-medium text-[var(--hw-ink-muted)] cursor-pointer shrink-0"
                             title="Generate a 2-block pi_sample ZK proof so buyers can verify and decrypt this file straight from the committed package before paying"
@@ -754,7 +930,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                             Free provable sample
                           </label>
                         )}
-                        {selectedFiles.length > 1 && (
+                        {selectedFiles.length > 1 && pricingMode !== 'free' && (
                           <button
                             type="button"
                             onClick={() =>
@@ -770,9 +946,9 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                     ))}
                   </div>
                   <p className="text-sm text-[var(--hw-ink-faint)]">
-                    Each file encrypts under its own subkey derived from one master key. Buyers pay
-                    once and can download individual formats or platforms selectively. Files stay
-                    immutable after publishing.
+                    {pricingMode === 'free'
+                      ? 'Files are uploaded unencrypted and verified by SHA-256 so anyone can download them directly. Files stay immutable after publishing.'
+                      : 'Each file encrypts under its own subkey derived from one master key. Buyers pay once and can download individual formats or platforms selectively. Files stay immutable after publishing.'}
                   </p>
                 </div>
               )}
@@ -890,14 +1066,16 @@ export const PublishPage: React.FC<PublishPageProps> = ({
             )}
 
             {/* Shared Order Fulfillment Settings */}
-            <OrderFulfillmentFields
-              autoSpeed={autoSpeed}
-              manualTypicalWait={manualTypicalWait}
-              maxRefundHours={maxRefundHours}
-              onAutoSpeedChange={setAutoSpeed}
-              onManualTypicalWaitChange={setManualTypicalWait}
-              onMaxRefundHoursChange={setMaxRefundHours}
-            />
+            {pricingMode !== 'free' && (
+              <OrderFulfillmentFields
+                autoSpeed={autoSpeed}
+                manualTypicalWait={manualTypicalWait}
+                maxRefundHours={maxRefundHours}
+                onAutoSpeedChange={setAutoSpeed}
+                onManualTypicalWaitChange={setManualTypicalWait}
+                onMaxRefundHoursChange={setMaxRefundHours}
+              />
+            )}
           </div>
 
           <PublishSummary

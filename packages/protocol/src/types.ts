@@ -87,6 +87,22 @@ export interface CreatorExternalLink {
   url: string;
 }
 
+export type FiatCurrencyCode = 'USD' | 'EUR' | 'GBP';
+
+/** Optional live fiat-pegged unit price converted to locked sats at offer time. */
+export interface FiatPricingSpec {
+  displayCurrency: FiatCurrencyCode;
+  /** Target unit price in minor units (e.g. 1200 = $12.00). */
+  targetCents: number;
+}
+
+/** Snapshot of 1 BCH priced in major fiat currencies for live fiat-pegged quoting. */
+export interface FiatRatesSnapshot {
+  bchPerCurrency: Record<FiatCurrencyCode, number>;
+  updatedAt: string;
+  source: string;
+}
+
 /** Unsigned canonical listing body signed by the creator's ML-DSA-65 identity key. */
 export interface ListingBody {
   version: 1;
@@ -127,7 +143,14 @@ export interface ListingBody {
   category: ListingCategory;
   formatSummary: string;
   contents: string[];
+  /** Unit price in satoshis (`0` for unencrypted `$0` free releases). */
   priceSats: number;
+  /** When true, buyers may propose `offerSats >= priceSats * quantity` in one atomic escrow. */
+  allowPayWhatYouWant?: boolean;
+  /** When true (with `priceSats === 0`), files are unencrypted free releases verified by SHA-256. */
+  isFreeRelease?: boolean;
+  /** Optional fiat-pegged unit pricing converted to locked sats at offer time. */
+  pricing?: FiatPricingSpec | null;
   fulfillment: FulfillmentSpec;
   /** SHA-256 commitment to the master symmetric encryption key K_master (`h_master`). */
   masterKeyCommitment: string;
@@ -370,6 +393,8 @@ export interface PurchaseRequestRecord {
   purchaseMode: FulfillmentMode;
   /** Number of copies/licenses requested (default 1). */
   quantity?: number;
+  /** Optional buyer-proposed total sats (PWYW >= minimum or fiat-pegged quote). */
+  offerSats?: number | null;
   /** 'escrow' for standard atomic key swap; 'direct_invoice' for existing owners buying extra copies. */
   requestKind?: PurchaseRequestKind;
   /** Instant offers must arrive before this pre-funding deadline; null for manual requests. */

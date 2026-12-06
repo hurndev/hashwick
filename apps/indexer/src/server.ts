@@ -16,6 +16,9 @@ import {
   INSTANT_REFUND_TIMEOUT_BLOCKS,
   pqCrypto,
   sha256Hex,
+  type FiatCurrencyCode,
+  type FiatPricingSpec,
+  type FiatRatesSnapshot,
   type IndexerInfo,
   type ProofOfPurchaseReport,
   type PurchaseRequestKind,
@@ -67,6 +70,8 @@ export interface IndexerServerOptions {
   blobUploadRatePerMinute?: number;
   /** Cancel unfunded requested/offered requests older than this (default 7 days). */
   staleRequestTtlMs?: number;
+  /** Optional static fiat rates override for offline dev or deterministic tests. */
+  fiatRatesOverride?: Record<FiatCurrencyCode, number>;
 }
 
 export interface RunningIndexer {
@@ -83,10 +88,56 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, {
     'content-type': 'application/json; charset=utf-8',
     'access-control-allow-origin': '*',
-    'access-control-allow-methods': 'GET, POST, PUT, OPTIONS',
-    'access-control-allow-headers': 'content-type, x-admin-token',
+    'access-control-allow-methods': 'GET, HEAD, POST, PUT, OPTIONS',
+    'access-control-allow-headers': 'content-type, x-admin-token, range',
   });
   res.end(payload);
+}
+
+const DEFAULT_FALLBACK_FIAT_RATES: Record<FiatCurrencyCode, number> = {
+  USD: 450,
+  EUR: 415,
+  GBP: 355,
+};
+
+function parseSingleByteRange(
+  rangeHeader: string,
+  totalBytes: number,
+): { start: number; end: number } | 'invalid' {
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
+  if (!match || totalBytes <= 0) return 'invalid';
+  const [, rawStart, rawEnd] = match;
+  if (rawStart === '' && rawEnd === '') return 'invalid';
+  let start: number;
+  let end: number;
+  if (rawStart === '') {
+    const suffixLength = Number(rawEnd);
+    if (!Number.isInteger(suffixLength) || suffixLength <= 0) return 'invalid';
+    start = Math.max(0, totalBytes - suffixLength);
+    end = totalBytes - 1;
+  } else {
+    start = Number(rawStart);
+    end = rawEnd === '' ? totalBytes - 1 : Number(rawEnd);
+  }
+  if (
+    !Number.isInteger(start) ||
+    !Number.isInteger(end) ||
+    start < 0 ||
+    start >= totalBytes ||
+    end < start
+  ) {
+    return 'invalid';
+  }
+  return { start, end: Math.min(end, totalBytes - 1) };
+}
+
+function computeFiatMinSats(
+  pricing: FiatPricingSpec,
+  rates: Record<FiatCurrencyCode, number>,
+): number {
+  const bchPrice = rates[pricing.displayCurrency];
+  if (!bchPrice || bchPrice <= 0) return 0;
+  return Math.max(1000, Math.round(((pricing.targetCents / 100) / bchPrice) * 1e8));
 }
 
 function isRoutableIpv4(address: string): boolean {
@@ -281,13 +332,61 @@ export async function startIndexerServer(
     moderatorKemPubkeyHex: moderatorKem?.encaps_key_hex ?? null,
   };
 
+  let cachedRates: { snapshot: FiatRatesSnapshot; fetchedAtMs: number } | null = null;
+  const getFiatRates = async (): Promise<FiatRatesSnapshot> => {
+    if (opts.fiatRatesOverride) {
+      return {
+        bchPerCurrency: opts.fiatRatesOverride,
+        updatedAt: new Date().toISOString(),
+        source: 'configured-override',
+      };
+    }
+    const now = Date.now();
+    if (cachedRates && now - cachedRates.fetchedAtMs < 60_000) {
+      return cachedRates.snapshot;
+    }
+    try {
+      const response = await fetch(
+        'https://api.coingecko.com/api/v3/simple/price?ids=bitcoin-cash&vs_currencies=usd,eur,gbp',
+        { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(4_000) },
+      );
+      if (response.ok) {
+        const data = (await response.json()) as {
+          'bitcoin-cash'?: { usd?: number; eur?: number; gbp?: number };
+        };
+        const bch = data['bitcoin-cash'];
+        if (bch?.usd && bch?.eur && bch?.gbp) {
+          const snapshot: FiatRatesSnapshot = {
+            bchPerCurrency: {
+              USD: Number(bch.usd),
+              EUR: Number(bch.eur),
+              GBP: Number(bch.gbp),
+            },
+            updatedAt: new Date().toISOString(),
+            source: 'coingecko',
+          };
+          cachedRates = { snapshot, fetchedAtMs: now };
+          return snapshot;
+        }
+      }
+    } catch {
+      // Fall through to cached or default fallback rates
+    }
+    if (cachedRates) return cachedRates.snapshot;
+    return {
+      bchPerCurrency: { ...DEFAULT_FALLBACK_FIAT_RATES },
+      updatedAt: new Date().toISOString(),
+      source: 'fallback-reference',
+    };
+  };
+
   const server = createServer(async (req, res) => {
     try {
       if (req.method === 'OPTIONS') {
         res.writeHead(204, {
           'access-control-allow-origin': '*',
-          'access-control-allow-methods': 'GET, POST, PUT, OPTIONS',
-          'access-control-allow-headers': 'content-type, x-admin-token',
+          'access-control-allow-methods': 'GET, HEAD, POST, PUT, OPTIONS',
+          'access-control-allow-headers': 'content-type, x-admin-token, range',
         });
         res.end();
         return;
@@ -299,6 +398,13 @@ export async function startIndexerServer(
       // 1. Storefront discovery & fee policy
       if (req.method === 'GET' && path === '/api/indexer-info') {
         sendJson(res, 200, info);
+        return;
+      }
+
+      // 1a. Live fiat-pegged BCH exchange rates (optional quoting helper)
+      if (req.method === 'GET' && path === '/api/rates') {
+        const snapshot = await getFiatRates();
+        sendJson(res, 200, snapshot);
         return;
       }
 
@@ -457,21 +563,74 @@ export async function startIndexerServer(
       }
 
       const blobMatch = path.match(/^\/blobs\/([0-9a-f]{64})$/);
-      if (req.method === 'GET' && blobMatch) {
-        const data = blobs.get(blobMatch[1]);
-        if (!data) {
+      if ((req.method === 'GET' || req.method === 'HEAD') && blobMatch) {
+        const sha256 = blobMatch[1];
+        const meta = blobs.stat(sha256);
+        if (!meta) {
           sendJson(res, 404, { error: 'Blob not found' });
           return;
         }
-        const publicMimeType = store.findBlobMimeType(blobMatch[1]);
-        res.writeHead(200, {
+        const total = meta.sizeBytes;
+        const publicMimeType = store.findBlobMimeType(sha256);
+        const baseHeaders: Record<string, string> = {
           'content-type': publicMimeType ?? 'application/octet-stream',
-          'content-length': String(data.length),
+          'accept-ranges': 'bytes',
           'cache-control': 'public, max-age=31536000, immutable',
           'access-control-allow-origin': '*',
+          'access-control-expose-headers': 'content-range, accept-ranges, content-length',
           ...(publicMimeType ? { 'content-disposition': 'inline' } : {}),
+        };
+
+        const rangeHeader = req.headers.range;
+        if (typeof rangeHeader === 'string' && rangeHeader.trim().length > 0) {
+          const parsedRange = parseSingleByteRange(rangeHeader, total);
+          if (parsedRange === 'invalid') {
+            res.writeHead(416, {
+              ...baseHeaders,
+              'content-range': `bytes */${total}`,
+            });
+            res.end();
+            return;
+          }
+          const chunkLength = parsedRange.end - parsedRange.start + 1;
+          res.writeHead(206, {
+            ...baseHeaders,
+            'content-range': `bytes ${parsedRange.start}-${parsedRange.end}/${total}`,
+            'content-length': String(chunkLength),
+          });
+          if (req.method === 'HEAD') {
+            res.end();
+            return;
+          }
+          const stream = blobs.createStream(sha256, parsedRange);
+          if (!stream) {
+            res.end();
+            return;
+          }
+          stream.on('error', () => {
+            if (!res.writableEnded) res.end();
+          });
+          stream.pipe(res);
+          return;
+        }
+
+        res.writeHead(200, {
+          ...baseHeaders,
+          'content-length': String(total),
         });
-        res.end(data);
+        if (req.method === 'HEAD') {
+          res.end();
+          return;
+        }
+        const stream = blobs.createStream(sha256);
+        if (!stream) {
+          res.end();
+          return;
+        }
+        stream.on('error', () => {
+          if (!res.writableEnded) res.end();
+        });
+        stream.pipe(res);
         return;
       }
 
@@ -524,6 +683,34 @@ export async function startIndexerServer(
         }
         if (sigCheck.creator_id !== signedListing.body.creatorId) {
           sendJson(res, 400, { error: 'creatorId does not match ML-DSA-65 public key' });
+          return;
+        }
+
+        // Validate pricing & free-release constraints
+        if (
+          !Number.isInteger(signedListing.body.priceSats) ||
+          signedListing.body.priceSats < 0
+        ) {
+          sendJson(res, 400, { error: 'priceSats must be a non-negative integer' });
+          return;
+        }
+        if (signedListing.body.pricing) {
+          const { displayCurrency, targetCents } = signedListing.body.pricing;
+          if (!['USD', 'EUR', 'GBP'].includes(displayCurrency)) {
+            sendJson(res, 400, { error: 'pricing.displayCurrency must be USD, EUR, or GBP' });
+            return;
+          }
+          if (!Number.isInteger(targetCents) || targetCents < 1) {
+            sendJson(res, 400, { error: 'pricing.targetCents must be a positive integer' });
+            return;
+          }
+        }
+        const isFree =
+          signedListing.body.isFreeRelease === true || signedListing.body.priceSats === 0;
+        if (!isFree && !/^[0-9a-f]{64}$/i.test(signedListing.body.masterKeyCommitment)) {
+          sendJson(res, 400, {
+            error: 'Paid listings require a valid 64-char hex masterKeyCommitment',
+          });
           return;
         }
 
@@ -907,6 +1094,7 @@ export async function startIndexerServer(
           cancelTokenHash,
           purchaseMode: requestedMode,
           quantity: requestedQuantity,
+          offerSats: requestedOfferSats,
           requestKind: requestedKind,
         } = JSON.parse(raw.toString('utf8')) as {
           listingId: string;
@@ -914,6 +1102,7 @@ export async function startIndexerServer(
           cancelTokenHash?: string;
           purchaseMode?: 'instant' | 'next-block' | 'manual';
           quantity?: number;
+          offerSats?: number;
           requestKind?: PurchaseRequestKind;
         };
         if (!listingId || !buyerKemPubkeyHex || !/^[0-9a-f]+$/i.test(buyerKemPubkeyHex)) {
@@ -944,6 +1133,44 @@ export async function startIndexerServer(
           sendJson(res, 404, { error: 'Listing not found' });
           return;
         }
+        const listingBody = listing.signedListing.body;
+        if (listingBody.isFreeRelease || listingBody.priceSats === 0) {
+          sendJson(res, 400, {
+            error: 'Free releases can be downloaded directly without escrow checkout.',
+          });
+          return;
+        }
+
+        let validatedOfferSats: number | null = null;
+        if (requestedOfferSats !== undefined && requestedOfferSats !== null) {
+          if (!Number.isInteger(requestedOfferSats) || requestedOfferSats < 1000) {
+            sendJson(res, 400, { error: 'offerSats must be an integer >= 1000 satoshis' });
+            return;
+          }
+          let minUnitSats = listingBody.priceSats;
+          if (listingBody.pricing) {
+            const rates = await getFiatRates();
+            const fiatQuoted = computeFiatMinSats(listingBody.pricing, rates.bchPerCurrency);
+            if (fiatQuoted > 0) {
+              // Allow 2% slippage cushion for live fiat quoting between buyer view and request arrival
+              minUnitSats = Math.floor(fiatQuoted * 0.98);
+            }
+          }
+          const minTotalSats = minUnitSats * quantity;
+          if (requestedOfferSats < minTotalSats) {
+            sendJson(res, 400, {
+              error: `offerSats (${requestedOfferSats}) is below the listing minimum (${minTotalSats} sats)`,
+            });
+            return;
+          }
+          if (!listingBody.allowPayWhatYouWant && !listingBody.pricing && requestedOfferSats !== listingBody.priceSats * quantity) {
+            sendJson(res, 400, {
+              error: 'This listing has a fixed price (Pay-What-You-Want is not enabled)',
+            });
+            return;
+          }
+          validatedOfferSats = requestedOfferSats;
+        }
         if (
           requestedMode !== undefined &&
           requestedMode !== 'instant' &&
@@ -970,6 +1197,7 @@ export async function startIndexerServer(
           cancelTokenHash: cancelTokenHash?.toLowerCase(),
           purchaseMode,
           quantity,
+          offerSats: validatedOfferSats,
           requestKind,
           offerDeadlineAt:
             purchaseMode === 'instant'

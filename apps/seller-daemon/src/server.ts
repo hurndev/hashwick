@@ -133,11 +133,13 @@ export async function startSellerDaemon(
           buyerKemEncapsKeyHex,
           purchaseMode: requestedMode,
           quantity: requestedQuantity,
+          offerSats: requestedOfferSats,
         } = await readJson<{
           listingId: string;
           buyerKemEncapsKeyHex?: string;
           purchaseMode?: 'instant' | 'next-block' | 'manual';
           quantity?: number;
+          offerSats?: number;
         }>(req);
 
         const item = store.getCatalogItem(listingId);
@@ -147,7 +149,17 @@ export async function startSellerDaemon(
         }
 
         const quantity = Math.max(1, Math.min(100, Math.floor(requestedQuantity ?? 1)));
-        const totalPriceSats = item.priceSats * quantity;
+        const minTotalSats = item.priceSats * quantity;
+        let totalPriceSats = minTotalSats;
+        if (requestedOfferSats !== undefined && requestedOfferSats !== null) {
+          if (!Number.isInteger(requestedOfferSats) || requestedOfferSats < minTotalSats) {
+            sendJson(res, 400, {
+              error: `offerSats (${requestedOfferSats}) must be an integer >= ${minTotalSats}`,
+            });
+            return;
+          }
+          totalPriceSats = requestedOfferSats;
+        }
         const purchaseMode = requestedMode ?? item.fulfillmentMode;
         if (purchaseMode === 'instant' && item.fulfillmentMode !== 'instant') {
           sendJson(res, 409, { error: 'Instant fulfilment is not configured for this listing' });

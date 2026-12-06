@@ -1,6 +1,16 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { createWriteStream } from 'node:fs';
+import {
+  createReadStream,
+  createWriteStream,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+  type ReadStream,
+} from 'node:fs';
 import { join } from 'node:path';
 import { finished } from 'node:stream/promises';
 
@@ -74,6 +84,21 @@ export class BlobStore {
     const dest = this.pathFor(sha256);
     if (!existsSync(dest)) return null;
     return readFileSync(dest);
+  }
+
+  stat(sha256: string): { sizeBytes: number } | null {
+    if (!/^[0-9a-f]{64}$/.test(sha256)) return null;
+    const dest = this.pathFor(sha256);
+    if (!existsSync(dest)) return null;
+    return { sizeBytes: statSync(dest).size };
+  }
+
+  /** Stream full blob or inclusive byte range `[start, end]` without buffering into RAM. */
+  createStream(sha256: string, range?: { start: number; end: number }): ReadStream | null {
+    if (!/^[0-9a-f]{64}$/.test(sha256)) return null;
+    const dest = this.pathFor(sha256);
+    if (!existsSync(dest)) return null;
+    return range ? createReadStream(dest, { start: range.start, end: range.end }) : createReadStream(dest);
   }
 
   private pathFor(sha256: string): string {

@@ -163,6 +163,9 @@ export class IndexerStore {
         `ALTER TABLE purchase_requests ADD COLUMN request_kind TEXT NOT NULL DEFAULT 'escrow'`,
       );
     }
+    if (!requestColumns.some((column) => column.name === 'offer_sats')) {
+      this.db.exec(`ALTER TABLE purchase_requests ADD COLUMN offer_sats INTEGER`);
+    }
   }
 
   close(): void {
@@ -315,6 +318,12 @@ export class IndexerStore {
       for (const preview of body.previews ?? []) {
         if (preview.source.sha256 === sha256) return preview.source.mimeType;
       }
+      if (body.isFreeRelease || body.priceSats === 0) {
+        if (body.archive?.sha256 === sha256) return body.archive.mimeType;
+        for (const artifact of body.artifacts ?? []) {
+          if (artifact.source.sha256 === sha256) return artifact.source.mimeType;
+        }
+      }
     }
     return null;
   }
@@ -348,6 +357,7 @@ export class IndexerStore {
     cancelTokenHash?: string;
     purchaseMode: FulfillmentMode;
     quantity?: number;
+    offerSats?: number | null;
     requestKind?: PurchaseRequestKind;
     offerDeadlineAt: string | null;
   }): PurchaseRequestRecord {
@@ -359,8 +369,8 @@ export class IndexerStore {
       .prepare(
         `INSERT INTO purchase_requests (
           request_id, listing_id, creator_id, buyer_kem_pubkey_hex, cancel_token_hash,
-          purchase_mode, quantity, request_kind, offer_deadline_at, status, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'requested', ?, ?)`,
+          purchase_mode, quantity, offer_sats, request_kind, offer_deadline_at, status, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'requested', ?, ?)`,
       )
       .run(
         params.requestId,
@@ -370,6 +380,7 @@ export class IndexerStore {
         params.cancelTokenHash ?? null,
         params.purchaseMode,
         quantity,
+        params.offerSats ?? null,
         requestKind,
         params.offerDeadlineAt,
         now,
@@ -766,6 +777,8 @@ export class IndexerStore {
           : 'manual',
       quantity:
         row.quantity !== null && row.quantity !== undefined ? Math.max(1, Number(row.quantity)) : 1,
+      offerSats:
+        row.offer_sats !== null && row.offer_sats !== undefined ? Number(row.offer_sats) : null,
       requestKind:
         row.request_kind === 'direct_invoice' ? 'direct_invoice' : 'escrow',
       offerDeadlineAt: row.offer_deadline_at ? String(row.offer_deadline_at) : null,

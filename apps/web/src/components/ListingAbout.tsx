@@ -538,9 +538,26 @@ export const ListingAbout: React.FC<{ listing: Listing }> = ({ listing }) => {
               <div className="px-5 pb-5 pt-2 border-t border-[var(--hw-border)] bg-[var(--hw-surface-subtle)]/40 space-y-2.5 text-sm">
                 {[
                   ['Creator ID (ML-DSA-65)', listing.creatorId, true],
-                  ['Ciphertext Hash H(C)', listing.protocol.ciphertextHash, true],
-                  ['Key Commitment h_master', listing.protocol.masterKeyCommitment, true],
-                  ['Archive Mirror', listing.protocol.ipfsCid, true],
+                  [
+                    listing.isFreeRelease ? 'Plaintext Hash SHA-256' : 'Ciphertext Hash H(C)',
+                    listing.protocol.ciphertextHash,
+                    true,
+                  ],
+                  [
+                    'Key Commitment h_master',
+                    listing.isFreeRelease
+                      ? 'Unencrypted $0 free release'
+                      : listing.protocol.masterKeyCommitment,
+                    !listing.isFreeRelease,
+                  ],
+                  [
+                    `Archive Mirrors (${(listing.protocol.mirrors?.length ?? 1)})`,
+                    (listing.protocol.mirrors && listing.protocol.mirrors.length > 0
+                      ? listing.protocol.mirrors
+                      : [listing.protocol.ipfsCid]
+                    ).join(' · '),
+                    true,
+                  ],
                   ['BCH OP_RETURN Anchor', listing.protocol.anchorTxId, true],
                   [
                     'Seller Endpoint',

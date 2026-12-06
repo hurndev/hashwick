@@ -607,6 +607,12 @@ export interface BrowserListingBody {
   formatSummary: string;
   contents: string[];
   priceSats: number;
+  allowPayWhatYouWant?: boolean;
+  isFreeRelease?: boolean;
+  pricing?: {
+    displayCurrency: 'USD' | 'EUR' | 'GBP';
+    targetCents: number;
+  } | null;
   fulfillment: {
     mode: 'instant' | 'next-block' | 'manual';
     daemonEndpoint: string | null;
@@ -652,6 +658,13 @@ export async function prepareListingFromBrowserVault(params: {
   description: string;
   category: string;
   priceSats: number;
+  allowPayWhatYouWant?: boolean;
+  isFreeRelease?: boolean;
+  pricing?: {
+    displayCurrency: 'USD' | 'EUR' | 'GBP';
+    targetCents: number;
+  } | null;
+  extraMirrors?: string[];
   autoSpeed: 'instant' | 'next-block';
   typicalWaitLabel: string;
   refundTimeoutBlocks: number;
@@ -675,12 +688,16 @@ export async function prepareListingFromBrowserVault(params: {
   tipAddress?: string;
   creatorName: string;
 }): Promise<BrowserPreparedListing> {
-  if (!params.payoutAddress.trim()) {
+  const isFreeRelease = Boolean(params.isFreeRelease || params.priceSats === 0);
+  if (!isFreeRelease && !params.payoutAddress.trim()) {
     throw new Error(
-      'Connect a BCH wallet or enter a payout xpub / address before adding a listing.',
+      'Connect a BCH wallet or enter a payout xpub / address before adding a paid listing.',
     );
   }
   const vaultWithKem = await ensureSellerKemKey(params.vault);
+  const cleanExtraMirrors = (params.extraMirrors ?? [])
+    .map((m) => m.trim())
+    .filter((m) => /^https?:\/\/.+/i.test(m));
 
   const inputFiles =
     params.files && params.files.length > 0
@@ -695,13 +712,16 @@ export async function prepareListingFromBrowserVault(params: {
           },
         ];
 
-  // 1. Generate one K_master for the listing; derive an independent 1-block K_item per artifact.
-  const kMasterHex = generateRandomHex32();
-  const hMasterHex = await sha256HexBrowser(
-    new Uint8Array(
-      Array.from({ length: 32 }, (_, i) => parseInt(kMasterHex.slice(i * 2, i * 2 + 2), 16)),
-    ),
-  );
+  // 1. For paid releases: generate K_master and encrypt every artifact under 1-block K_item.
+  //    For $0 free releases: upload unencrypted plaintext directly (SHA-256 verified, no K_master).
+  const kMasterHex = isFreeRelease ? '' : generateRandomHex32();
+  const hMasterHex = isFreeRelease
+    ? ''
+    : await sha256HexBrowser(
+        new Uint8Array(
+          Array.from({ length: 32 }, (_, i) => parseInt(kMasterHex.slice(i * 2, i * 2 + 2), 16)),
+        ),
+      );
 
   const totalInputBytes = inputFiles.reduce((sum, entry) => sum + entry.file.size, 0);
   let completedBytes = 0;
@@ -724,6 +744,44 @@ export async function prepareListingFromBrowserVault(params: {
       itemId = `${baseSlug}-${suffix++}`;
     }
     usedIds.add(itemId);
+
+    if (isFreeRelease) {
+      const plainBytes = new Uint8Array(await entry.file.arrayBuffer());
+      const plaintextSha256 = await sha256HexBrowser(plainBytes);
+      completedBytes += entry.file.size;
+      params.onEncryptionProgress?.({
+        processedBytes: completedBytes,
+        totalBytes: totalInputBytes,
+      });
+
+      const blobRes = await fetch(`${INDEXER_URL}/api/blobs`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/octet-stream' },
+        body: entry.file,
+      });
+      const storedBlob = (await blobRes.json().catch(() => null)) as
+        | { sha256?: string; sizeBytes?: number; error?: string }
+        | null;
+      if (!blobRes.ok || !storedBlob?.sha256) {
+        throw new Error(storedBlob?.error ?? `Free release blob upload failed (${blobRes.status})`);
+      }
+
+      artifacts.push({
+        id: itemId,
+        label,
+        filename: entry.fileName,
+        keySaltHex: '',
+        plaintextSha256,
+        plaintextSizeBytes: entry.file.size,
+        source: {
+          sha256: storedBlob.sha256,
+          sizeBytes: storedBlob.sizeBytes ?? entry.file.size,
+          mimeType: entry.mimeType || entry.file.type || 'application/octet-stream',
+          mirrors: [`${INDEXER_URL}/blobs/${storedBlob.sha256}`, ...cleanExtraMirrors],
+        },
+      });
+      continue;
+    }
 
     const keySaltHex = generateRandomHex32();
     const { k_item_hex } = await wasmCrypto.deriveItemKey(kMasterHex, itemId, keySaltHex);
@@ -763,7 +821,7 @@ export async function prepareListingFromBrowserVault(params: {
         sha256: storedBlob.sha256,
         sizeBytes: storedBlob.sizeBytes ?? enc.archive.blob.size,
         mimeType: 'application/octet-stream',
-        mirrors: [`${INDEXER_URL}/blobs/${storedBlob.sha256}`],
+        mirrors: [`${INDEXER_URL}/blobs/${storedBlob.sha256}`, ...cleanExtraMirrors],
       },
     });
 
@@ -825,7 +883,10 @@ export async function prepareListingFromBrowserVault(params: {
     category: params.category,
     formatSummary,
     contents: artifacts.map((a) => a.filename),
-    priceSats: params.priceSats,
+    priceSats: isFreeRelease ? 0 : params.priceSats,
+    ...(!isFreeRelease && params.allowPayWhatYouWant ? { allowPayWhatYouWant: true } : {}),
+    ...(isFreeRelease ? { isFreeRelease: true } : {}),
+    ...(!isFreeRelease && params.pricing ? { pricing: params.pricing } : {}),
     fulfillment: {
       mode: params.autoSpeed,
       daemonEndpoint: null,
@@ -894,6 +955,11 @@ export async function prepareListingRevisionFromBrowserVault(params: {
     payoutAddress?: string;
     tipAddress?: string;
     priceSats?: number;
+    allowPayWhatYouWant?: boolean;
+    pricing?: {
+      displayCurrency: 'USD' | 'EUR' | 'GBP';
+      targetCents: number;
+    } | null;
     autoSpeed?: 'instant' | 'next-block';
     typicalWaitLabel?: string;
     refundTimeoutBlocks?: number;
@@ -926,6 +992,10 @@ export async function prepareListingRevisionFromBrowserVault(params: {
     description: params.updates?.description?.trim() ?? current.description,
     category: params.updates?.category ?? current.category,
     priceSats: params.updates?.priceSats ?? current.priceSats,
+    ...(params.updates?.allowPayWhatYouWant !== undefined
+      ? { allowPayWhatYouWant: params.updates.allowPayWhatYouWant }
+      : {}),
+    ...(params.updates?.pricing !== undefined ? { pricing: params.updates.pricing } : {}),
     fulfillment: {
       ...current.fulfillment,
       ...(params.updates?.autoSpeed ? { mode: params.updates.autoSpeed } : {}),
@@ -1046,7 +1116,16 @@ export async function approveRequestFromBrowserVault(
 
   const purchaseMode = request.purchaseMode;
   const quantity = Math.max(1, Math.min(100, Math.floor(request.quantity ?? 1)));
-  const totalPriceSats = item.priceSats * quantity;
+  const minTotalSats = item.priceSats * quantity;
+  let totalPriceSats = minTotalSats;
+  if (typeof request.offerSats === 'number' && Number.isInteger(request.offerSats)) {
+    if (request.offerSats < minTotalSats) {
+      throw new Error(
+        `Buyer offerSats (${request.offerSats}) is below listing minimum (${minTotalSats} sats).`,
+      );
+    }
+    totalPriceSats = request.offerSats;
+  }
   let offerPayoutAddress = vaultWithKem.payoutAddress.trim();
   let payoutIndex: number | undefined;
   let nextPayoutIndex = vaultWithKem.nextPayoutIndex ?? 0;

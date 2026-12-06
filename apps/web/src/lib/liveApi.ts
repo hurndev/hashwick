@@ -55,6 +55,7 @@ export interface LivePurchaseRequest {
   buyerKemPubkeyHex: string;
   purchaseMode: 'instant' | 'next-block' | 'manual';
   quantity?: number;
+  offerSats?: number | null;
   requestKind?: 'escrow' | 'direct_invoice';
   offerDeadlineAt: string | null;
   status: LivePurchaseRequestStatus;
@@ -172,6 +173,12 @@ export interface RemoteSignedListingRow {
       formatSummary: string;
       contents: string[];
       priceSats: number;
+      allowPayWhatYouWant?: boolean;
+      isFreeRelease?: boolean;
+      pricing?: {
+        displayCurrency: 'USD' | 'EUR' | 'GBP';
+        targetCents: number;
+      } | null;
       fulfillment: {
         mode: 'instant' | 'next-block' | 'manual';
         daemonEndpoint: string | null;
@@ -311,6 +318,9 @@ export function mapRemoteRowToListing(row: RemoteSignedListingRow, index: number
     creatorLinks: b.creatorLinks ?? [],
     priceBch,
     priceUsd,
+    allowPayWhatYouWant: Boolean(b.allowPayWhatYouWant),
+    isFreeRelease: Boolean(b.isFreeRelease || b.priceSats === 0),
+    pricing: b.pricing ?? null,
     fileSize: formatFileSize(
       b.artifacts && b.artifacts.length > 0
         ? b.artifacts.reduce((sum, item) => sum + item.plaintextSizeBytes, 0)
@@ -357,6 +367,7 @@ export function mapRemoteRowToListing(row: RemoteSignedListingRow, index: number
       ciphertextHash: b.archive.sha256,
       masterKeyCommitment: b.masterKeyCommitment,
       ipfsCid: b.archive.mirrors[0] ?? '',
+      mirrors: b.archive.mirrors,
       anchorTxId: row.anchorTxId,
       daemonEndpoint: b.fulfillment.daemonEndpoint,
       pqSignatureAlg: 'ML-DSA-65',
@@ -801,6 +812,7 @@ export async function createPurchaseRequestLive(
   purchaseMode: 'instant' | 'next-block' | 'manual' = 'manual',
   options?: {
     quantity?: number;
+    offerSats?: number;
     requestKind?: 'escrow' | 'direct_invoice';
   },
 ): Promise<{ request: LivePurchaseRequest; sellerOnline: boolean }> {
@@ -814,6 +826,9 @@ export async function createPurchaseRequestLive(
       cancelTokenHash,
       purchaseMode,
       ...(options?.quantity && options.quantity > 1 ? { quantity: options.quantity } : {}),
+      ...(typeof options?.offerSats === 'number' && options.offerSats > 0
+        ? { offerSats: options.offerSats }
+        : {}),
       ...(options?.requestKind ? { requestKind: options.requestKind } : {}),
     }),
     signal: AbortSignal.timeout(10_000),
@@ -955,6 +970,175 @@ export async function claimManualRequestLive(requestId: string): Promise<{
     throw new Error(json.error ?? `Claim failed (${res.status})`);
   }
   return { request: json.request, claimTxId: json.claimTxId, claimTxHex: json.claimTxHex };
+}
+
+export interface LiveFiatRates {
+  bchPerCurrency: Record<'USD' | 'EUR' | 'GBP', number>;
+  updatedAt: string;
+  source: string;
+}
+
+const DEFAULT_BROWSER_FIAT_RATES: LiveFiatRates = {
+  bchPerCurrency: { USD: 450, EUR: 415, GBP: 355 },
+  updatedAt: new Date(0).toISOString(),
+  source: 'fallback-reference',
+};
+
+let cachedBrowserRates: { snapshot: LiveFiatRates; fetchedAtMs: number } | null = null;
+
+export async function fetchFiatRatesLive(): Promise<LiveFiatRates> {
+  const now = Date.now();
+  if (cachedBrowserRates && now - cachedBrowserRates.fetchedAtMs < 60_000) {
+    return cachedBrowserRates.snapshot;
+  }
+  try {
+    const res = await fetch(`${INDEXER_URL}/api/rates`, {
+      signal: AbortSignal.timeout(5_000),
+    });
+    if (res.ok) {
+      const snapshot = (await res.json()) as LiveFiatRates;
+      if (snapshot?.bchPerCurrency?.USD > 0) {
+        cachedBrowserRates = { snapshot, fetchedAtMs: now };
+        return snapshot;
+      }
+    }
+  } catch {
+    // fallback
+  }
+  return cachedBrowserRates?.snapshot ?? DEFAULT_BROWSER_FIAT_RATES;
+}
+
+export function formatFiatCents(
+  targetCents: number,
+  currency: 'USD' | 'EUR' | 'GBP',
+): string {
+  const symbol = currency === 'EUR' ? '€' : currency === 'GBP' ? '£' : '$';
+  return `${symbol}${(targetCents / 100).toFixed(2)} ${currency}`;
+}
+
+export function convertFiatCentsToSats(
+  targetCents: number,
+  currency: 'USD' | 'EUR' | 'GBP',
+  rates: LiveFiatRates,
+): number {
+  const bchPrice = rates.bchPerCurrency[currency];
+  if (!bchPrice || bchPrice <= 0) return 0;
+  return Math.max(2000, Math.round(((targetCents / 100) / bchPrice) * 1e8));
+}
+
+async function sha256BlobHex(blob: Blob): Promise<string> {
+  const buffer = await blob.arrayBuffer();
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', buffer));
+  return Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+/**
+ * Download a content-addressed blob trying every mirror in order (storefront, Arweave, custom HTTPS),
+ * using HTTP `Range` chunked requests with automatic resume on transient failures, and verifying
+ * the final SHA-256 digest before returning.
+ */
+export async function fetchBlobWithMirrorsAndResume(
+  mirrors: string[],
+  expectedSha256?: string,
+  opts?: {
+    chunkSizeBytes?: number;
+    maxChunkRetries?: number;
+    onProgress?: (progress: { loadedBytes: number; totalBytes: number; mirrorUrl: string }) => void;
+  },
+): Promise<{ blob: Blob; mirrorUrl: string }> {
+  const uniqueMirrors = [...new Set(mirrors.map((u) => u.trim()).filter(Boolean))];
+  if (uniqueMirrors.length === 0) {
+    throw new Error('No download mirrors available for this file.');
+  }
+  const chunkSize = opts?.chunkSizeBytes ?? 2 * 1024 * 1024;
+  const maxRetries = opts?.maxChunkRetries ?? 2;
+  let lastError = 'Mirror download failed';
+
+  for (const mirrorUrl of uniqueMirrors) {
+    try {
+      // Probe total size & Range support via HEAD (optional — fallback to direct GET if HEAD disallowed)
+      let totalBytes = 0;
+      let supportsRanges = false;
+      try {
+        const headRes = await fetch(mirrorUrl, {
+          method: 'HEAD',
+          signal: AbortSignal.timeout(8_000),
+        });
+        if (headRes.ok) {
+          const len = Number(headRes.headers.get('content-length') ?? '0');
+          if (Number.isFinite(len) && len > 0) totalBytes = len;
+          supportsRanges = (headRes.headers.get('accept-ranges') ?? '').toLowerCase().includes('bytes');
+        }
+      } catch {
+        // Proceed with standard GET if HEAD fails (e.g. some CORS gateways)
+      }
+
+      let resultBlob: Blob;
+      if (supportsRanges && totalBytes > chunkSize) {
+        const parts: BlobPart[] = [];
+        let offset = 0;
+        while (offset < totalBytes) {
+          const end = Math.min(totalBytes - 1, offset + chunkSize - 1);
+          let chunkBuf: ArrayBuffer | null = null;
+          let attempt = 0;
+          while (attempt <= maxRetries) {
+            try {
+              const rangeRes = await fetch(mirrorUrl, {
+                headers: { Range: `bytes=${offset}-${end}` },
+                signal: AbortSignal.timeout(25_000),
+              });
+              if (rangeRes.status === 206) {
+                chunkBuf = await rangeRes.arrayBuffer();
+                break;
+              }
+              if (rangeRes.status === 200) {
+                // Mirror ignored Range and sent full body
+                const full = await rangeRes.blob();
+                parts.length = 0;
+                parts.push(full);
+                offset = totalBytes;
+                chunkBuf = null;
+                break;
+              }
+              throw new Error(`HTTP ${rangeRes.status}`);
+            } catch (err) {
+              attempt += 1;
+              if (attempt > maxRetries) throw err;
+              await new Promise((r) => setTimeout(r, 350 * attempt));
+            }
+          }
+          if (chunkBuf) {
+            parts.push(chunkBuf);
+            offset += chunkBuf.byteLength;
+            opts?.onProgress?.({ loadedBytes: offset, totalBytes, mirrorUrl });
+          }
+        }
+        resultBlob = new Blob(parts);
+      } else {
+        const res = await fetch(mirrorUrl, { signal: AbortSignal.timeout(30_000) });
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status} from ${mirrorUrl}`);
+        }
+        resultBlob = await res.blob();
+        opts?.onProgress?.({
+          loadedBytes: resultBlob.size,
+          totalBytes: resultBlob.size,
+          mirrorUrl,
+        });
+      }
+
+      if (expectedSha256 && /^[0-9a-f]{64}$/i.test(expectedSha256)) {
+        const actualSha256 = await sha256BlobHex(resultBlob);
+        if (actualSha256.toLowerCase() !== expectedSha256.toLowerCase()) {
+          throw new Error(`SHA-256 mismatch from mirror ${mirrorUrl}`);
+        }
+      }
+      return { blob: resultBlob, mirrorUrl };
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+    }
+  }
+  throw new Error(`All download mirrors failed: ${lastError}`);
 }
 
 export async function publishListingLive(payload: {

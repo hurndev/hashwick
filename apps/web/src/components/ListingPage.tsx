@@ -30,12 +30,15 @@ import {
   cancelPurchaseRequestLive,
   claimRefundLive,
   computeEscrowAddressLive,
+  convertFiatCentsToSats,
   createPurchaseRequestLive,
   INSTANT_OFFER_TIMEOUT_MS,
   INSTANT_REFUND_TIMEOUT_BLOCKS,
   extractPreimageLive,
+  fetchBlobWithMirrorsAndResume,
   fetchEscrowStatusLive,
   fetchEscrowUtxosLive,
+  fetchFiatRatesLive,
   fetchIndexerInfoLive,
   fetchListingAvailabilityLive,
   fetchPurchaseRequestLive,
@@ -119,6 +122,10 @@ export const ListingPage: React.FC<ListingPageProps> = ({
   const [showSupportPanel, setShowSupportPanel] = useState(false);
   const [showExtraCopiesPanel, setShowExtraCopiesPanel] = useState(false);
   const [purchaseQuantity, setPurchaseQuantity] = useState(1);
+  const [pwywBchInput, setPwywBchInput] = useState('');
+  const [liveQuotedUnitSats, setLiveQuotedUnitSats] = useState<number | null>(null);
+  const [freeDownloadBusy, setFreeDownloadBusy] = useState(false);
+  const [freeDownloadError, setFreeDownloadError] = useState<string | null>(null);
   const [transactionReview, setTransactionReview] = useState<WalletTransactionReview | null>(null);
   const [reviewBusy, setReviewBusy] = useState(false);
   const [waitingConfirmReason, setWaitingConfirmReason] = useState<string | null>(
@@ -153,6 +160,64 @@ export const ListingPage: React.FC<ListingPageProps> = ({
   const completedFundingRef = useRef<string | null>(null);
 
   const { fulfillment } = listing;
+  useEffect(() => {
+    if (!listing.pricing) {
+      setLiveQuotedUnitSats(null);
+      return;
+    }
+    let cancelled = false;
+    void fetchFiatRatesLive().then((rates) => {
+      if (cancelled || !listing.pricing) return;
+      const quoted = convertFiatCentsToSats(
+        listing.pricing.targetCents,
+        listing.pricing.displayCurrency,
+        rates,
+      );
+      if (quoted > 0) setLiveQuotedUnitSats(quoted);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [listing.pricing]);
+
+  const effectiveUnitSats = liveQuotedUnitSats ?? Math.round(listing.priceBch * 1e8);
+  const liveQuotedUnitBch = liveQuotedUnitSats
+    ? Number((liveQuotedUnitSats / 1e8).toFixed(6))
+    : null;
+  const computedOfferSats = useMemo(() => {
+    const minTotalSats = effectiveUnitSats * purchaseQuantity;
+    if (listing.allowPayWhatYouWant && pwywBchInput.trim()) {
+      const parsed = Math.round(Number(pwywBchInput.trim()) * 1e8);
+      if (Number.isFinite(parsed) && parsed >= minTotalSats) {
+        return parsed;
+      }
+    }
+    if (liveQuotedUnitSats) return minTotalSats;
+    return undefined;
+  }, [effectiveUnitSats, listing.allowPayWhatYouWant, liveQuotedUnitSats, purchaseQuantity, pwywBchInput]);
+
+  const handleDownloadFreeRelease = useCallback(
+    async (artifact?: ListingArtifactItem) => {
+      setFreeDownloadBusy(true);
+      setFreeDownloadError(null);
+      try {
+        const mirrors = artifact?.mirrors?.length
+          ? artifact.mirrors
+          : listing.protocol.mirrors?.length
+            ? listing.protocol.mirrors
+            : [listing.protocol.ipfsCid];
+        const expectedSha = artifact?.plaintextSha256 || listing.protocol.ciphertextHash;
+        const filename = artifact?.filename || listing.contents[0] || `${listing.id}.bin`;
+        const { blob } = await fetchBlobWithMirrorsAndResume(mirrors, expectedSha);
+        downloadBlob(blob, filename);
+      } catch (err) {
+        setFreeDownloadError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setFreeDownloadBusy(false);
+      }
+    },
+    [listing],
+  );
   const purchaseMode =
     liveSwap?.purchaseMode ?? resumeSwap?.fulfillmentKind ?? selectedPurchaseMode;
   const refundTimeoutBlocks =
@@ -213,8 +278,15 @@ export const ListingPage: React.FC<ListingPageProps> = ({
         category: listing.category,
         quantity: swap.quantity ?? 1,
         settlement: 'escrow',
-        priceSats: Math.round(listing.priceBch * 1e8) * Math.max(1, swap.quantity ?? 1),
-        priceBch: Number((listing.priceBch * Math.max(1, swap.quantity ?? 1)).toFixed(8)),
+        priceSats:
+          swap.signedOffer?.body.priceSats ??
+          Math.round(listing.priceBch * 1e8) * Math.max(1, swap.quantity ?? 1),
+        priceBch: Number(
+          (
+            (swap.signedOffer?.body.priceSats ??
+              Math.round(listing.priceBch * 1e8) * Math.max(1, swap.quantity ?? 1)) / 1e8
+          ).toFixed(8),
+        ),
         fulfillmentKind: swap.purchaseMode ?? fulfillment.kind,
         requestId: swap.requestId,
         buyerKemEncapsKeyHex: swap.buyerKemEncapsKeyHex,
@@ -310,8 +382,9 @@ export const ListingPage: React.FC<ListingPageProps> = ({
       if (offeredQty !== expectedQty) {
         throw new Error(`Seller offered ${offeredQty} copies instead of requested ${expectedQty}.`);
       }
-      if (signedOffer.body.priceSats !== Math.round(listing.priceBch * 1e8) * expectedQty) {
-        throw new Error('Seller offer price does not match the listing total.');
+      const expectedTotalSats = req.offerSats ?? Math.round(listing.priceBch * 1e8) * expectedQty;
+      if (signedOffer.body.priceSats !== expectedTotalSats) {
+        throw new Error('Seller offer price does not match the requested total.');
       }
 
       const t0 = performance.now();
@@ -471,7 +544,10 @@ export const ListingPage: React.FC<ListingPageProps> = ({
             kem.encaps_key_hex,
             cancelTokenHex,
             selectedPurchaseMode,
-            { quantity: purchaseQuantity },
+            {
+              quantity: purchaseQuantity,
+              ...(computedOfferSats ? { offerSats: computedOfferSats } : {}),
+            },
           );
           if (cancelled) return;
           setNegotiationStatus(
@@ -643,7 +719,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     };
     // Keyed only to the stable checkout inputs. Callbacks are read through checkoutRuntimeRef,
     // so parent re-renders cannot restart a live negotiation.
-  }, [stage, listing.id, liveMode, purchaseQuantity, selectedPurchaseMode, transitionTo]);
+  }, [computedOfferSats, stage, listing.id, liveMode, purchaseQuantity, selectedPurchaseMode, transitionTo]);
 
   // While waiting in 'requested' (seller offline), listen via SSE + polling for sealed offer arrival!
   useEffect(() => {
@@ -762,6 +838,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
       if (completedFundingRef.current === `${liveSwap.requestId}:${fundTxId}`) return;
       completedFundingRef.current = `${liveSwap.requestId}:${fundTxId}`;
       const amountSats =
+        liveSwap.signedOffer?.body.priceSats ??
         Math.round(listing.priceBch * 1e8) * Math.max(1, liveSwap.quantity ?? purchaseQuantity);
       const fundedSwap: LiveSwapArtifacts = { ...liveSwap, fundTxId, fundVout };
       setLiveSwap(fundedSwap);
@@ -991,11 +1068,25 @@ export const ListingPage: React.FC<ListingPageProps> = ({
             type: 'application/octet-stream',
           });
         } else if (!ciphertext && liveSwap.ciphertextUrl) {
-          const ctResp = await fetch(liveSwap.ciphertextUrl);
-          if (!ctResp.ok) {
-            throw new Error(`Could not download encrypted archive (${ctResp.status})`);
-          }
-          ciphertext = await ctResp.blob();
+          const mirrors =
+            listing.protocol.mirrors && listing.protocol.mirrors.length > 0
+              ? listing.protocol.mirrors
+              : [liveSwap.ciphertextUrl];
+          const fetched = await fetchBlobWithMirrorsAndResume(
+            mirrors,
+            listing.protocol.ciphertextHash,
+            {
+              onProgress: (p) => {
+                if (!cancelled) {
+                  setDecryptProgress({
+                    processedBytes: p.loadedBytes,
+                    totalBytes: p.totalBytes,
+                  });
+                }
+              },
+            },
+          );
+          ciphertext = fetched.blob;
         }
         if (!ciphertext) throw new Error('Encrypted archive is unavailable.');
 
@@ -1038,7 +1129,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [stage, liveSwap, listing.artifacts]);
+  }, [stage, liveSwap, listing.artifacts, listing.protocol.ciphertextHash, listing.protocol.mirrors]);
 
   const handleDownloadArtifact = useCallback(
     async (artifact: ListingArtifactItem) => {
@@ -1055,13 +1146,18 @@ export const ListingPage: React.FC<ListingPageProps> = ({
           artifact.id,
           artifact.keySaltHex,
         );
-        const mirrorUrl = artifact.mirrors[0];
-        if (!mirrorUrl) throw new Error(`No download mirror available for ${artifact.filename}`);
-        const ctResp = await fetch(mirrorUrl);
-        if (!ctResp.ok) {
-          throw new Error(`Failed to fetch ${artifact.filename} (${ctResp.status})`);
-        }
-        const ctBlob = await ctResp.blob();
+        const { blob: ctBlob } = await fetchBlobWithMirrorsAndResume(
+          artifact.mirrors,
+          artifact.ciphertextSha256,
+          {
+            onProgress: (p) => {
+              setDecryptProgress({
+                processedBytes: p.loadedBytes,
+                totalBytes: p.totalBytes,
+              });
+            },
+          },
+        );
         const decrypted = await wasmCrypto.decryptArchiveStream(
           ctBlob,
           k_item_hex,
@@ -1107,6 +1203,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     if (!liveSwap?.isOnChainChipnet || liveSwap.fundTxId) return;
     try {
       const amountSats =
+        liveSwap.signedOffer?.body.priceSats ??
         Math.round(listing.priceBch * 1e8) * Math.max(1, liveSwap.quantity ?? purchaseQuantity);
       const utxos = await fetchEscrowUtxosLive(liveSwap.escrowAddress);
       const funded = utxos.find((u) => u.satoshis >= amountSats);
@@ -1155,6 +1252,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     try {
       if (!(await confirmInstantSellerOnline())) return;
       const amountSats =
+        liveSwap.signedOffer?.body.priceSats ??
         Math.round(listing.priceBch * 1e8) * Math.max(1, liveSwap.quantity ?? purchaseQuantity);
       const fundRes = await fetch(`${WALLET_BRIDGE_URL}/api/wallet/fund-escrow`, {
         method: 'POST',
@@ -1191,6 +1289,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
       const prepared = await bchWalletConnector.prepareEscrowFundingWithConnectedWallet({
         escrowAddress: liveSwap.escrowAddress,
         amountSats:
+          liveSwap.signedOffer?.body.priceSats ??
           Math.round(listing.priceBch * 1e8) * Math.max(1, liveSwap.quantity ?? purchaseQuantity),
         listingTitle: listing.title,
         refundTimeoutBlocks,
@@ -1529,6 +1628,12 @@ export const ListingPage: React.FC<ListingPageProps> = ({
       ownedSwapId={ownedSwap?.id ?? null}
       purchaseQuantity={purchaseQuantity}
       onPurchaseQuantityChange={setPurchaseQuantity}
+      liveQuotedUnitBch={liveQuotedUnitBch}
+      pwywBchInput={pwywBchInput}
+      onPwywBchInputChange={setPwywBchInput}
+      freeDownloadBusy={freeDownloadBusy}
+      freeDownloadError={freeDownloadError}
+      onDownloadFreeRelease={(artifact) => void handleDownloadFreeRelease(artifact)}
       showSupportPanel={showSupportPanel}
       onToggleSupportPanel={() => {
         setShowExtraCopiesPanel(false);

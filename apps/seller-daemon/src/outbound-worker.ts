@@ -175,7 +175,16 @@ export class OutboundSellerWorker {
     }
 
     const quantity = Math.max(1, Math.min(100, Math.floor(request.quantity ?? 1)));
-    const totalPriceSats = item.priceSats * quantity;
+    const minTotalSats = item.priceSats * quantity;
+    let totalPriceSats = minTotalSats;
+    if (typeof request.offerSats === 'number' && Number.isInteger(request.offerSats)) {
+      if (request.offerSats < minTotalSats) {
+        throw new Error(
+          `Buyer offerSats (${request.offerSats}) is below listing minimum (${minTotalSats} sats)`,
+        );
+      }
+      totalPriceSats = request.offerSats;
+    }
     const network: BchNetwork = this.opts.network ?? 'chipnet';
     let offerPayoutAddress = this.opts.payoutAddress;
     let payoutIndex: number | null = null;
