@@ -7,7 +7,9 @@ import {
   canonicalHeartbeatBytes,
   canonicalJson,
   canonicalListingBytes,
+  canonicalMailboxClaimSubmissionBytes,
   canonicalMailboxOfferSubmissionBytes,
+  canonicalOfferBytes,
   INSTANT_OFFER_TIMEOUT_MS,
   INSTANT_REFUND_TIMEOUT_BLOCKS,
   pqCrypto,
@@ -16,8 +18,10 @@ import {
   type ProofOfPurchaseReport,
   type PurchaseRequestRecord,
   type PurchaseRequestStatus,
+  type SealedEnvelope,
   type SignedDomainVerification,
   type SignedListing,
+  type SignedMailboxClaimSubmission,
   type SignedMailboxOfferSubmission,
   type SignedSellerHeartbeat,
 } from '@hashwick/protocol';
@@ -27,6 +31,7 @@ import {
   parseAnchorTxHex,
   type BchNetwork,
 } from '@hashwick/contracts';
+import { deriveHashLockEscrowAddress } from '@hashwick/contracts/browser';
 import type { ElectrumNetworkProvider, NetworkProvider } from 'cashscript';
 import { BlobStore } from './blobs.js';
 import { clientKey, FixedWindowRateLimiter } from './rateLimit.js';
@@ -978,12 +983,13 @@ export async function startIndexerServer(
         }
         const raw = await readBody(req, 256 * 1024);
         const body = JSON.parse(raw.toString('utf8')) as {
-          escrowAddress: string;
-          escrowTxId: string;
-          escrowVout: number;
-          buyerPubkeyHex: string;
-          hashLockHex: string;
-          amountSats: number;
+          sealedFundingEnvelope?: SealedEnvelope;
+          escrowAddress?: string;
+          escrowTxId?: string;
+          escrowVout?: number;
+          buyerPubkeyHex?: string;
+          hashLockHex?: string;
+          amountSats?: number;
           refundTimeoutBlocks: number;
         };
         if (
@@ -995,7 +1001,40 @@ export async function startIndexerServer(
           });
           return;
         }
-        const updated = store.markRequestFunded(requestId, body);
+        let updated: PurchaseRequestRecord | null = null;
+        if (body.sealedFundingEnvelope) {
+          const env = body.sealedFundingEnvelope;
+          if (!env.kem_ciphertext_hex || !env.nonce_hex || !env.ciphertext_hex) {
+            sendJson(res, 400, { error: 'Incomplete sealedFundingEnvelope' });
+            return;
+          }
+          // Blind mode: storefront stores ONLY the opaque ML-KEM-768 funding envelope.
+          updated = store.markRequestFunded(requestId, {
+            sealedFundingEnvelope: env,
+            refundTimeoutBlocks: body.refundTimeoutBlocks,
+          });
+        } else {
+          if (
+            !body.escrowAddress ||
+            !body.escrowTxId ||
+            body.escrowVout === undefined ||
+            !body.buyerPubkeyHex ||
+            !body.hashLockHex ||
+            body.amountSats === undefined
+          ) {
+            sendJson(res, 400, { error: 'Missing funding fields or sealedFundingEnvelope' });
+            return;
+          }
+          updated = store.markRequestFunded(requestId, {
+            escrowAddress: body.escrowAddress,
+            escrowTxId: body.escrowTxId,
+            escrowVout: body.escrowVout,
+            buyerPubkeyHex: body.buyerPubkeyHex,
+            hashLockHex: body.hashLockHex,
+            amountSats: body.amountSats,
+            refundTimeoutBlocks: body.refundTimeoutBlocks,
+          });
+        }
         if (!updated) {
           sendJson(res, 409, { error: 'Request cannot be marked funded in current state' });
           return;
@@ -1032,23 +1071,68 @@ export async function startIndexerServer(
           sendJson(res, 404, { error: 'Purchase request not found' });
           return;
         }
-        if (!existing.hashLockHex) {
-          sendJson(res, 400, { error: 'Request has not been funded with a hashLock yet' });
+        const raw = await readBody(req, 2 * 1024 * 1024);
+        const parsed = JSON.parse(raw.toString('utf8')) as Partial<SignedMailboxClaimSubmission> & {
+          claimTxId?: string;
+          claimTxHex?: string;
+        };
+
+        // Private blind claim path: ML-KEM-768 envelope sealed to buyer + creator ML-DSA-65 sig
+        if (parsed.sealedClaimEnvelope) {
+          if (!parsed.body || !parsed.creatorPublicKeyHex || !parsed.signatureHex) {
+            sendJson(res, 400, { error: 'Missing signed sealed claim submission fields' });
+            return;
+          }
+          if (
+            parsed.body.requestId !== requestId ||
+            parsed.body.listingId !== existing.listingId
+          ) {
+            sendJson(res, 400, { error: 'Claim submission requestId/listingId mismatch' });
+            return;
+          }
+          const expectedEnvHash = sha256Hex(canonicalJson(parsed.sealedClaimEnvelope));
+          if (parsed.body.envelopeSha256 !== expectedEnvHash) {
+            sendJson(res, 400, { error: 'envelopeSha256 does not match sealedClaimEnvelope' });
+            return;
+          }
+          const sigCheck = await pqCrypto.verifySignature(
+            parsed.creatorPublicKeyHex,
+            canonicalMailboxClaimSubmissionBytes(parsed.body),
+            parsed.signatureHex,
+          );
+          if (!sigCheck.valid || sigCheck.creator_id !== existing.creatorId) {
+            sendJson(res, 403, { error: 'Invalid ML-DSA-65 creator signature on sealed claim' });
+            return;
+          }
+          const updated = store.markRequestClaimedSealed(requestId, parsed.sealedClaimEnvelope);
+          if (!updated) {
+            sendJson(res, 404, { error: 'Purchase request not found' });
+            return;
+          }
+          emitToRequest(updated);
+          sendJson(res, 200, { request: updated });
           return;
         }
-        const raw = await readBody(req, 512 * 1024);
-        const { claimTxId, claimTxHex } = JSON.parse(raw.toString('utf8')) as {
-          claimTxId: string;
-          claimTxHex: string;
-        };
-        const preimage = extractPreimageFromClaimTx(claimTxHex, existing.hashLockHex);
+
+        // Legacy plaintext claim fallback
+        if (!existing.hashLockHex) {
+          sendJson(res, 400, {
+            error: 'Private request requires a signed sealedClaimEnvelope',
+          });
+          return;
+        }
+        if (!parsed.claimTxId || !parsed.claimTxHex) {
+          sendJson(res, 400, { error: 'claimTxId and claimTxHex required' });
+          return;
+        }
+        const preimage = extractPreimageFromClaimTx(parsed.claimTxHex, existing.hashLockHex);
         if (!preimage) {
           sendJson(res, 400, {
             error: 'claimTxHex does not reveal preimage matching request hashLock',
           });
           return;
         }
-        const updated = store.markRequestClaimed(requestId, claimTxId, claimTxHex);
+        const updated = store.markRequestClaimed(requestId, parsed.claimTxId, parsed.claimTxHex);
         if (!updated) {
           sendJson(res, 404, { error: 'Purchase request not found' });
           return;
@@ -1087,9 +1171,9 @@ export async function startIndexerServer(
         return;
       }
 
-      // 9. Buyer-verified defect reports
+      // 9. Buyer-verified defect reports (with dispute-only disclosure of signedOffer)
       if (req.method === 'POST' && path === '/api/reports') {
-        const raw = await readBody(req, 128 * 1024);
+        const raw = await readBody(req, 16 * 1024 * 1024);
         const report = JSON.parse(raw.toString('utf8')) as ProofOfPurchaseReport;
         if (
           !report.listingId ||
@@ -1099,6 +1183,57 @@ export async function startIndexerServer(
         ) {
           sendJson(res, 400, { error: 'Incomplete defect report' });
           return;
+        }
+        const listing = store.getListing(report.listingId);
+        if (!listing) {
+          sendJson(res, 404, { error: 'Listing not found for defect report' });
+          return;
+        }
+        if (!listing.signedListing.body.sellerBchPubkeyHex && !report.signedOffer) {
+          sendJson(res, 400, {
+            error:
+              'This privacy-preserving listing requires attaching the creator-signed offer (signedOffer) to prove escrow ownership.',
+          });
+          return;
+        }
+        if (report.signedOffer) {
+          const offer = report.signedOffer;
+          if (
+            !offer.body ||
+            !offer.creatorPublicKeyHex ||
+            !offer.signatureHex ||
+            offer.body.listingId !== report.listingId
+          ) {
+            sendJson(res, 400, { error: 'Invalid signedOffer attached to defect report' });
+            return;
+          }
+          if (offer.creatorPublicKeyHex !== listing.signedListing.creatorPublicKeyHex) {
+            sendJson(res, 403, { error: 'signedOffer creator key does not match listing creator' });
+            return;
+          }
+          const offerSig = await pqCrypto.verifySignature(
+            offer.creatorPublicKeyHex,
+            canonicalOfferBytes(offer.body),
+            offer.signatureHex,
+          );
+          if (!offerSig.valid || offerSig.creator_id !== listing.creatorId) {
+            sendJson(res, 403, { error: 'Invalid ML-DSA-65 signature on attached signedOffer' });
+            return;
+          }
+          try {
+            deriveHashLockEscrowAddress({
+              buyerPubkeyHex: report.buyerBchPubkeyHex,
+              sellerPubkeyHex: offer.body.sellerBchPubkeyHex,
+              hashLockHex: offer.body.hashLockHex,
+              refundTimeoutBlocks: offer.body.refundTimeoutBlocks,
+              network: opts.network,
+            });
+          } catch (err) {
+            sendJson(res, 400, {
+              error: `Invalid escrow parameters in defect report: ${err instanceof Error ? err.message : String(err)}`,
+            });
+            return;
+          }
         }
         try {
           store.addDefectReport(report);

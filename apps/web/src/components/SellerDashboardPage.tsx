@@ -32,6 +32,7 @@ import {
   importSellerVaultJson,
   loadSellerVault,
   prepareListingRevisionFromBrowserVault,
+  sellerPayoutDisplayValue,
   updateSellerVaultProfile,
   type BrowserSignedListing,
   type SellerVault,
@@ -85,7 +86,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
   const [vaultSettingsOpen, setVaultSettingsOpen] = useState(false);
   const [vaultInitBusy, setVaultInitBusy] = useState(false);
   const [payoutDraft, setPayoutDraft] = useState(
-    () => loadSellerVault()?.payoutAddress || connectedWallet?.address || '',
+    () => sellerPayoutDisplayValue(loadSellerVault()) || connectedWallet?.address || '',
   );
   const [creatorNameDraft, setCreatorNameDraft] = useState(
     () => loadSellerVault()?.creatorName || '',
@@ -230,7 +231,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
         payoutAddress: payoutDraft || connectedWallet?.address || '',
       });
       setBrowserVault(created);
-      setPayoutDraft(created.payoutAddress);
+      setPayoutDraft(sellerPayoutDisplayValue(created));
       setCreatorNameDraft(created.creatorName);
       setStatusMessage('Seller identity created. Export a backup from Settings & Backup.');
     } catch (err) {
@@ -259,7 +260,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
     try {
       const imported = importSellerVaultJson(await file.text());
       setBrowserVault(imported);
-      setPayoutDraft(imported.payoutAddress);
+      setPayoutDraft(sellerPayoutDisplayValue(imported));
       setCreatorNameDraft(imported.creatorName);
       setStatusMessage(
         `Imported Browser Seller Vault (${imported.identity.creator_id}) with ${Object.keys(imported.catalog).length} listing(s).`,

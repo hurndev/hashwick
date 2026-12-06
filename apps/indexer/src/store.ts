@@ -69,6 +69,8 @@ export class IndexerStore {
         status TEXT NOT NULL,
         offer_id TEXT,
         sealed_offer_json TEXT,
+        sealed_funding_json TEXT,
+        sealed_claim_json TEXT,
         escrow_address TEXT,
         escrow_txid TEXT,
         escrow_vout INTEGER,
@@ -118,6 +120,12 @@ export class IndexerStore {
     }
     if (!requestColumns.some((column) => column.name === 'offer_deadline_at')) {
       this.db.exec(`ALTER TABLE purchase_requests ADD COLUMN offer_deadline_at TEXT`);
+    }
+    if (!requestColumns.some((column) => column.name === 'sealed_funding_json')) {
+      this.db.exec(`ALTER TABLE purchase_requests ADD COLUMN sealed_funding_json TEXT`);
+    }
+    if (!requestColumns.some((column) => column.name === 'sealed_claim_json')) {
+      this.db.exec(`ALTER TABLE purchase_requests ADD COLUMN sealed_claim_json TEXT`);
     }
   }
 
@@ -420,21 +428,43 @@ export class IndexerStore {
 
   markRequestFunded(
     requestId: string,
-    params: {
-      escrowAddress: string;
-      escrowTxId: string;
-      escrowVout: number;
-      buyerPubkeyHex: string;
-      hashLockHex: string;
-      amountSats: number;
-      refundTimeoutBlocks: number;
-    },
+    params:
+      | {
+          sealedFundingEnvelope: SealedEnvelope;
+          refundTimeoutBlocks: number;
+        }
+      | {
+          escrowAddress: string;
+          escrowTxId: string;
+          escrowVout: number;
+          buyerPubkeyHex: string;
+          hashLockHex: string;
+          amountSats: number;
+          refundTimeoutBlocks: number;
+        },
   ): PurchaseRequestRecord | null {
     const now = new Date().toISOString();
+    if ('sealedFundingEnvelope' in params) {
+      this.db
+        .prepare(
+          `UPDATE purchase_requests
+           SET sealed_funding_json = ?, escrow_address = NULL, escrow_txid = NULL, escrow_vout = NULL,
+               buyer_pubkey_hex = NULL, hash_lock_hex = NULL, amount_sats = NULL,
+               refund_timeout_blocks = ?, status = 'funded', status_note = NULL, updated_at = ?
+           WHERE request_id = ? AND status IN ('offered', 'funded', 'waiting_confirm')`,
+        )
+        .run(
+          JSON.stringify(params.sealedFundingEnvelope),
+          params.refundTimeoutBlocks,
+          now,
+          requestId,
+        );
+      return this.getPurchaseRequest(requestId);
+    }
     this.db
       .prepare(
         `UPDATE purchase_requests
-         SET escrow_address = ?, escrow_txid = ?, escrow_vout = ?,
+         SET sealed_funding_json = NULL, escrow_address = ?, escrow_txid = ?, escrow_vout = ?,
              buyer_pubkey_hex = ?, hash_lock_hex = ?, amount_sats = ?,
              refund_timeout_blocks = ?, status = 'funded', status_note = NULL, updated_at = ?
          WHERE request_id = ? AND status IN ('offered', 'funded', 'waiting_confirm')`,
@@ -478,6 +508,22 @@ export class IndexerStore {
          WHERE request_id = ?`,
       )
       .run(claimTxId, claimTxHex, now, requestId);
+    return this.getPurchaseRequest(requestId);
+  }
+
+  markRequestClaimedSealed(
+    requestId: string,
+    sealedClaimEnvelope: SealedEnvelope,
+  ): PurchaseRequestRecord | null {
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `UPDATE purchase_requests
+         SET status = 'claimed', sealed_claim_json = ?, claim_txid = NULL, claim_tx_hex = NULL,
+             status_note = NULL, updated_at = ?
+         WHERE request_id = ?`,
+      )
+      .run(JSON.stringify(sealedClaimEnvelope), now, requestId);
     return this.getPurchaseRequest(requestId);
   }
 
@@ -573,6 +619,12 @@ export class IndexerStore {
       offerId: row.offer_id ? String(row.offer_id) : null,
       sealedOfferEnvelope: row.sealed_offer_json
         ? (JSON.parse(String(row.sealed_offer_json)) as SealedEnvelope)
+        : null,
+      sealedFundingEnvelope: row.sealed_funding_json
+        ? (JSON.parse(String(row.sealed_funding_json)) as SealedEnvelope)
+        : null,
+      sealedClaimEnvelope: row.sealed_claim_json
+        ? (JSON.parse(String(row.sealed_claim_json)) as SealedEnvelope)
         : null,
       escrowAddress: row.escrow_address ? String(row.escrow_address) : null,
       escrowTxId: row.escrow_txid ? String(row.escrow_txid) : null,

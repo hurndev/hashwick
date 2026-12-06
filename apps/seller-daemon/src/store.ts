@@ -21,6 +21,12 @@ export interface SwapSessionRow {
   wrappedKeyHex: string;
   priceSats: number;
   refundTimeoutBlocks: number;
+  /** Per-offer derived seller BCH keypair (null on legacy sessions using static key). */
+  sellerBchPrivKeyHex?: string | null;
+  sellerBchPubKeyHex?: string | null;
+  /** Per-offer derived payout address (null on legacy sessions using static payoutAddress). */
+  payoutAddress?: string | null;
+  payoutIndex?: number | null;
   status: 'offered' | 'claimed' | 'failed';
   claimTxId: string | null;
   claimTxHex: string | null;
@@ -56,12 +62,53 @@ export class DaemonStore {
         wrapped_key_hex TEXT NOT NULL,
         price_sats INTEGER NOT NULL,
         refund_timeout_blocks INTEGER NOT NULL,
+        seller_bch_privkey_hex TEXT,
+        seller_bch_pubkey_hex TEXT,
+        payout_address TEXT,
+        payout_index INTEGER,
         status TEXT NOT NULL,
         claim_txid TEXT,
         claim_tx_hex TEXT,
         created_at TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS daemon_state (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
     `);
+
+    const sessionColumns = this.db.prepare(`PRAGMA table_info(sessions)`).all() as Array<{
+      name: string;
+    }>;
+    if (!sessionColumns.some((c) => c.name === 'seller_bch_privkey_hex')) {
+      this.db.exec(`ALTER TABLE sessions ADD COLUMN seller_bch_privkey_hex TEXT`);
+    }
+    if (!sessionColumns.some((c) => c.name === 'seller_bch_pubkey_hex')) {
+      this.db.exec(`ALTER TABLE sessions ADD COLUMN seller_bch_pubkey_hex TEXT`);
+    }
+    if (!sessionColumns.some((c) => c.name === 'payout_address')) {
+      this.db.exec(`ALTER TABLE sessions ADD COLUMN payout_address TEXT`);
+    }
+    if (!sessionColumns.some((c) => c.name === 'payout_index')) {
+      this.db.exec(`ALTER TABLE sessions ADD COLUMN payout_index INTEGER`);
+    }
+  }
+
+  /** Atomically allocate the next monotonic non-hardened BIP32 receive index for xpub payouts. */
+  allocatePayoutIndex(): number {
+    const row = this.db
+      .prepare(`SELECT value FROM daemon_state WHERE key = 'next_payout_index'`)
+      .get() as { value: string } | undefined;
+    const current = row ? Number(row.value) : 0;
+    const next = Number.isInteger(current) && current >= 0 ? current : 0;
+    this.db
+      .prepare(
+        `INSERT INTO daemon_state (key, value) VALUES ('next_payout_index', ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+      )
+      .run(String(next + 1));
+    return next;
   }
 
   close(): void {
@@ -130,8 +177,9 @@ export class DaemonStore {
       .prepare(
         `INSERT INTO sessions (
           offer_id, listing_id, preimage_t_hex, hash_lock_hex, wrapped_key_hex,
-          price_sats, refund_timeout_blocks, status, claim_txid, claim_tx_hex, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'offered', NULL, NULL, ?)`,
+          price_sats, refund_timeout_blocks, seller_bch_privkey_hex, seller_bch_pubkey_hex,
+          payout_address, payout_index, status, claim_txid, claim_tx_hex, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'offered', NULL, NULL, ?)`,
       )
       .run(
         row.offerId,
@@ -141,6 +189,10 @@ export class DaemonStore {
         row.wrappedKeyHex,
         row.priceSats,
         row.refundTimeoutBlocks,
+        row.sellerBchPrivKeyHex ?? null,
+        row.sellerBchPubKeyHex ?? null,
+        row.payoutAddress ?? null,
+        row.payoutIndex ?? null,
         now,
       );
   }
@@ -168,6 +220,13 @@ export class DaemonStore {
       wrappedKeyHex: String(row.wrapped_key_hex),
       priceSats: Number(row.price_sats),
       refundTimeoutBlocks: Number(row.refund_timeout_blocks),
+      sellerBchPrivKeyHex: row.seller_bch_privkey_hex ? String(row.seller_bch_privkey_hex) : null,
+      sellerBchPubKeyHex: row.seller_bch_pubkey_hex ? String(row.seller_bch_pubkey_hex) : null,
+      payoutAddress: row.payout_address ? String(row.payout_address) : null,
+      payoutIndex:
+        row.payout_index !== null && row.payout_index !== undefined
+          ? Number(row.payout_index)
+          : null,
       status: String(row.status) as 'offered' | 'claimed' | 'failed',
       claimTxId: row.claim_txid ? String(row.claim_txid) : null,
       claimTxHex: row.claim_tx_hex ? String(row.claim_tx_hex) : null,

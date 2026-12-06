@@ -316,14 +316,20 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
         <div className="mt-6 rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-5 flex items-start gap-3">
           <EyeOff className="h-5 w-5 text-[var(--hw-verified)] shrink-0 mt-0.5" />
           <div>
-            <h3 className="text-sm font-bold text-[var(--hw-ink)]">Why the relay stays blind</h3>
+            <h3 className="text-sm font-bold text-[var(--hw-ink)]">
+              Why the relay stays blind and sales stay unlinkable
+            </h3>
             <p className="mt-1 text-sm leading-relaxed text-[var(--hw-ink-muted)]">
-              Because <code className="font-mono-code">e</code> only travels inside the buyer&apos;s
-              ML-KEM-768 ciphertext, the storefront never sees it. Even after{' '}
-              <code className="font-mono-code">t</code> appears on-chain during the claim,{' '}
-              <code className="font-mono-code">t</code> alone reveals nothing about{' '}
-              <code className="font-mono-code">K_master</code> without{' '}
-              <code className="font-mono-code">e</code>.
+              Public listings omit static BCH payout and escrow keys. Each offer derives a fresh{' '}
+              <code className="font-mono-code">sellerPk</code> and a fresh watch-only HD{' '}
+              <code className="font-mono-code">xpub</code> payout address inside the buyer&apos;s
+              ML-KEM-768 envelope, and the buyer&apos;s funding notice and seller&apos;s claim
+              notice are encrypted end-to-end as well. The storefront never sees{' '}
+              <code className="font-mono-code">e</code>,{' '}
+              <code className="font-mono-code">h_t</code>, or on-chain transaction IDs. Buyers can
+              fund from CashFusion UTXOs and sellers can consolidate fresh xpub payouts with
+              CashFusion; only a buyer-filed dispute reveals the creator-signed offer linking an
+              escrow back to a listing.
             </p>
           </div>
         </div>

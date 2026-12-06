@@ -17,6 +17,7 @@ import {
 import {
   approveRequestFromBrowserVault,
   claimRequestFromBrowserVault,
+  hasSellerPayoutConfigured,
   loadSellerVault,
   type SellerOfferSession,
   type SellerVault,
@@ -205,12 +206,12 @@ export function useSellerAutoFulfilment({
       } else if (request.status === 'funded' || request.status === 'waiting_confirm') {
         const session = findSession(vault, request);
         if (session && vault) {
-          if (!vault.payoutAddress.trim()) {
+          if (!hasSellerPayoutConfigured(vault) && !session.payoutAddress) {
             blocked.push({
               request,
               action: 'claim-escrow',
               message:
-                'Add a BCH payout address in Settings & Backup so funded escrows can be claimed automatically.',
+                'Add a BCH payout xpub or address in Settings & Backup so funded escrows can be claimed automatically.',
             });
           } else {
             actions.push({ request, kind: 'claim-browser' });
@@ -302,7 +303,7 @@ export function useSellerAutoFulfilment({
         let message = '';
         if (action.kind === 'offer-browser') {
           if (!vault) throw new Error('Browser Seller Vault is unavailable.');
-          const updated = await approveRequestFromBrowserVault(vault, request);
+          const updated = await approveRequestFromBrowserVault(vault, request, network);
           message = `Sealed offer for "${request.listingId}" and sent it to the buyer${
             updated.offerId ? ` (${updated.offerId.slice(0, 8)}…)` : ''
           }.`;

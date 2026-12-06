@@ -4,15 +4,38 @@ export type CheckoutPaymentPhase = 'idle' | 'confirm' | 'submitting';
 
 export type InstantFailureReason = 'offline' | 'timeout' | 'error' | 'unconfirmed' | null;
 
+export interface LiveSignedWrappedOffer {
+  body: {
+    version: 1;
+    offerId: string;
+    listingId: string;
+    revision: number;
+    hashLockHex: string;
+    wrappedKeyHex: string;
+    piWrapHex: string;
+    sellerBchPubkeyHex: string;
+    payoutAddress?: string;
+    sellerKemPubkeyHex?: string;
+    priceSats: number;
+    purchaseMode?: PurchaseMode;
+    refundTimeoutBlocks: number;
+    expiresAt: string;
+  };
+  creatorPublicKeyHex: string;
+  signatureHex: string;
+}
+
 export interface LiveSwapArtifacts {
   isOnChainChipnet: boolean;
   requestId?: string;
   buyerKemEncapsKeyHex?: string;
   buyerKemDecapsKeyHex?: string;
+  sellerKemPubkeyHex?: string;
   cancelTokenHex?: string;
   purchaseMode?: PurchaseMode;
   refundTimeoutBlocks?: number;
   offerId?: string;
+  signedOffer?: LiveSignedWrappedOffer;
   escrowAddress: string;
   buyerPrivkeyHex?: string;
   buyerPubkeyHex?: string;

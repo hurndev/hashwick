@@ -9,6 +9,7 @@ import {
   ShieldCheck,
   Upload,
 } from 'lucide-react';
+import { isValidHdXpub } from '@hashwick/contracts/browser';
 import type { ConnectedWalletState } from '../lib/walletConnector';
 import type { SellerVault } from '../lib/sellerVault';
 import { CopyableHash } from './CopyableHash';
@@ -79,13 +80,19 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
                     head={10}
                     tail={6}
                   />
-                  {browserVault.payoutAddress && (
-                    <CopyableHash
-                      label="Payout:"
-                      value={browserVault.payoutAddress}
-                      head={14}
-                      tail={6}
-                    />
+                  {browserVault.payoutXpub ? (
+                    <span className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-sm font-medium bg-[var(--hw-verified-soft)] text-[var(--hw-verified)]">
+                      Watch-only HD xpub · fresh address per sale
+                    </span>
+                  ) : (
+                    browserVault.payoutAddress && (
+                      <CopyableHash
+                        label="Payout:"
+                        value={browserVault.payoutAddress}
+                        head={14}
+                        tail={6}
+                      />
+                    )
                   )}
                 </div>
               </div>
@@ -197,7 +204,7 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between gap-2">
                     <label className="block text-sm font-medium text-[var(--hw-ink-muted)]">
-                      BCH Payout Address
+                      Private BCH Payout (xpub or Address)
                     </label>
                     {connectedWallet && payoutDraft !== connectedWallet.address && (
                       <button
@@ -222,9 +229,14 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
                     type="text"
                     value={payoutDraft}
                     onChange={(e) => onPayoutChange(e.target.value)}
-                    placeholder="bchtest:q... or bitcoincash:q..."
+                    placeholder="xpub... / tpub... (recommended) or bchtest:q..."
                     className="w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface)] px-3.5 py-2.5 font-mono-code text-sm text-[var(--hw-ink)] focus:outline-none focus:border-[var(--hw-accent)]"
                   />
+                  <p className="text-sm text-[var(--hw-ink-faint)]">
+                    {isValidHdXpub(payoutDraft)
+                      ? 'Watch-only HD xpub detected: every sale claims to a fresh receive address (ideal for CashFusion consolidation). Never published on listings.'
+                      : 'Never published on listings. Paste a watch-only xpub/tpub (e.g. from Electron Cash / CashFusion) to derive a fresh payout address for every sale.'}
+                  </p>
                 </div>
               </div>
 

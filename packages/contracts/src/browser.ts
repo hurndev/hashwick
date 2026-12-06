@@ -2,6 +2,9 @@ import {
   binToHex,
   CashAddressNetworkPrefix,
   cashAddressToLockingBytecode,
+  decodeHdPublicKey,
+  decodeTransaction,
+  deriveHdPublicNodeChild,
   encodeDataPush,
   encodeLockingBytecodeP2pkh,
   encodeLockingBytecodeP2sh32,
@@ -127,6 +130,127 @@ export function derivePubkeyHex(privateKeyHex: string): string {
     throw new Error(`Invalid secp256k1 private key: ${pub}`);
   }
   return binToHex(pub);
+}
+
+const SECP256K1_N =
+  0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
+
+/**
+ * Deterministically derive a unique per-offer seller BCH secp256k1 keypair from the seller's
+ * 0-balance root claim secret and `offerId`. Eliminates on-chain seller pubkey reuse across sales.
+ */
+export function derivePerOfferSellerKeypairBrowser(
+  rootSecretHex: string,
+  offerId: string,
+  network: BrowserBchNetwork = 'chipnet',
+): { privateKeyHex: string; publicKeyHex: string; p2pkhAddress: string } {
+  const domain = new TextEncoder().encode('hashwick:bch:seller-offer:v1');
+  const rootBytes = hexToBin(rootSecretHex);
+  if (rootBytes.length !== 32) {
+    throw new Error(`Expected 32-byte root secret, got ${rootBytes.length}`);
+  }
+  const offerBytes = new TextEncoder().encode(offerId);
+  const digest = sha256.hash(concatBytes(domain, rootBytes, offerBytes));
+  const scalar = (BigInt(`0x${binToHex(digest)}`) % (SECP256K1_N - 1n)) + 1n;
+  const privateKeyHex = scalar.toString(16).padStart(64, '0');
+  const publicKeyHex = derivePubkeyHex(privateKeyHex);
+  const p2pkhAddress = pubkeyToCashAddress(publicKeyHex, network);
+  return { privateKeyHex, publicKeyHex, p2pkhAddress };
+}
+
+/** Return true if `value` is a valid BIP32 extended public key (`xpub...` or `tpub...`). */
+export function isValidHdXpub(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  const decoded = decodeHdPublicKey(trimmed);
+  return typeof decoded !== 'string';
+}
+
+/**
+ * Derive a fresh watch-only P2PKH CashAddress at external BIP44 receive path `0/<index>`
+ * from a seller's extended public key (`xpub...` / `tpub...`).
+ */
+export function derivePayoutAddressFromXpub(
+  xpub: string,
+  index: number,
+  network: BrowserBchNetwork = 'chipnet',
+): string {
+  if (!Number.isInteger(index) || index < 0 || index >= 0x80000000) {
+    throw new Error(`Invalid non-hardened HD child index: ${index}`);
+  }
+  const decoded = decodeHdPublicKey(xpub.trim());
+  if (typeof decoded === 'string') {
+    throw new Error(`Invalid BIP32 extended public key: ${decoded}`);
+  }
+  const externalChain = deriveHdPublicNodeChild(decoded.node, 0);
+  if (typeof externalChain === 'string') {
+    throw new Error(`Failed to derive external receive chain (0): ${externalChain}`);
+  }
+  const child = deriveHdPublicNodeChild(externalChain, index);
+  if (typeof child === 'string') {
+    throw new Error(`Failed to derive payout child 0/${index}: ${child}`);
+  }
+  return pubkeyToCashAddress(child.publicKey, network);
+}
+
+/** Extract all pushed data chunks from a raw Bitcoin Cash scriptSig (browser-safe). */
+function extractScriptPushesBrowser(script: Uint8Array): Uint8Array[] {
+  const pushes: Uint8Array[] = [];
+  let i = 0;
+  while (i < script.length) {
+    const op = script[i++];
+    if (op >= 1 && op <= 0x4b) {
+      if (i + op > script.length) break;
+      pushes.push(script.slice(i, i + op));
+      i += op;
+    } else if (op === 0x4c) {
+      if (i + 1 > script.length) break;
+      const len = script[i++];
+      if (i + len > script.length) break;
+      pushes.push(script.slice(i, i + len));
+      i += len;
+    } else if (op === 0x4d) {
+      if (i + 2 > script.length) break;
+      const len = script[i] | (script[i + 1] << 8);
+      i += 2;
+      if (i + len > script.length) break;
+      pushes.push(script.slice(i, i + len));
+      i += len;
+    } else if (op === 0x4e) {
+      if (i + 4 > script.length) break;
+      const len =
+        (script[i] | (script[i + 1] << 8) | (script[i + 2] << 16) | (script[i + 3] << 24)) >>> 0;
+      i += 4;
+      if (i + len > script.length) break;
+      pushes.push(script.slice(i, i + len));
+      i += len;
+    }
+  }
+  return pushes;
+}
+
+/**
+ * Pure browser-native preimage extraction: scans a raw BCH `claim()` transaction hex locally
+ * for a 32-byte scriptSig push whose SHA-256 equals `expectedHashLockHex`.
+ * Never leaks `claimTxHex` or `hashLockHex` to the storefront indexer.
+ */
+export function extractPreimageFromClaimTxBrowser(
+  rawTxHex: string,
+  expectedHashLockHex: string,
+): string | null {
+  const targetHex = expectedHashLockHex.trim().toLowerCase();
+  const decoded = decodeTransaction(hexToBin(rawTxHex.trim()));
+  if (typeof decoded === 'string') {
+    throw new Error(`Failed to decode BCH transaction: ${decoded}`);
+  }
+  for (const input of decoded.inputs) {
+    for (const push of extractScriptPushesBrowser(input.unlockingBytecode)) {
+      if (push.length === 32 && binToHex(sha256.hash(push)) === targetHex) {
+        return binToHex(push);
+      }
+    }
+  }
+  return null;
 }
 
 /** Build the exact CashScript 0.14 redeemScript bytecode for `HashLockEscrow`. */

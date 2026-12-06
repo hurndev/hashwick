@@ -2,9 +2,11 @@ import {
   buildSignedRefundTxBrowser,
   deriveHashLockEscrowAddress,
   derivePubkeyHex,
+  extractPreimageFromClaimTxBrowser,
   type BrowserBchNetwork,
 } from '@hashwick/contracts/browser';
 import type { CoverVariant, FreePreviewKind, Listing, SignedMediaSource } from '../data/catalog';
+import type { LiveSignedWrappedOffer } from './checkoutTypes';
 import { estimateUsdFromBch, formatFileSize, formatRefundWindow, formatWaitBadge } from './format';
 import type { WasmSealedEnvelope } from './wasmCrypto';
 
@@ -56,6 +58,8 @@ export interface LivePurchaseRequest {
   status: LivePurchaseRequestStatus;
   offerId: string | null;
   sealedOfferEnvelope: WasmSealedEnvelope | null;
+  sealedFundingEnvelope?: WasmSealedEnvelope | null;
+  sealedClaimEnvelope?: WasmSealedEnvelope | null;
   escrowAddress: string | null;
   escrowTxId: string | null;
   escrowVout: number | null;
@@ -104,6 +108,7 @@ export interface LiveDefectReport {
   details: string;
   buyerSignatureHex: string;
   createdAt: string;
+  signedOffer?: LiveSignedWrappedOffer;
 }
 
 export interface RemoteSignedListingRow {
@@ -126,8 +131,10 @@ export interface RemoteSignedListingRow {
       creatorId: string;
       creatorName: string;
       verifiedDomain: string | null;
-      sellerBchPubkeyHex: string;
-      payoutAddress: string;
+      sellerKemPubkeyHex?: string;
+      tipAddress?: string | null;
+      sellerBchPubkeyHex?: string;
+      payoutAddress?: string;
       title: string;
       subtitle: string;
       description: string;
@@ -243,6 +250,8 @@ export function mapRemoteRowToListing(row: RemoteSignedListingRow, index: number
       : 'Software') as Listing['category'],
     creatorName: b.creatorName,
     creatorId: b.creatorId,
+    sellerKemPubkeyHex: b.sellerKemPubkeyHex,
+    tipAddress: b.tipAddress ?? null,
     payoutAddress: b.payoutAddress,
     verifiedDomain: b.verifiedDomain,
     priceBch,
@@ -430,6 +439,14 @@ export async function extractPreimageLive(params: {
   claimTxHex?: string;
   hashLockHex: string;
 }): Promise<string> {
+  // Always extract locally in-browser first so claimTxHex & hashLockHex never leak to the indexer.
+  if (params.claimTxHex) {
+    const localPreimage = extractPreimageFromClaimTxBrowser(
+      params.claimTxHex,
+      params.hashLockHex,
+    );
+    if (localPreimage) return localPreimage;
+  }
   for (const url of [
     `${INDEXER_URL}/api/chain/extract-preimage`,
     `${WALLET_BRIDGE_URL}/api/wallet/extract-preimage`,
@@ -512,10 +529,11 @@ export async function claimRefundLive(params: {
     }
 
     if (params.requestId) {
+      // Do not send refundTxId to the storefront so refunded UTXOs stay unlinkable to the listing.
       void fetch(`${INDEXER_URL}/api/requests/${encodeURIComponent(params.requestId)}/refund`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ refundTxId: bcastJson.txid }),
+        body: JSON.stringify({}),
       }).catch(() => {});
     }
 
@@ -761,15 +779,20 @@ export async function fetchLiveRequests(): Promise<LivePurchaseRequest[]> {
 
 export async function markRequestFundedLive(
   requestId: string,
-  payload: {
-    escrowAddress: string;
-    escrowTxId: string;
-    escrowVout: number;
-    buyerPubkeyHex: string;
-    hashLockHex: string;
-    amountSats: number;
-    refundTimeoutBlocks: number;
-  },
+  payload:
+    | {
+        sealedFundingEnvelope: WasmSealedEnvelope;
+        refundTimeoutBlocks: number;
+      }
+    | {
+        escrowAddress: string;
+        escrowTxId: string;
+        escrowVout: number;
+        buyerPubkeyHex: string;
+        hashLockHex: string;
+        amountSats: number;
+        refundTimeoutBlocks: number;
+      },
 ): Promise<LivePurchaseRequest> {
   const res = await fetch(`${INDEXER_URL}/api/requests/${encodeURIComponent(requestId)}/fund`, {
     method: 'POST',

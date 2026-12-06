@@ -151,6 +151,8 @@ async function main() {
     }
   }
 
+  const sellerKem = await pqCrypto.generateKem();
+
   // Lightweight Outbound-Only Seller Worker (ZERO inbound listening port!)
   const worker = new OutboundSellerWorker({
     indexerUrl: indexer.baseUrl,
@@ -164,6 +166,9 @@ async function main() {
     sellerBchPrivateKeyHex: sellerHot.privateKeyHex,
     sellerBchPublicKeyHex: sellerHot.publicKeyHex,
     payoutAddress: wallet.sellerColdAddress,
+    network: NETWORK,
+    sellerKemEncapsKeyHex: sellerKem.encaps_key_hex,
+    sellerKemDecapsKeyHex: sellerKem.decaps_key_hex,
     defaultMode: 'instant',
   });
   await worker.start();
@@ -579,8 +584,7 @@ async function main() {
           creatorId: wallet.creatorIdentity.creator_id,
           creatorName: 'Local Chipnet Creator',
           verifiedDomain: null,
-          sellerBchPubkeyHex: sellerHot.publicKeyHex,
-          payoutAddress: wallet.sellerColdAddress,
+          sellerKemPubkeyHex: sellerKem.encaps_key_hex,
           title: body.title,
           subtitle: body.subtitle || `Direct DRM-free release (${body.fileName})`,
           description: body.description || `Published live to BCH Chipnet.`,

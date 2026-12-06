@@ -5,7 +5,10 @@
 
 import {
   buildSignedClaimTxBrowser,
+  derivePayoutAddressFromXpub,
+  derivePerOfferSellerKeypairBrowser,
   derivePubkeyHex,
+  isValidHdXpub,
   type BrowserBchNetwork,
 } from '@hashwick/contracts/browser';
 import { bytesToHex, wasmCrypto, type WasmIdentity } from './wasmCrypto';
@@ -52,6 +55,12 @@ export interface SellerOfferSession {
   wrappedKeyHex: string;
   priceSats: number;
   refundTimeoutBlocks: number;
+  /** Per-offer derived BCH escrow claim keypair (omitted on legacy pre-1.1 sessions). */
+  sellerBchPrivKeyHex?: string;
+  sellerBchPubKeyHex?: string;
+  /** Per-offer derived cold payout address (omitted on legacy pre-1.1 sessions). */
+  payoutAddress?: string;
+  payoutIndex?: number;
   createdAt: string;
 }
 
@@ -59,9 +68,21 @@ export interface SellerVault {
   version: 1;
   creatorName: string;
   verifiedDomain: string;
+  /** Fallback single BCH CashAddress (never published in v1.1+ listings). */
   payoutAddress: string;
+  /** Recommended watch-only BIP32 xpub/tpub for deriving a fresh payout address per sale. */
+  payoutXpub?: string;
+  /** Monotonic BIP44 external receive index (0/<index>) for payoutXpub derivation. */
+  nextPayoutIndex?: number;
+  /** Optional public BCH tip address (opt-in only; separate from private sale payouts). */
+  tipAddress?: string;
   identity: WasmIdentity;
-  /** 0-balance hot secp256k1 keypair used ONLY to sign HashLockEscrow.claim() straight to payoutAddress. */
+  /** ML-KEM-768 keypair for decrypting buyer-encrypted funding notices. */
+  kemKey?: {
+    encapsKeyHex: string;
+    decapsKeyHex: string;
+  };
+  /** 0-balance root secp256k1 secret used to derive unique per-offer escrow signing keys. */
   escrowClaimKey: {
     privateKeyHex: string;
     publicKeyHex: string;
@@ -70,6 +91,19 @@ export interface SellerVault {
   sessions: Record<string, SellerOfferSession>;
   createdAt: string;
   updatedAt: string;
+}
+
+export function hasSellerPayoutConfigured(vault: SellerVault | null): boolean {
+  return Boolean(vault && (vault.payoutXpub?.trim() || vault.payoutAddress?.trim()));
+}
+
+export function sellerPayoutDisplayValue(vault: SellerVault | null): string {
+  if (!vault) return '';
+  return vault.payoutXpub?.trim() || vault.payoutAddress?.trim() || '';
+}
+
+export function canonicalMailboxClaimSubmissionBytesBrowser(body: unknown): Uint8Array {
+  return new TextEncoder().encode(`hashwick:mailbox-claim:v1\n${canonicalJson(body)}`);
 }
 
 /** Deterministic canonical JSON matching @hashwick/protocol's `canonicalJson`. */
@@ -247,7 +281,15 @@ export function loadSellerVault(): SellerVault | null {
         creatorName: parsed.creatorName ?? 'Independent Creator',
         verifiedDomain: parsed.verifiedDomain ?? '',
         payoutAddress: parsed.payoutAddress ?? '',
+        ...(parsed.payoutXpub ? { payoutXpub: parsed.payoutXpub } : {}),
+        ...(typeof parsed.nextPayoutIndex === 'number'
+          ? { nextPayoutIndex: parsed.nextPayoutIndex }
+          : {}),
+        ...(parsed.tipAddress ? { tipAddress: parsed.tipAddress } : {}),
         identity: parsed.identity,
+        ...(parsed.kemKey?.encapsKeyHex && parsed.kemKey?.decapsKeyHex
+          ? { kemKey: parsed.kemKey }
+          : {}),
         escrowClaimKey: parsed.escrowClaimKey,
         catalog: parsed.catalog ?? {},
         sessions: parsed.sessions ?? {},
@@ -270,30 +312,71 @@ export function saveSellerVault(vault: SellerVault): SellerVault {
   return next;
 }
 
-/** Create a brand-new browser seller vault (ML-DSA-65 identity + 0-balance escrow claim key). */
+/** Lazily ensure the vault has a persistent ML-KEM-768 keypair for blind funding notices. */
+export async function ensureSellerKemKey(vault: SellerVault): Promise<SellerVault> {
+  if (vault.kemKey?.encapsKeyHex && vault.kemKey?.decapsKeyHex) {
+    return vault;
+  }
+  const kem = await wasmCrypto.generateKem();
+  return saveSellerVault({
+    ...vault,
+    kemKey: {
+      encapsKeyHex: kem.encaps_key_hex,
+      decapsKeyHex: kem.decaps_key_hex,
+    },
+  });
+}
+
+function applyPayoutInput(
+  vault: SellerVault,
+  rawPayoutInput: string,
+): Pick<SellerVault, 'payoutAddress' | 'payoutXpub'> {
+  const trimmed = rawPayoutInput.trim();
+  if (!trimmed) {
+    return { payoutAddress: '', payoutXpub: undefined };
+  }
+  if (isValidHdXpub(trimmed)) {
+    return { payoutAddress: vault.payoutAddress, payoutXpub: trimmed };
+  }
+  return { payoutAddress: trimmed, payoutXpub: undefined };
+}
+
+/** Create a brand-new browser seller vault (ML-DSA-65 identity + ML-KEM-768 + 0-balance escrow claim key). */
 export async function ensureSellerVault(defaults?: {
   creatorName?: string;
   payoutAddress?: string;
 }): Promise<SellerVault> {
   const existing = loadSellerVault();
   if (existing) {
-    if (defaults?.payoutAddress && !existing.payoutAddress) {
-      return saveSellerVault({ ...existing, payoutAddress: defaults.payoutAddress });
+    let next = await ensureSellerKemKey(existing);
+    if (defaults?.payoutAddress && !hasSellerPayoutConfigured(next)) {
+      const payoutFields = applyPayoutInput(next, defaults.payoutAddress);
+      next = saveSellerVault({ ...next, ...payoutFields });
     }
-    return existing;
+    return next;
   }
 
-  const identity = await wasmCrypto.generateIdentity();
+  const [identity, kem] = await Promise.all([
+    wasmCrypto.generateIdentity(),
+    wasmCrypto.generateKem(),
+  ]);
   const privateKeyHex = generateRandomHex32();
   const publicKeyHex = derivePubkeyHex(privateKeyHex);
   const now = new Date().toISOString();
+  const rawPayout = defaults?.payoutAddress?.trim() || '';
+  const isXpub = isValidHdXpub(rawPayout);
 
   const fresh: SellerVault = {
     version: 1,
     creatorName: defaults?.creatorName?.trim() || 'Independent Creator',
     verifiedDomain: '',
-    payoutAddress: defaults?.payoutAddress?.trim() || '',
+    payoutAddress: isXpub ? '' : rawPayout,
+    ...(isXpub ? { payoutXpub: rawPayout, nextPayoutIndex: 0 } : {}),
     identity,
+    kemKey: {
+      encapsKeyHex: kem.encaps_key_hex,
+      decapsKeyHex: kem.decaps_key_hex,
+    },
     escrowClaimKey: { privateKeyHex, publicKeyHex },
     catalog: {},
     sessions: {},
@@ -307,16 +390,20 @@ export function updateSellerVaultProfile(updates: {
   creatorName?: string;
   verifiedDomain?: string;
   payoutAddress?: string;
+  tipAddress?: string;
 }): SellerVault {
   const vault = loadSellerVault();
   if (!vault) throw new Error('Seller vault is not initialized yet');
+  const payoutPatch =
+    updates.payoutAddress !== undefined ? applyPayoutInput(vault, updates.payoutAddress) : {};
   return saveSellerVault({
     ...vault,
     ...(updates.creatorName !== undefined ? { creatorName: updates.creatorName.trim() } : {}),
     ...(updates.verifiedDomain !== undefined
       ? { verifiedDomain: updates.verifiedDomain.trim() }
       : {}),
-    ...(updates.payoutAddress !== undefined ? { payoutAddress: updates.payoutAddress.trim() } : {}),
+    ...payoutPatch,
+    ...(updates.tipAddress !== undefined ? { tipAddress: updates.tipAddress.trim() } : {}),
   });
 }
 
@@ -346,7 +433,14 @@ export function exportOutboundServerBundleJson(vault: SellerVault): string {
       creatorSecretKeyHex: vault.identity.secret_key_hex,
       sellerBchPrivateKeyHex: vault.escrowClaimKey.privateKeyHex,
       sellerBchPublicKeyHex: vault.escrowClaimKey.publicKeyHex,
+      ...(vault.kemKey
+        ? {
+            sellerKemEncapsKeyHex: vault.kemKey.encapsKeyHex,
+            sellerKemDecapsKeyHex: vault.kemKey.decapsKeyHex,
+          }
+        : {}),
       payoutAddress: vault.payoutAddress,
+      ...(vault.payoutXpub ? { payoutXpub: vault.payoutXpub } : {}),
       catalog: Object.values(vault.catalog),
     },
     null,
@@ -370,7 +464,15 @@ export function importSellerVaultJson(rawText: string): SellerVault {
     creatorName: candidate.creatorName || 'Independent Creator',
     verifiedDomain: candidate.verifiedDomain || '',
     payoutAddress: candidate.payoutAddress || '',
+    ...(candidate.payoutXpub ? { payoutXpub: candidate.payoutXpub } : {}),
+    ...(typeof candidate.nextPayoutIndex === 'number'
+      ? { nextPayoutIndex: candidate.nextPayoutIndex }
+      : {}),
+    ...(candidate.tipAddress ? { tipAddress: candidate.tipAddress } : {}),
     identity: candidate.identity,
+    ...(candidate.kemKey?.encapsKeyHex && candidate.kemKey?.decapsKeyHex
+      ? { kemKey: candidate.kemKey }
+      : {}),
     escrowClaimKey: {
       privateKeyHex: candidate.escrowClaimKey.privateKeyHex,
       publicKeyHex:
@@ -393,8 +495,10 @@ export interface BrowserListingBody {
   creatorId: string;
   creatorName: string;
   verifiedDomain: string | null;
-  sellerBchPubkeyHex: string;
-  payoutAddress: string;
+  sellerKemPubkeyHex?: string;
+  tipAddress?: string | null;
+  sellerBchPubkeyHex?: string;
+  payoutAddress?: string;
   title: string;
   subtitle: string;
   description: string;
@@ -427,6 +531,8 @@ export interface BrowserPreparedListing {
   listingSha256: string;
   creatorIdPrefixHex: string;
   catalogEntry: SellerCatalogEntry;
+  /** Local private payout destination (xpub or CashAddress) kept in Seller Vault, never published. */
+  privatePayoutInput?: string;
 }
 
 /**
@@ -455,11 +561,15 @@ export async function prepareListingFromBrowserVault(params: {
   cover?: { bytes: Uint8Array; mimeType: string } | null;
   previews?: Array<{ title: string; bytes: Uint8Array; mimeType: string }>;
   payoutAddress: string;
+  tipAddress?: string;
   creatorName: string;
 }): Promise<BrowserPreparedListing> {
   if (!params.payoutAddress.trim()) {
-    throw new Error('Connect a BCH wallet or enter a payout address before adding a listing.');
+    throw new Error(
+      'Connect a BCH wallet or enter a payout xpub / address before adding a listing.',
+    );
   }
+  const vaultWithKem = await ensureSellerKemKey(params.vault);
 
   // 1. Stream-encrypt locally in WASM — K_master never leaves the browser and only
   //    one 1 MiB plaintext/ciphertext chunk is held at a time.
@@ -496,7 +606,7 @@ export async function prepareListingFromBrowserVault(params: {
     });
   }
 
-  // 3. Build & ML-DSA-65 sign ListingBody
+  // 3. Build & ML-DSA-65 sign privacy-preserving ListingBody (NO static BCH keys or payoutAddress!)
   const slug =
     params.title
       .toLowerCase()
@@ -505,16 +615,18 @@ export async function prepareListingFromBrowserVault(params: {
       .slice(0, 36) || 'listing';
   const listingId = `${slug}-${Date.now().toString(36).slice(-4)}`;
 
+  const cleanTip = params.tipAddress?.trim() || vaultWithKem.tipAddress?.trim() || null;
+
   const body: BrowserListingBody = {
     version: 1,
     listingId,
     revision: 1,
     status: 'active',
-    creatorId: params.vault.identity.creator_id,
-    creatorName: params.creatorName.trim() || params.vault.creatorName,
-    verifiedDomain: params.vault.verifiedDomain || null,
-    sellerBchPubkeyHex: params.vault.escrowClaimKey.publicKeyHex,
-    payoutAddress: params.payoutAddress.trim(),
+    creatorId: vaultWithKem.identity.creator_id,
+    creatorName: params.creatorName.trim() || vaultWithKem.creatorName,
+    verifiedDomain: vaultWithKem.verifiedDomain || null,
+    sellerKemPubkeyHex: vaultWithKem.kemKey!.encapsKeyHex,
+    ...(cleanTip ? { tipAddress: cleanTip } : {}),
     title: params.title.trim(),
     subtitle: params.subtitle.trim(),
     description: params.description.trim(),
@@ -541,14 +653,14 @@ export async function prepareListingFromBrowserVault(params: {
   };
 
   const { signature_hex } = await wasmCrypto.sign(
-    params.vault.identity.public_key_hex,
-    params.vault.identity.secret_key_hex,
+    vaultWithKem.identity.public_key_hex,
+    vaultWithKem.identity.secret_key_hex,
     canonicalListingBytesBrowser(body),
   );
 
   const signedListing = {
     body,
-    creatorPublicKeyHex: params.vault.identity.public_key_hex,
+    creatorPublicKeyHex: vaultWithKem.identity.public_key_hex,
     signatureHex: signature_hex,
   };
   const listingSha256 = await sha256HexBrowser(canonicalJson(signedListing));
@@ -570,8 +682,9 @@ export async function prepareListingFromBrowserVault(params: {
     listingId,
     signedListing,
     listingSha256,
-    creatorIdPrefixHex: params.vault.identity.creator_id_prefix_hex,
+    creatorIdPrefixHex: vaultWithKem.identity.creator_id_prefix_hex,
     catalogEntry,
+    privatePayoutInput: params.payoutAddress.trim(),
   };
 }
 
@@ -589,6 +702,7 @@ export async function prepareListingRevisionFromBrowserVault(params: {
     description?: string;
     category?: string;
     payoutAddress?: string;
+    tipAddress?: string;
     priceSats?: number;
     autoSpeed?: 'instant' | 'next-block';
     typicalWaitLabel?: string;
@@ -598,17 +712,27 @@ export async function prepareListingRevisionFromBrowserVault(params: {
   if (params.current.creatorPublicKeyHex !== params.vault.identity.public_key_hex) {
     throw new Error('This listing was signed by a different seller identity.');
   }
+  const vaultWithKem = await ensureSellerKemKey(params.vault);
   const current = params.current.body;
+  // Strip legacy static BCH keys on revision and attach sellerKemPubkeyHex for privacy!
+  const { sellerBchPubkeyHex: _legacyPk, payoutAddress: _legacyPayout, ...restCurrent } = current;
+  void _legacyPk;
+  void _legacyPayout;
+  const nextTip =
+    params.updates?.tipAddress !== undefined
+      ? params.updates.tipAddress.trim() || null
+      : current.tipAddress ?? null;
   const nextBody: BrowserListingBody = {
-    ...current,
+    ...restCurrent,
     revision: current.revision + 1,
     status: params.status ?? current.status,
-    verifiedDomain: params.vault.verifiedDomain || null,
+    verifiedDomain: vaultWithKem.verifiedDomain || null,
+    sellerKemPubkeyHex: vaultWithKem.kemKey!.encapsKeyHex,
+    ...(nextTip ? { tipAddress: nextTip } : {}),
     title: params.updates?.title?.trim() || current.title,
     subtitle: params.updates?.subtitle?.trim() ?? current.subtitle,
     description: params.updates?.description?.trim() ?? current.description,
     category: params.updates?.category ?? current.category,
-    payoutAddress: params.updates?.payoutAddress?.trim() || current.payoutAddress,
     priceSats: params.updates?.priceSats ?? current.priceSats,
     fulfillment: {
       ...current.fulfillment,
@@ -623,18 +747,18 @@ export async function prepareListingRevisionFromBrowserVault(params: {
   };
 
   const { signature_hex } = await wasmCrypto.sign(
-    params.vault.identity.public_key_hex,
-    params.vault.identity.secret_key_hex,
+    vaultWithKem.identity.public_key_hex,
+    vaultWithKem.identity.secret_key_hex,
     canonicalListingBytesBrowser(nextBody),
   );
   const signedListing: BrowserSignedListing = {
     body: nextBody,
-    creatorPublicKeyHex: params.vault.identity.public_key_hex,
+    creatorPublicKeyHex: vaultWithKem.identity.public_key_hex,
     signatureHex: signature_hex,
   };
   const listingSha256 = await sha256HexBrowser(canonicalJson(signedListing));
 
-  const existingCatalogEntry = params.vault.catalog[nextBody.listingId];
+  const existingCatalogEntry = vaultWithKem.catalog[nextBody.listingId];
   if (!existingCatalogEntry) {
     throw new Error(
       `Master key (K_master) for "${nextBody.listingId}" is not in this browser's Seller Vault.`,
@@ -652,8 +776,9 @@ export async function prepareListingRevisionFromBrowserVault(params: {
     listingId: nextBody.listingId,
     signedListing,
     listingSha256,
-    creatorIdPrefixHex: params.vault.identity.creator_id_prefix_hex,
+    creatorIdPrefixHex: vaultWithKem.identity.creator_id_prefix_hex,
     catalogEntry,
+    privatePayoutInput: params.updates?.payoutAddress?.trim() || undefined,
   };
 }
 
@@ -667,13 +792,18 @@ export async function finalizeBrowserListingSubmission(params: {
   anchorTxHex: string;
   anchorTxId?: string;
 }): Promise<{ listingId: string; anchorTxId: string; approvalStatus: string }> {
+  // Reload latest vault (in case ensureSellerKemKey upgraded it during prepare)
+  const latestVault = loadSellerVault() ?? params.vault;
+  const payoutPatch = params.prepared.privatePayoutInput
+    ? applyPayoutInput(latestVault, params.prepared.privatePayoutInput)
+    : {};
   // Persist K_master locally BEFORE submitting so seller can always fulfill orders
   saveSellerVault({
-    ...params.vault,
+    ...latestVault,
     creatorName: params.prepared.signedListing.body.creatorName,
-    payoutAddress: params.prepared.signedListing.body.payoutAddress,
+    ...payoutPatch,
     catalog: {
-      ...params.vault.catalog,
+      ...latestVault.catalog,
       [params.prepared.listingId]: params.prepared.catalogEntry,
     },
   });
@@ -705,14 +835,17 @@ export async function finalizeBrowserListingSubmission(params: {
 
 /**
  * Approve & seal a buyer's purchase request entirely in the browser (zero `:4789` bridge!):
- * Generates `(t, h_t, e, pi_wrap)` in WASM, seals strictly to buyer's `ML-KEM-768` key,
+ * Derives a fresh per-offer seller BCH key + optional watch-only HD xpub payout address,
+ * generates `(t, h_t, e, pi_wrap)` in WASM, seals strictly to buyer's `ML-KEM-768` key,
  * saves `preimageTHex` in the Browser Seller Vault, and posts the opaque envelope to the mailbox.
  */
 export async function approveRequestFromBrowserVault(
   vault: SellerVault,
   request: LivePurchaseRequest,
+  network: BrowserBchNetwork = 'chipnet',
 ): Promise<LivePurchaseRequest> {
-  const item = vault.catalog[request.listingId];
+  const vaultWithKem = await ensureSellerKemKey(vault);
+  const item = vaultWithKem.catalog[request.listingId];
   if (!item) {
     throw new Error(
       `Master key (K_master) for "${request.listingId}" is not in this browser's Seller Vault.`,
@@ -724,6 +857,24 @@ export async function approveRequestFromBrowserVault(
     purchaseMode === 'instant' ? INSTANT_REFUND_TIMEOUT_BLOCKS : item.refundTimeoutBlocks;
   const proven = await wasmCrypto.proveWrap(item.kMasterHex);
   const offerId = generateUuid();
+  const perOfferKey = derivePerOfferSellerKeypairBrowser(
+    vaultWithKem.escrowClaimKey.privateKeyHex,
+    offerId,
+    network,
+  );
+  let offerPayoutAddress = vaultWithKem.payoutAddress.trim();
+  let payoutIndex: number | undefined;
+  let nextPayoutIndex = vaultWithKem.nextPayoutIndex ?? 0;
+  if (vaultWithKem.payoutXpub && isValidHdXpub(vaultWithKem.payoutXpub)) {
+    payoutIndex = nextPayoutIndex;
+    offerPayoutAddress = derivePayoutAddressFromXpub(
+      vaultWithKem.payoutXpub,
+      payoutIndex,
+      network,
+    );
+    nextPayoutIndex = payoutIndex + 1;
+  }
+
   const offerBody = {
     version: 1 as const,
     offerId,
@@ -732,7 +883,9 @@ export async function approveRequestFromBrowserVault(
     hashLockHex: proven.h_t_hex,
     wrappedKeyHex: proven.e_hex,
     piWrapHex: proven.pi_wrap_hex,
-    sellerBchPubkeyHex: vault.escrowClaimKey.publicKeyHex,
+    sellerBchPubkeyHex: perOfferKey.publicKeyHex,
+    ...(offerPayoutAddress ? { payoutAddress: offerPayoutAddress } : {}),
+    sellerKemPubkeyHex: vaultWithKem.kemKey!.encapsKeyHex,
     priceSats: item.priceSats,
     purchaseMode,
     refundTimeoutBlocks,
@@ -740,24 +893,24 @@ export async function approveRequestFromBrowserVault(
   };
 
   const { signature_hex: offerSig } = await wasmCrypto.sign(
-    vault.identity.public_key_hex,
-    vault.identity.secret_key_hex,
+    vaultWithKem.identity.public_key_hex,
+    vaultWithKem.identity.secret_key_hex,
     canonicalOfferBytesBrowser(offerBody),
   );
 
   const signedOffer = {
     body: offerBody,
-    creatorPublicKeyHex: vault.identity.public_key_hex,
+    creatorPublicKeyHex: vaultWithKem.identity.public_key_hex,
     signatureHex: offerSig,
   };
 
-  // Seal strictly to buyer's ML-KEM-768 encapsulation key — storefront never sees `e`
+  // Seal strictly to buyer's ML-KEM-768 encapsulation key — storefront never sees `e` or BCH keys!
   const sealedOfferEnvelope = await wasmCrypto.sealEnvelope(
     request.buyerKemPubkeyHex,
     new TextEncoder().encode(JSON.stringify(signedOffer)),
   );
 
-  // Persist preimage `t` locally BEFORE posting so seller can always claim!
+  // Persist preimage `t` & per-offer derived keys locally BEFORE posting so seller can always claim!
   const session: SellerOfferSession = {
     requestId: request.requestId,
     offerId,
@@ -768,12 +921,17 @@ export async function approveRequestFromBrowserVault(
     wrappedKeyHex: proven.e_hex,
     priceSats: item.priceSats,
     refundTimeoutBlocks,
+    sellerBchPrivKeyHex: perOfferKey.privateKeyHex,
+    sellerBchPubKeyHex: perOfferKey.publicKeyHex,
+    payoutAddress: offerPayoutAddress || undefined,
+    payoutIndex,
     createdAt: new Date().toISOString(),
   };
   saveSellerVault({
-    ...vault,
+    ...vaultWithKem,
+    ...(vaultWithKem.payoutXpub ? { nextPayoutIndex } : {}),
     sessions: {
-      ...vault.sessions,
+      ...vaultWithKem.sessions,
       [request.requestId]: session,
     },
   });
@@ -786,8 +944,8 @@ export async function approveRequestFromBrowserVault(
     envelopeSha256: await sha256HexBrowser(canonicalJson(sealedOfferEnvelope)),
   };
   const { signature_hex: subSig } = await wasmCrypto.sign(
-    vault.identity.public_key_hex,
-    vault.identity.secret_key_hex,
+    vaultWithKem.identity.public_key_hex,
+    vaultWithKem.identity.secret_key_hex,
     canonicalMailboxOfferSubmissionBytesBrowser(subBody),
   );
 
@@ -797,7 +955,7 @@ export async function approveRequestFromBrowserVault(
     body: JSON.stringify({
       body: subBody,
       sealedOfferEnvelope,
-      creatorPublicKeyHex: vault.identity.public_key_hex,
+      creatorPublicKeyHex: vaultWithKem.identity.public_key_hex,
       signatureHex: subSig,
     }),
   });
@@ -810,34 +968,78 @@ export async function approveRequestFromBrowserVault(
 
 /**
  * Claim a funded HashLockEscrow directly from the browser (zero `:4789` bridge!):
- * Looks up `preimageTHex` in the Browser Seller Vault, signs `HashLockEscrow.claim(sellerSig, t)`
- * sweeping 100% directly to `payoutAddress`, broadcasts via `/api/chain/broadcast`, and notifies mailbox.
+ * Unseals encrypted funding notices (if used), signs `HashLockEscrow.claim(sellerSig, t)`
+ * with the per-offer derived key straight to the per-offer payout address, broadcasts via
+ * `/api/chain/broadcast`, and sends a blind ML-KEM-768 sealed claim notice to the buyer.
  */
 export async function claimRequestFromBrowserVault(
   vault: SellerVault,
   request: LivePurchaseRequest,
   network: BrowserBchNetwork = 'chipnet',
 ): Promise<{ claimTxId: string; payoutSats: number }> {
+  const isPrivateFunding = Boolean(request.sealedFundingEnvelope);
+  let escrowAddress = request.escrowAddress;
+  let escrowTxId = request.escrowTxId;
+  let buyerPubkeyHex = request.buyerPubkeyHex;
+  let hashLockHex = request.hashLockHex;
+  let refundTimeoutBlocks = request.refundTimeoutBlocks;
+
+  if (request.sealedFundingEnvelope) {
+    if (!vault.kemKey?.decapsKeyHex) {
+      throw new Error(
+        'Cannot decrypt buyer funding notice: Seller Vault is missing its ML-KEM-768 decryption key.',
+      );
+    }
+    const openedBytes = await wasmCrypto.openEnvelope(
+      vault.kemKey.decapsKeyHex,
+      request.sealedFundingEnvelope,
+    );
+    const notice = JSON.parse(new TextDecoder().decode(openedBytes)) as {
+      requestId: string;
+      escrowAddress: string;
+      escrowTxId: string;
+      buyerPubkeyHex: string;
+      hashLockHex: string;
+      refundTimeoutBlocks: number;
+    };
+    if (notice.requestId !== request.requestId) {
+      throw new Error('Decrypted funding notice requestId mismatch.');
+    }
+    escrowAddress = notice.escrowAddress;
+    escrowTxId = notice.escrowTxId;
+    buyerPubkeyHex = notice.buyerPubkeyHex;
+    hashLockHex = notice.hashLockHex;
+    refundTimeoutBlocks = notice.refundTimeoutBlocks;
+  }
+
   const session =
     vault.sessions[request.requestId] ??
     Object.values(vault.sessions).find(
-      (s) => s.offerId === request.offerId || (request.hashLockHex && s.hashLockHex === request.hashLockHex),
+      (s) => s.offerId === request.offerId || (hashLockHex && s.hashLockHex === hashLockHex),
     );
   if (!session) {
     throw new Error(
       `Preimage for request ${request.requestId.slice(0, 8)}… not found in this browser's Seller Vault.`,
     );
   }
-  if (!vault.payoutAddress.trim()) {
-    throw new Error('Set a BCH payout address in your Seller Vault before claiming.');
+  const payoutAddress =
+    session.payoutAddress?.trim() ||
+    (vault.payoutXpub && isValidHdXpub(vault.payoutXpub)
+      ? derivePayoutAddressFromXpub(vault.payoutXpub, vault.nextPayoutIndex ?? 0, network)
+      : vault.payoutAddress.trim());
+  if (!payoutAddress) {
+    throw new Error('Set a BCH payout xpub or address in your Seller Vault before claiming.');
   }
-  if (!request.escrowAddress || !request.buyerPubkeyHex) {
+  if (!escrowAddress || !buyerPubkeyHex) {
     throw new Error('Request is missing escrow address or buyer pubkey.');
   }
 
+  const sellerPrivKeyHex = session.sellerBchPrivKeyHex || vault.escrowClaimKey.privateKeyHex;
+  const sellerPubKeyHex = session.sellerBchPubKeyHex || vault.escrowClaimKey.publicKeyHex;
+
   // Fetch funded escrow UTXOs from stateless indexer chain helper
   const utxoRes = await fetch(
-    `${INDEXER_URL}/api/chain/utxos?address=${encodeURIComponent(request.escrowAddress)}`,
+    `${INDEXER_URL}/api/chain/utxos?address=${encodeURIComponent(escrowAddress)}`,
   );
   if (!utxoRes.ok) {
     throw new Error(`Failed to fetch escrow UTXOs (${utxoRes.status})`);
@@ -846,7 +1048,7 @@ export async function claimRequestFromBrowserVault(
     utxos: Array<{ txid: string; vout: number; satoshis: number }>;
   };
   const targetUtxo =
-    (request.escrowTxId ? utxos.find((u) => u.txid === request.escrowTxId) : null) ?? utxos[0];
+    (escrowTxId ? utxos.find((u) => u.txid === escrowTxId) : null) ?? utxos[0];
   if (!targetUtxo) {
     throw new Error('No spendable UTXO found at escrow address (already claimed or refunded).');
   }
@@ -854,16 +1056,16 @@ export async function claimRequestFromBrowserVault(
   // Build & Schnorr-sign CashScript claim() tx directly in the browser!
   const signed = buildSignedClaimTxBrowser({
     escrowParams: {
-      buyerPubkeyHex: request.buyerPubkeyHex,
-      sellerPubkeyHex: vault.escrowClaimKey.publicKeyHex,
+      buyerPubkeyHex,
+      sellerPubkeyHex: sellerPubKeyHex,
       hashLockHex: session.hashLockHex,
-      refundTimeoutBlocks: request.refundTimeoutBlocks ?? session.refundTimeoutBlocks,
+      refundTimeoutBlocks: refundTimeoutBlocks ?? session.refundTimeoutBlocks,
       network,
     },
     escrowUtxo: targetUtxo,
-    sellerPrivateKeyHex: vault.escrowClaimKey.privateKeyHex,
+    sellerPrivateKeyHex: sellerPrivKeyHex,
     preimageTHex: session.preimageTHex,
-    payoutAddress: vault.payoutAddress.trim(),
+    payoutAddress,
   });
 
   // Broadcast signed tx via stateless indexer chain relay
@@ -877,15 +1079,50 @@ export async function claimRequestFromBrowserVault(
     throw new Error(bcastData.error ?? `BCH claim broadcast failed (${bcastRes.status})`);
   }
 
-  // Notify mailbox so waiting buyer unlocks immediately
-  await fetch(`${INDEXER_URL}/api/requests/${request.requestId}/claim`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
+  // Notify mailbox: in private mode, ML-KEM-768 seal the claim tx to the buyer so storefront never sees it!
+  if (isPrivateFunding) {
+    const claimNotice = {
+      version: 1 as const,
+      requestId: request.requestId,
+      offerId: session.offerId,
       claimTxId: bcastData.txid,
       claimTxHex: signed.rawTxHex,
-    }),
-  });
+    };
+    const sealedClaimEnvelope = await wasmCrypto.sealEnvelope(
+      request.buyerKemPubkeyHex,
+      new TextEncoder().encode(JSON.stringify(claimNotice)),
+    );
+    const subBody = {
+      version: 1 as const,
+      requestId: request.requestId,
+      listingId: request.listingId,
+      envelopeSha256: await sha256HexBrowser(canonicalJson(sealedClaimEnvelope)),
+    };
+    const { signature_hex: subSig } = await wasmCrypto.sign(
+      vault.identity.public_key_hex,
+      vault.identity.secret_key_hex,
+      canonicalMailboxClaimSubmissionBytesBrowser(subBody),
+    );
+    await fetch(`${INDEXER_URL}/api/requests/${request.requestId}/claim`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        body: subBody,
+        sealedClaimEnvelope,
+        creatorPublicKeyHex: vault.identity.public_key_hex,
+        signatureHex: subSig,
+      }),
+    });
+  } else {
+    await fetch(`${INDEXER_URL}/api/requests/${request.requestId}/claim`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        claimTxId: bcastData.txid,
+        claimTxHex: signed.rawTxHex,
+      }),
+    });
+  }
 
   return { claimTxId: bcastData.txid, payoutSats: signed.payoutSats };
 }

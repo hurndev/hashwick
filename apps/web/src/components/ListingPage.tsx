@@ -209,8 +209,10 @@ export const ListingPage: React.FC<ListingPageProps> = ({
         requestId: swap.requestId,
         buyerKemEncapsKeyHex: swap.buyerKemEncapsKeyHex,
         buyerKemDecapsKeyHex: swap.buyerKemDecapsKeyHex,
+        sellerKemPubkeyHex: swap.sellerKemPubkeyHex,
         cancelTokenHex: swap.cancelTokenHex,
         offerId: swap.offerId ?? '',
+        signedOffer: swap.signedOffer ?? existing?.signedOffer,
         daemonEndpoint: null,
         escrowAddress: swap.escrowAddress,
         buyerPrivKeyHex: swap.buyerPrivkeyHex ?? '',
@@ -261,15 +263,23 @@ export const ListingPage: React.FC<ListingPageProps> = ({
       );
       const signedOffer = JSON.parse(new TextDecoder().decode(openedBytes)) as {
         body: {
+          version: 1;
           offerId: string;
+          listingId: string;
+          revision: number;
           hashLockHex: string;
           wrappedKeyHex: string;
           piWrapHex: string;
           sellerBchPubkeyHex: string;
+          payoutAddress?: string;
+          sellerKemPubkeyHex?: string;
           priceSats: number;
           purchaseMode?: PurchaseMode;
           refundTimeoutBlocks: number;
+          expiresAt: string;
         };
+        creatorPublicKeyHex: string;
+        signatureHex: string;
       };
 
       if (signedOffer.body.purchaseMode && signedOffer.body.purchaseMode !== req.purchaseMode) {
@@ -316,10 +326,12 @@ export const ListingPage: React.FC<ListingPageProps> = ({
         requestId: req.requestId,
         buyerKemEncapsKeyHex,
         buyerKemDecapsKeyHex,
+        sellerKemPubkeyHex: signedOffer.body.sellerKemPubkeyHex ?? listing.sellerKemPubkeyHex,
         cancelTokenHex,
         purchaseMode: req.purchaseMode,
         refundTimeoutBlocks: signedOffer.body.refundTimeoutBlocks,
         offerId: signedOffer.body.offerId,
+        signedOffer,
         escrowAddress: addrJson.escrowAddress,
         buyerPrivkeyHex: buyerKp.privateKeyHex,
         buyerPubkeyHex: buyerKp.publicKeyHex,
@@ -333,7 +345,12 @@ export const ListingPage: React.FC<ListingPageProps> = ({
         verified,
       };
     },
-    [listing.priceBch, listing.protocol.ipfsCid, listing.protocol.masterKeyCommitment],
+    [
+      listing.priceBch,
+      listing.protocol.ipfsCid,
+      listing.protocol.masterKeyCommitment,
+      listing.sellerKemPubkeyHex,
+    ],
   );
 
   // Long-lived checkout effects read callbacks and listing data through a ref. This keeps their
@@ -370,10 +387,12 @@ export const ListingPage: React.FC<ListingPageProps> = ({
           requestId: resumeSwap.requestId ?? resumeSwap.id,
           buyerKemEncapsKeyHex: resumeSwap.buyerKemEncapsKeyHex,
           buyerKemDecapsKeyHex: resumeSwap.buyerKemDecapsKeyHex,
+          sellerKemPubkeyHex: resumeSwap.sellerKemPubkeyHex ?? listing.sellerKemPubkeyHex,
           cancelTokenHex: resumeSwap.cancelTokenHex,
           purchaseMode: resumeSwap.fulfillmentKind,
           refundTimeoutBlocks: resumeSwap.refundTimeoutBlocks,
           offerId: resumeSwap.offerId || undefined,
+          signedOffer: resumeSwap.signedOffer,
           escrowAddress: resumeSwap.escrowAddress,
           buyerPrivkeyHex: resumeSwap.buyerPrivKeyHex || undefined,
           buyerPubkeyHex: resumeSwap.buyerPubKeyHex || undefined,
@@ -401,7 +420,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [resumeSwap, transitionTo]);
+  }, [listing.sellerKemPubkeyHex, resumeSwap, transitionTo]);
 
   // Unified Blind PQ-Sealed Mailbox negotiation:
   //   1) Generate ephemeral ML-KEM-768 keypair in WASM
@@ -730,15 +749,40 @@ export const ListingPage: React.FC<ListingPageProps> = ({
       persistSwap(fundedSwap, 'settling');
 
       try {
-        await markRequestFundedLive(liveSwap.requestId, {
-          escrowAddress: liveSwap.escrowAddress,
-          escrowTxId: fundTxId,
-          escrowVout: fundVout,
-          buyerPubkeyHex: liveSwap.buyerPubkeyHex,
-          hashLockHex: liveSwap.hTHex,
-          amountSats,
-          refundTimeoutBlocks,
-        });
+        const sellerKemKey = liveSwap.sellerKemPubkeyHex ?? listing.sellerKemPubkeyHex;
+        if (sellerKemKey) {
+          // End-to-end encrypt funding notice to seller's ML-KEM-768 key — storefront never learns on-chain txid!
+          const fundingNotice = {
+            version: 1 as const,
+            requestId: liveSwap.requestId,
+            offerId: liveSwap.offerId ?? '',
+            escrowAddress: liveSwap.escrowAddress,
+            escrowTxId: fundTxId,
+            escrowVout: fundVout,
+            buyerPubkeyHex: liveSwap.buyerPubkeyHex,
+            hashLockHex: liveSwap.hTHex,
+            amountSats,
+            refundTimeoutBlocks,
+          };
+          const sealedFundingEnvelope = await wasmCrypto.sealEnvelope(
+            sellerKemKey,
+            new TextEncoder().encode(JSON.stringify(fundingNotice)),
+          );
+          await markRequestFundedLive(liveSwap.requestId, {
+            sealedFundingEnvelope,
+            refundTimeoutBlocks,
+          });
+        } else {
+          await markRequestFundedLive(liveSwap.requestId, {
+            escrowAddress: liveSwap.escrowAddress,
+            escrowTxId: fundTxId,
+            escrowVout: fundVout,
+            buyerPubkeyHex: liveSwap.buyerPubkeyHex,
+            hashLockHex: liveSwap.hTHex,
+            amountSats,
+            refundTimeoutBlocks,
+          });
+        }
         if (onRefreshLive) void onRefreshLive();
       } catch (err) {
         setWasmError(err instanceof Error ? err.message : String(err));
@@ -747,6 +791,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     [
       refundTimeoutBlocks,
       listing.priceBch,
+      listing.sellerKemPubkeyHex,
       liveSwap,
       onRefreshLive,
       persistSwap,
@@ -805,16 +850,36 @@ export const ListingPage: React.FC<ListingPageProps> = ({
         runtime.persistSwap(current, 'waiting_confirm', note);
         return;
       }
-      if (found.status === 'claimed' && found.claimTxHex) {
+      if (found.status === 'claimed' && (found.sealedClaimEnvelope || found.claimTxHex)) {
         try {
+          let claimTxId = found.claimTxId ?? undefined;
+          let claimTxHex = found.claimTxHex ?? undefined;
+          if (found.sealedClaimEnvelope) {
+            if (!current.buyerKemDecapsKeyHex) {
+              throw new Error('Missing buyer ML-KEM-768 key to unseal seller claim notice.');
+            }
+            const opened = await wasmCrypto.openEnvelope(
+              current.buyerKemDecapsKeyHex,
+              found.sealedClaimEnvelope,
+            );
+            const claimNotice = JSON.parse(new TextDecoder().decode(opened)) as {
+              claimTxId: string;
+              claimTxHex: string;
+            };
+            claimTxId = claimNotice.claimTxId;
+            claimTxHex = claimNotice.claimTxHex;
+          }
+          if (!claimTxHex) {
+            throw new Error('Claim notification missing raw claim transaction.');
+          }
           const preimageTHex = await extractPreimageLive({
-            claimTxHex: found.claimTxHex,
+            claimTxHex,
             hashLockHex: current.hTHex,
           });
           if (cancelled) return;
           const nextSwap: LiveSwapArtifacts = {
             ...current,
-            claimTxId: found.claimTxId ?? undefined,
+            claimTxId,
             preimageTHex,
           };
           setLiveSwap(nextSwap);
@@ -1220,6 +1285,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
         details: reportDetails.trim() || `Buyer reported ${reportReason} digital good.`,
         buyerSignatureHex: sigHex,
         createdAt,
+        ...(liveSwap.signedOffer ? { signedOffer: liveSwap.signedOffer } : {}),
       });
       setReportNote(
         'Defect report signed with your buyer key and recorded on the storefront.',
@@ -1338,11 +1404,11 @@ export const ListingPage: React.FC<ListingPageProps> = ({
       onOpenCreator={onOpenCreator}
       onBack={onBack}
     >
-          {stage === 'browse' && showSupportPanel && listing.payoutAddress && (
+          {stage === 'browse' && showSupportPanel && (listing.tipAddress || listing.payoutAddress) && (
             <DirectSupportPanel
               creatorName={listing.creatorName}
               listingTitle={listing.title}
-              payoutAddress={listing.payoutAddress}
+              payoutAddress={(listing.tipAddress || listing.payoutAddress)!}
               defaultAmountBch={listing.priceBch}
               connectedWallet={connectedWallet}
               onClose={() => setShowSupportPanel(false)}

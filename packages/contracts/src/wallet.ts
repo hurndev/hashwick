@@ -71,6 +71,32 @@ export function deriveEphemeralBuyerKeypair(
   return keypairFromPrivateKey(priv, network);
 }
 
+const SECP256K1_N =
+  0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
+
+/**
+ * Deterministically derive a unique per-offer seller BCH keypair from the seller's root
+ * 0-balance claim secret and `offerId` (byte-for-byte identical to `derivePerOfferSellerKeypairBrowser`).
+ */
+export function derivePerOfferSellerKeypair(
+  rootSecret: Uint8Array | string,
+  offerId: string,
+  network: BchNetwork = 'chipnet',
+): BchKeypair {
+  const rootBytes = toBytes(rootSecret);
+  if (rootBytes.length !== 32) {
+    throw new Error(`Expected 32-byte root secret, got ${rootBytes.length}`);
+  }
+  const h = createHash('sha256');
+  h.update('hashwick:bch:seller-offer:v1');
+  h.update(rootBytes);
+  h.update(offerId);
+  const digestHex = h.digest('hex');
+  const scalar = (BigInt(`0x${digestHex}`) % (SECP256K1_N - 1n)) + 1n;
+  const priv = hexToBin(scalar.toString(16).padStart(64, '0'));
+  return keypairFromPrivateKey(priv, network);
+}
+
 export function toBytes(hexOrBytes: string | Uint8Array): Uint8Array {
   return typeof hexOrBytes === 'string' ? hexToBin(hexOrBytes) : hexOrBytes;
 }

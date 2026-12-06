@@ -181,7 +181,7 @@ export const ListingOverview: React.FC<ListingOverviewProps> = ({
                       <Download className="h-4 w-4" />
                       Download
                     </a>
-                    {listing.payoutAddress && (
+                    {(listing.tipAddress || listing.payoutAddress) && (
                       <button
                         type="button"
                         onClick={onToggleSupportPanel}

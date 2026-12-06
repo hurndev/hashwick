@@ -1,6 +1,8 @@
 // Browser-native self-custodial buyer vault, secp256k1 key derivation, and swap recovery store.
 // Zero external dependencies; keys stay in browser localStorage and portable JSON recovery receipts.
 
+import type { LiveSignedWrappedOffer } from './checkoutTypes';
+
 const VAULT_STORAGE_KEY = 'hashwick.buyer.vault.v1';
 
 // secp256k1 domain parameters
@@ -161,8 +163,11 @@ export interface StoredBuyerSwap {
   requestId?: string;
   buyerKemEncapsKeyHex?: string;
   buyerKemDecapsKeyHex?: string;
+  sellerKemPubkeyHex?: string;
   cancelTokenHex?: string;
   offerId: string;
+  /** Creator-signed wrapped offer kept locally for dispute-only PoP disclosure. */
+  signedOffer?: LiveSignedWrappedOffer;
   orderId?: string;
   daemonEndpoint: string | null;
   escrowAddress: string;

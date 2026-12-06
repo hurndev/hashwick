@@ -3,14 +3,19 @@ import type { NetworkProvider } from 'cashscript';
 import {
   canonicalHeartbeatBytes,
   canonicalJson,
+  canonicalMailboxClaimSubmissionBytes,
   canonicalMailboxOfferSubmissionBytes,
   canonicalOfferBytes,
   INSTANT_REFUND_TIMEOUT_BLOCKS,
   pqCrypto,
   sha256Hex,
+  type ClaimedEscrowNotice,
+  type FundedEscrowNotice,
+  type MailboxClaimSubmissionBody,
   type MailboxOfferSubmissionBody,
   type PurchaseRequestRecord,
   type SellerHeartbeatBody,
+  type SignedMailboxClaimSubmission,
   type SignedMailboxOfferSubmission,
   type SignedSellerHeartbeat,
   type SignedWrappedOffer,
@@ -20,6 +25,10 @@ import {
   buildClaimEscrowTx,
   checkZeroConfSafety,
   createHashLockEscrow,
+  derivePayoutAddressFromXpub,
+  derivePerOfferSellerKeypair,
+  isValidHdXpub,
+  type BchNetwork,
   type ZeroConfElectrumClient,
 } from '@hashwick/contracts';
 import type { DaemonStore } from './store.js';
@@ -33,9 +42,17 @@ export interface OutboundSellerWorkerOptions {
   creatorId: string;
   creatorPublicKeyHex: string;
   creatorSecretKeyHex: string;
+  /** Root 0-balance BCH key used to derive unique per-offer escrow signing keys. */
   sellerBchPrivateKeyHex: string;
   sellerBchPublicKeyHex: string;
+  /** Fallback cold payout CashAddress (used when payoutXpub is not configured). */
   payoutAddress: string;
+  /** Optional watch-only BIP32 xpub/tpub for deriving a fresh payout address per offer. */
+  payoutXpub?: string;
+  network?: BchNetwork;
+  /** Optional ML-KEM-768 keypair for decrypting buyer-encrypted funding notices. */
+  sellerKemEncapsKeyHex?: string;
+  sellerKemDecapsKeyHex?: string;
   defaultMode?: 'instant' | 'next-block';
   heartbeatIntervalMs?: number;
   pollIntervalMs?: number;
@@ -159,6 +176,18 @@ export class OutboundSellerWorker {
       purchaseMode === 'instant' ? INSTANT_REFUND_TIMEOUT_BLOCKS : item.refundTimeoutBlocks;
     const proven = await pqCrypto.proveWrap({ kMasterHex: item.kMasterHex });
     const offerId = randomUUID();
+    const network: BchNetwork = this.opts.network ?? 'chipnet';
+    const perOfferKey = derivePerOfferSellerKeypair(
+      this.opts.sellerBchPrivateKeyHex,
+      offerId,
+      network,
+    );
+    let offerPayoutAddress = this.opts.payoutAddress;
+    let payoutIndex: number | null = null;
+    if (this.opts.payoutXpub && isValidHdXpub(this.opts.payoutXpub)) {
+      payoutIndex = this.opts.store.allocatePayoutIndex();
+      offerPayoutAddress = derivePayoutAddressFromXpub(this.opts.payoutXpub, payoutIndex, network);
+    }
     const offerBody: WrappedOfferBody = {
       version: 1,
       offerId,
@@ -167,7 +196,11 @@ export class OutboundSellerWorker {
       hashLockHex: proven.h_t_hex,
       wrappedKeyHex: proven.e_hex,
       piWrapHex: proven.pi_wrap_hex,
-      sellerBchPubkeyHex: this.opts.sellerBchPublicKeyHex,
+      sellerBchPubkeyHex: perOfferKey.publicKeyHex,
+      payoutAddress: offerPayoutAddress,
+      ...(this.opts.sellerKemEncapsKeyHex
+        ? { sellerKemPubkeyHex: this.opts.sellerKemEncapsKeyHex }
+        : {}),
       priceSats: item.priceSats,
       purchaseMode,
       refundTimeoutBlocks,
@@ -192,7 +225,7 @@ export class OutboundSellerWorker {
       Buffer.from(JSON.stringify(signedOffer), 'utf8'),
     );
 
-    // Save preimage locally BEFORE publishing offer so claim is always recoverable
+    // Save preimage & per-offer derived keys locally BEFORE publishing offer so claim is always recoverable
     this.opts.store.createSession({
       offerId,
       listingId: item.listingId,
@@ -201,6 +234,10 @@ export class OutboundSellerWorker {
       wrappedKeyHex: proven.e_hex,
       priceSats: item.priceSats,
       refundTimeoutBlocks,
+      sellerBchPrivKeyHex: perOfferKey.privateKeyHex,
+      sellerBchPubKeyHex: perOfferKey.publicKeyHex,
+      payoutAddress: offerPayoutAddress,
+      payoutIndex,
     });
 
     const subBody: MailboxOfferSubmissionBody = {
@@ -235,9 +272,69 @@ export class OutboundSellerWorker {
     return data.request;
   }
 
+  private async reportClaimToIndexer(
+    request: PurchaseRequestRecord,
+    offerId: string,
+    claimTxId: string,
+    claimTxHex: string,
+    useBlindSealedClaim: boolean,
+  ): Promise<PurchaseRequestRecord> {
+    let payload: unknown;
+    if (useBlindSealedClaim) {
+      const notice: ClaimedEscrowNotice = {
+        version: 1,
+        requestId: request.requestId,
+        offerId,
+        claimTxId,
+        claimTxHex,
+      };
+      const sealedClaimEnvelope = await pqCrypto.sealEnvelope(
+        request.buyerKemPubkeyHex,
+        Buffer.from(JSON.stringify(notice), 'utf8'),
+      );
+      const subBody: MailboxClaimSubmissionBody = {
+        version: 1,
+        requestId: request.requestId,
+        listingId: request.listingId,
+        envelopeSha256: sha256Hex(canonicalJson(sealedClaimEnvelope)),
+      };
+      const { signature_hex: subSig } = await pqCrypto.sign(
+        this.opts.creatorPublicKeyHex,
+        this.opts.creatorSecretKeyHex,
+        canonicalMailboxClaimSubmissionBytes(subBody),
+      );
+      const submission: SignedMailboxClaimSubmission = {
+        body: subBody,
+        sealedClaimEnvelope,
+        creatorPublicKeyHex: this.opts.creatorPublicKeyHex,
+        signatureHex: subSig,
+      };
+      payload = submission;
+    } else {
+      payload = { claimTxId, claimTxHex };
+    }
+
+    const reportRes = await fetch(
+      `${this.opts.indexerUrl}/api/requests/${request.requestId}/claim`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    );
+    const reportJson = (await reportRes.json()) as {
+      request?: PurchaseRequestRecord;
+      error?: string;
+    };
+    if (!reportRes.ok || !reportJson.request) {
+      throw new Error(reportJson.error ?? `Failed to record claim on indexer (${reportRes.status})`);
+    }
+    return reportJson.request;
+  }
+
   /**
    * Verify on-chain BCH escrow safety (0-conf DSProof or 1-conf), broadcast `claim(t)` directly
-   * to the seller's cold payout address, and report `claimTxHex` to the indexer mailbox.
+   * to the seller's per-offer payout address, and report the claim to the indexer mailbox.
    */
   async claimFundedRequest(
     request: PurchaseRequestRecord,
@@ -246,44 +343,73 @@ export class OutboundSellerWorker {
     | { status: 'claimed'; claimTxId: string; claimTxHex: string; request: PurchaseRequestRecord }
     | { status: 'waiting_confirmation'; message: string }
   > {
-    if (!request.buyerPubkeyHex || !request.hashLockHex || !request.escrowTxId) {
+    const isPrivateFunding = Boolean(request.sealedFundingEnvelope);
+    let buyerPubkeyHex = request.buyerPubkeyHex;
+    let hashLockHex = request.hashLockHex;
+    let escrowTxId = request.escrowTxId;
+
+    if (request.sealedFundingEnvelope) {
+      if (!this.opts.sellerKemDecapsKeyHex) {
+        throw new Error(
+          `Request ${request.requestId} used an encrypted funding notice, but sellerKemDecapsKeyHex is not configured`,
+        );
+      }
+      const opened = await pqCrypto.openEnvelope(
+        this.opts.sellerKemDecapsKeyHex,
+        request.sealedFundingEnvelope,
+      );
+      const notice = JSON.parse(Buffer.from(opened).toString('utf8')) as FundedEscrowNotice;
+      if (notice.requestId !== request.requestId) {
+        throw new Error(`Decrypted funding notice requestId mismatch for ${request.requestId}`);
+      }
+      buyerPubkeyHex = notice.buyerPubkeyHex;
+      hashLockHex = notice.hashLockHex;
+      escrowTxId = notice.escrowTxId;
+    }
+
+    if (!buyerPubkeyHex || !hashLockHex || !escrowTxId) {
       throw new Error(`Request ${request.requestId} is missing funded escrow metadata`);
     }
-    const item = this.opts.store.getCatalogItem(request.listingId);
     const session =
       (request.offerId ? this.opts.store.getSession(request.offerId) : null) ??
-      this.opts.store.getSessionByHashLock(request.hashLockHex);
+      this.opts.store.getSessionByHashLock(hashLockHex);
     if (!session) {
       throw new Error(`Local preimage session not found for request ${request.requestId}`);
     }
+    if (session.hashLockHex !== hashLockHex) {
+      throw new Error(`Funding notice hashLock mismatch for offer ${session.offerId}`);
+    }
 
     if (session.status === 'claimed' && session.claimTxId && session.claimTxHex) {
-      const res = await fetch(`${this.opts.indexerUrl}/api/requests/${request.requestId}/claim`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ claimTxId: session.claimTxId, claimTxHex: session.claimTxHex }),
-      });
-      const json = (await res.json()) as { request?: PurchaseRequestRecord };
+      const updated = await this.reportClaimToIndexer(
+        request,
+        session.offerId,
+        session.claimTxId,
+        session.claimTxHex,
+        isPrivateFunding,
+      );
       return {
         status: 'claimed',
         claimTxId: session.claimTxId,
         claimTxHex: session.claimTxHex,
-        request: json.request ?? request,
+        request: updated,
       };
     }
 
+    const sellerPubkeyHex = session.sellerBchPubKeyHex || this.opts.sellerBchPublicKeyHex;
+    const sellerPrivkeyHex = session.sellerBchPrivKeyHex || this.opts.sellerBchPrivateKeyHex;
+    const payoutAddress = session.payoutAddress || this.opts.payoutAddress;
+
     const escrow = createHashLockEscrow(this.opts.provider, {
-      buyerPubkey: request.buyerPubkeyHex,
-      sellerPubkey: this.opts.sellerBchPublicKeyHex,
+      buyerPubkey: buyerPubkeyHex,
+      sellerPubkey: sellerPubkeyHex,
       hashLock: session.hashLockHex,
       refundTimeoutBlocks: session.refundTimeoutBlocks,
     });
 
     const utxos = await escrow.getUtxos();
     const targetUtxo = utxos.find(
-      (u) =>
-        u.satoshis >= BigInt(session.priceSats) &&
-        (!request.escrowTxId || u.txid === request.escrowTxId),
+      (u) => u.satoshis >= BigInt(session.priceSats) && (!escrowTxId || u.txid === escrowTxId),
     );
     if (!targetUtxo) {
       throw new Error(`No funded UTXO >= ${session.priceSats} sats at ${escrow.address}`);
@@ -330,33 +456,25 @@ export class OutboundSellerWorker {
       provider: this.opts.provider,
       escrow,
       escrowUtxo: targetUtxo,
-      sellerPrivateKey: this.opts.sellerBchPrivateKeyHex,
+      sellerPrivateKey: sellerPrivkeyHex,
       preimage: session.preimageTHex,
-      payoutAddress: this.opts.payoutAddress,
+      payoutAddress,
     }).send();
 
     this.opts.store.markClaimed(session.offerId, claimTx.txid, claimTx.hex);
 
-    const reportRes = await fetch(
-      `${this.opts.indexerUrl}/api/requests/${request.requestId}/claim`,
-      {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ claimTxId: claimTx.txid, claimTxHex: claimTx.hex }),
-      },
+    const updated = await this.reportClaimToIndexer(
+      request,
+      session.offerId,
+      claimTx.txid,
+      claimTx.hex,
+      isPrivateFunding,
     );
-    const reportJson = (await reportRes.json()) as {
-      request?: PurchaseRequestRecord;
-      error?: string;
-    };
-    if (!reportRes.ok || !reportJson.request) {
-      throw new Error(reportJson.error ?? `Failed to record claim on indexer (${reportRes.status})`);
-    }
     return {
       status: 'claimed',
       claimTxId: claimTx.txid,
       claimTxHex: claimTx.hex,
-      request: reportJson.request,
+      request: updated,
     };
   }
 

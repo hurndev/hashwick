@@ -12,6 +12,10 @@ import {
   buildClaimEscrowTx,
   checkZeroConfSafety,
   createHashLockEscrow,
+  derivePayoutAddressFromXpub,
+  derivePerOfferSellerKeypair,
+  isValidHdXpub,
+  type BchNetwork,
   type ZeroConfElectrumClient,
 } from '@hashwick/contracts';
 import { BlobStore } from '@hashwick/indexer';
@@ -25,11 +29,14 @@ export interface SellerDaemonOptions {
   electrumClient?: ZeroConfElectrumClient;
   /** Wait window for 0-conf DSProofs in ms (default 3500; tests can set 0). */
   dsProofWaitMs?: number;
-  /** Seller's hot signing key used ONLY to co-sign escrow claims (never holds earned BCH). */
+  /** Seller's hot signing key used to derive unique per-offer escrow keys (never holds earned BCH). */
   sellerBchPrivateKeyHex: string;
   sellerBchPublicKeyHex: string;
-  /** Seller's cold storage BCH address where all claimed funds are paid directly. */
+  /** Seller's cold storage BCH address where claimed funds are paid directly (fallback if no xpub). */
   payoutAddress: string;
+  /** Optional watch-only BIP32 xpub/tpub for fresh per-offer payout addresses. */
+  payoutXpub?: string;
+  network?: BchNetwork;
   /** Seller's ML-DSA-65 post-quantum identity for signing per-buyer wrapped offers. */
   creatorPublicKeyHex: string;
   creatorSecretKeyHex: string;
@@ -142,6 +149,18 @@ export async function startSellerDaemon(
           purchaseMode === 'instant' ? INSTANT_REFUND_TIMEOUT_BLOCKS : item.refundTimeoutBlocks;
         const proven = await pqCrypto.proveWrap({ kMasterHex: item.kMasterHex });
         const offerId = randomUUID();
+        const network: BchNetwork = opts.network ?? 'chipnet';
+        const perOfferKey = derivePerOfferSellerKeypair(
+          opts.sellerBchPrivateKeyHex,
+          offerId,
+          network,
+        );
+        let offerPayoutAddress = opts.payoutAddress;
+        let payoutIndex: number | null = null;
+        if (opts.payoutXpub && isValidHdXpub(opts.payoutXpub)) {
+          payoutIndex = store.allocatePayoutIndex();
+          offerPayoutAddress = derivePayoutAddressFromXpub(opts.payoutXpub, payoutIndex, network);
+        }
         const offerBody: WrappedOfferBody = {
           version: 1,
           offerId,
@@ -150,7 +169,8 @@ export async function startSellerDaemon(
           hashLockHex: proven.h_t_hex,
           wrappedKeyHex: proven.e_hex,
           piWrapHex: proven.pi_wrap_hex,
-          sellerBchPubkeyHex: opts.sellerBchPublicKeyHex,
+          sellerBchPubkeyHex: perOfferKey.publicKeyHex,
+          payoutAddress: offerPayoutAddress,
           priceSats: item.priceSats,
           purchaseMode,
           refundTimeoutBlocks,
@@ -177,6 +197,10 @@ export async function startSellerDaemon(
           wrappedKeyHex: proven.e_hex,
           priceSats: item.priceSats,
           refundTimeoutBlocks,
+          sellerBchPrivKeyHex: perOfferKey.privateKeyHex,
+          sellerBchPubKeyHex: perOfferKey.publicKeyHex,
+          payoutAddress: offerPayoutAddress,
+          payoutIndex,
         });
 
         if (buyerKemEncapsKeyHex) {
@@ -219,10 +243,14 @@ export async function startSellerDaemon(
           return;
         }
 
+        const sellerPubkeyHex = session.sellerBchPubKeyHex || opts.sellerBchPublicKeyHex;
+        const sellerPrivkeyHex = session.sellerBchPrivKeyHex || opts.sellerBchPrivateKeyHex;
+        const payoutAddress = session.payoutAddress || opts.payoutAddress;
+
         // Reconstruct deterministic HashLockEscrow and verify funded UTXO >= priceSats
         const escrow = createHashLockEscrow(opts.provider, {
           buyerPubkey: buyerPubkeyHex,
-          sellerPubkey: opts.sellerBchPublicKeyHex,
+          sellerPubkey: sellerPubkeyHex,
           hashLock: session.hashLockHex,
           refundTimeoutBlocks: session.refundTimeoutBlocks,
         });
@@ -284,14 +312,14 @@ export async function startSellerDaemon(
           }
         }
 
-        // Broadcast atomic claim(sellerSig, preimage) -> cold payout address!
+        // Broadcast atomic claim(sellerSig, preimage) -> per-offer payout address!
         const claimDetails = await buildClaimEscrowTx({
           provider: opts.provider,
           escrow,
           escrowUtxo: fundingUtxo,
-          sellerPrivateKey: opts.sellerBchPrivateKeyHex,
+          sellerPrivateKey: sellerPrivkeyHex,
           preimage: session.preimageTHex,
-          payoutAddress: opts.payoutAddress,
+          payoutAddress,
         }).send();
 
         store.markClaimed(offerId, claimDetails.txid, claimDetails.hex);

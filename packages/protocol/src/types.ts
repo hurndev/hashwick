@@ -43,10 +43,25 @@ export interface ListingBody {
   creatorId: string; // hwk1... Bech32m hash of ML-DSA-65 public key
   creatorName: string;
   verifiedDomain: string | null;
-  /** Seller's 33-byte compressed BCH secp256k1 pubkey used in HashLockEscrow. */
-  sellerBchPubkeyHex: string;
-  /** Seller's cold BCH payout address where claimed escrow funds are sent. */
-  payoutAddress: string;
+  /**
+   * Seller's ML-KEM-768 encapsulation key used by buyers to end-to-end encrypt funding notices
+   * so storefront relays cannot link listings to on-chain BCH escrow transactions.
+   */
+  sellerKemPubkeyHex?: string;
+  /**
+   * Optional public tip/donation BCH address (strictly opt-in; never used for private sale payouts).
+   */
+  tipAddress?: string | null;
+  /**
+   * Legacy static 33-byte compressed BCH secp256k1 pubkey.
+   * Omitted on privacy-preserving v1.1+ listings (derived fresh per offer inside WrappedOfferBody).
+   */
+  sellerBchPubkeyHex?: string;
+  /**
+   * Legacy static cold BCH payout address.
+   * Omitted on privacy-preserving v1.1+ listings (derived fresh per offer from watch-only xpub).
+   */
+  payoutAddress?: string;
   title: string;
   subtitle: string;
   description: string;
@@ -74,7 +89,7 @@ export interface SignedListing {
   signatureHex: string;
 }
 
-/** Per-buyer (or pre-generated manual pool) wrapped key offer with PQ ZK proof `pi_wrap`. */
+/** Per-buyer wrapped key offer with PQ ZK proof `pi_wrap` and per-offer derived BCH keys. */
 export interface WrappedOfferBody {
   version: 1;
   offerId: string;
@@ -86,7 +101,12 @@ export interface WrappedOfferBody {
   wrappedKeyHex: string;
   /** Binary KKW PQ ZK proof `pi_wrap` (hex-encoded). */
   piWrapHex: string;
+  /** Fresh per-offer 33-byte compressed BCH secp256k1 pubkey for HashLockEscrow. */
   sellerBchPubkeyHex: string;
+  /** Fresh per-offer BCH payout address (e.g. derived from seller's watch-only HD xpub). */
+  payoutAddress?: string;
+  /** Seller's ML-KEM-768 encapsulation key for encrypting the buyer's funding notice. */
+  sellerKemPubkeyHex?: string;
   priceSats: number;
   /** Optional only for backwards compatibility with offers signed before purchase modes. */
   purchaseMode?: FulfillmentMode;
@@ -142,6 +162,34 @@ export interface ProofOfPurchaseReport {
   createdAt: string;
   /** secp256k1 Schnorr/ECDSA signature by buyerBchPubkeyHex over canonical report payload. */
   buyerSignatureHex: string;
+  /**
+   * Dispute-only disclosure: creator's ML-DSA-65 signed WrappedOffer proving that the
+   * ephemeral per-offer sellerBchPubkeyHex and hashLockHex belonged to this listing.
+   */
+  signedOffer?: SignedWrappedOffer;
+}
+
+/** Plaintext funding details sealed inside `sealedFundingEnvelope` to the seller's ML-KEM-768 key. */
+export interface FundedEscrowNotice {
+  version: 1;
+  requestId: string;
+  offerId: string;
+  escrowAddress: string;
+  escrowTxId: string;
+  escrowVout: number;
+  buyerPubkeyHex: string;
+  hashLockHex: string;
+  amountSats: number;
+  refundTimeoutBlocks: number;
+}
+
+/** Plaintext claim details sealed inside `sealedClaimEnvelope` to the buyer's ML-KEM-768 key. */
+export interface ClaimedEscrowNotice {
+  version: 1;
+  requestId: string;
+  offerId: string;
+  claimTxId: string;
+  claimTxHex: string;
 }
 
 /** Lifecycle status of a blind post-quantum sealed mailbox purchase request. */
@@ -156,8 +204,8 @@ export type PurchaseRequestStatus =
 
 /**
  * Blind PQ-sealed purchase request relayed through an untrusted storefront indexer.
- * The indexer NEVER sees plaintext wrapped keys (`e`) or `k_master` — only opaque
- * `ML-KEM-768` envelopes addressed to each buyer's ephemeral encapsulation key.
+ * The indexer NEVER sees plaintext wrapped keys (`e`), `k_master`, or on-chain escrow txids —
+ * only opaque `ML-KEM-768` envelopes addressed between buyer and seller.
  */
 export interface PurchaseRequestRecord {
   requestId: string;
@@ -171,6 +219,10 @@ export interface PurchaseRequestRecord {
   status: PurchaseRequestStatus;
   offerId: string | null;
   sealedOfferEnvelope: SealedEnvelope | null;
+  /** ML-KEM-768 encrypted FundedEscrowNotice addressed to the seller's KEM pubkey. */
+  sealedFundingEnvelope?: SealedEnvelope | null;
+  /** ML-KEM-768 encrypted ClaimedEscrowNotice addressed to the buyer's KEM pubkey. */
+  sealedClaimEnvelope?: SealedEnvelope | null;
   escrowAddress: string | null;
   escrowTxId: string | null;
   escrowVout: number | null;
@@ -213,6 +265,21 @@ export interface MailboxOfferSubmissionBody {
 export interface SignedMailboxOfferSubmission {
   body: MailboxOfferSubmissionBody;
   sealedOfferEnvelope: SealedEnvelope;
+  creatorPublicKeyHex: string;
+  signatureHex: string;
+}
+
+/** Signed creator attestation binding a blind ML-KEM-768 sealed claim envelope to a purchase request. */
+export interface MailboxClaimSubmissionBody {
+  version: 1;
+  requestId: string;
+  listingId: string;
+  envelopeSha256: string;
+}
+
+export interface SignedMailboxClaimSubmission {
+  body: MailboxClaimSubmissionBody;
+  sealedClaimEnvelope: SealedEnvelope;
   creatorPublicKeyHex: string;
   signatureHex: string;
 }

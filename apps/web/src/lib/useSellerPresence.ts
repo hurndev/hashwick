@@ -1,6 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { SELLER_HEARTBEAT_INTERVAL_MS } from './liveApi';
-import { sendBrowserSellerHeartbeat, type SellerVault } from './sellerVault';
+import {
+  hasSellerPayoutConfigured,
+  sendBrowserSellerHeartbeat,
+  type SellerVault,
+} from './sellerVault';
 
 export interface SellerPresenceState {
   advertising: boolean;
@@ -24,7 +28,7 @@ export function useSellerPresence(
   });
   const inFlightRef = useRef(false);
   const listingCount = vault ? Object.keys(vault.catalog).length : 0;
-  const ready = Boolean(enabled && vault && listingCount > 0 && vault.payoutAddress.trim());
+  const ready = Boolean(enabled && vault && listingCount > 0 && hasSellerPayoutConfigured(vault));
 
   useEffect(() => {
     if (!ready || !vault) {

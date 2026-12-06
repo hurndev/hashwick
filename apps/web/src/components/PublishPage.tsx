@@ -13,12 +13,14 @@ import {
   type LiveIndexerInfo,
   type RemoteSignedListingRow,
 } from '../lib/liveApi';
+import { isValidHdXpub } from '@hashwick/contracts/browser';
 import {
   ensureSellerVault,
   finalizeBrowserListingSubmission,
   loadSellerVault,
   prepareListingFromBrowserVault,
   prepareListingRevisionFromBrowserVault,
+  sellerPayoutDisplayValue,
   type BrowserSignedListing,
 } from '../lib/sellerVault';
 import { bchWalletConnector, type ConnectedWalletState } from '../lib/walletConnector';
@@ -116,10 +118,10 @@ export const PublishPage: React.FC<PublishPageProps> = ({
   const [title, setTitle] = useState(editBody?.title ?? initialDraft?.title ?? '');
   const [payoutAddress, setPayoutAddress] = useState(
     () =>
+      sellerPayoutDisplayValue(loadSellerVault()) ||
       editBody?.payoutAddress ||
       initialDraft?.payoutAddress ||
       connectedWallet?.address ||
-      loadSellerVault()?.payoutAddress ||
       '',
   );
   const [category, setCategory] = useState<Exclude<Category, 'All'>>(() => {
@@ -588,17 +590,23 @@ export const PublishPage: React.FC<PublishPageProps> = ({
 
               <div>
                 <label className="block text-sm font-medium text-[var(--hw-ink-muted)] mb-1.5">
-                  BCH Payout Address
+                  Private BCH Payout (xpub or Address)
                 </label>
                 <input
                   type="text"
                   value={payoutAddress}
                   onChange={(e) => setPayoutAddress(e.target.value)}
                   placeholder={
-                    connectedWallet?.address || 'Auto-filled when wallet connected (bchtest:q...)'
+                    connectedWallet?.address ||
+                    'xpub... / tpub... (recommended) or bchtest:q...'
                   }
                   className="w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-4 py-2.5 font-mono-code text-sm text-[var(--hw-ink)] placeholder:text-[var(--hw-ink-faint)] focus:outline-none focus:border-[var(--hw-accent)]"
                 />
+                <p className="mt-1.5 text-sm text-[var(--hw-ink-faint)]">
+                  {isValidHdXpub(payoutAddress)
+                    ? 'Watch-only HD xpub active: every sale derives a fresh payout address (CashFusion-ready) and stays hidden from the public listing.'
+                    : 'Stays private in your Seller Vault — never published on the listing. Paste a watch-only xpub/tpub for a fresh address per sale.'}
+                </p>
               </div>
 
               <div className={`grid grid-cols-1 ${isEditing ? '' : 'sm:grid-cols-2'} gap-4`}>

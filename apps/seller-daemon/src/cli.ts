@@ -16,6 +16,11 @@ interface SavedDaemonConfig {
   network: BchNetwork;
   sellerHotPrivKeyHex: string;
   payoutAddress: string;
+  payoutXpub?: string;
+  sellerKem?: {
+    encaps_key_hex: string;
+    decaps_key_hex: string;
+  };
   creatorIdentity: {
     creator_id: string;
     creator_id_prefix_hex: string;
@@ -48,8 +53,10 @@ interface ImportedSellerVault {
     secret_key_hex: string;
   };
   escrowClaimKey?: { privateKeyHex: string };
+  kemKey?: { encapsKeyHex: string; decapsKeyHex: string };
   payoutAddress?: string;
-  catalog?: ImportedCatalogEntry[];
+  payoutXpub?: string;
+  catalog?: Record<string, ImportedCatalogEntry> | ImportedCatalogEntry[];
 }
 
 interface ImportedOutboundBundle {
@@ -59,7 +66,10 @@ interface ImportedOutboundBundle {
   creatorSecretKeyHex?: string;
   sellerBchPrivateKeyHex?: string;
   sellerBchPublicKeyHex?: string;
+  sellerKemEncapsKeyHex?: string;
+  sellerKemDecapsKeyHex?: string;
   payoutAddress?: string;
+  payoutXpub?: string;
   catalog?: ImportedCatalogEntry[];
 }
 
@@ -90,8 +100,11 @@ function requireString(value: string | undefined, label: string): string {
   return value;
 }
 
-function catalogFromEntries(entries: ImportedCatalogEntry[] | undefined): DaemonCatalogItem[] {
-  return (entries ?? []).map((entry) => ({
+function catalogFromEntries(
+  entries: Record<string, ImportedCatalogEntry> | ImportedCatalogEntry[] | undefined,
+): DaemonCatalogItem[] {
+  const list = Array.isArray(entries) ? entries : entries ? Object.values(entries) : [];
+  return list.map((entry) => ({
     listingId: requireString(entry.listingId, 'catalog.listingId'),
     revision: Number(entry.revision ?? 1),
     priceSats: Number(entry.priceSats ?? 0),
@@ -124,6 +137,15 @@ function loadVaultConfig(vaultPath: string, createdAt: string): LoadedSellerConf
         'escrowClaimKey.privateKeyHex',
       ),
       payoutAddress: process.env.HASHWICK_PAYOUT_ADDRESS ?? vault.payoutAddress ?? '',
+      payoutXpub: process.env.HASHWICK_PAYOUT_XPUB ?? vault.payoutXpub,
+      ...(vault.kemKey?.encapsKeyHex && vault.kemKey?.decapsKeyHex
+        ? {
+            sellerKem: {
+              encaps_key_hex: vault.kemKey.encapsKeyHex,
+              decaps_key_hex: vault.kemKey.decapsKeyHex,
+            },
+          }
+        : {}),
       creatorIdentity: {
         creator_id: requireString(identity?.creator_id, 'identity.creator_id'),
         creator_id_prefix_hex: requireString(
@@ -134,8 +156,10 @@ function loadVaultConfig(vaultPath: string, createdAt: string): LoadedSellerConf
         secret_key_hex: requireString(identity?.secret_key_hex, 'identity.secret_key_hex'),
       },
     };
-    if (!cfg.payoutAddress) {
-      throw new Error('Set HASHWICK_PAYOUT_ADDRESS; the imported vault has no payout address.');
+    if (!cfg.payoutAddress && !cfg.payoutXpub) {
+      throw new Error(
+        'Set HASHWICK_PAYOUT_XPUB or HASHWICK_PAYOUT_ADDRESS; the imported vault has no payout destination.',
+      );
     }
     return { cfg, catalog: catalogFromEntries(vault.catalog), source: 'vault' };
   }
@@ -148,8 +172,16 @@ function loadVaultConfig(vaultPath: string, createdAt: string): LoadedSellerConf
       parsed.sellerBchPrivateKeyHex,
       'sellerBchPrivateKeyHex',
     ),
-    payoutAddress:
-      process.env.HASHWICK_PAYOUT_ADDRESS ?? requireString(parsed.payoutAddress, 'payoutAddress'),
+    payoutAddress: process.env.HASHWICK_PAYOUT_ADDRESS ?? parsed.payoutAddress ?? '',
+    payoutXpub: process.env.HASHWICK_PAYOUT_XPUB ?? parsed.payoutXpub,
+    ...(parsed.sellerKemEncapsKeyHex && parsed.sellerKemDecapsKeyHex
+      ? {
+          sellerKem: {
+            encaps_key_hex: parsed.sellerKemEncapsKeyHex,
+            decaps_key_hex: parsed.sellerKemDecapsKeyHex,
+          },
+        }
+      : {}),
     creatorIdentity: {
       creator_id: requireString(parsed.creatorId, 'creatorId'),
       creator_id_prefix_hex: requireString(
@@ -160,6 +192,9 @@ function loadVaultConfig(vaultPath: string, createdAt: string): LoadedSellerConf
       secret_key_hex: requireString(parsed.creatorSecretKeyHex, 'creatorSecretKeyHex'),
     },
   };
+  if (!cfg.payoutAddress && !cfg.payoutXpub) {
+    throw new Error('Set HASHWICK_PAYOUT_XPUB or HASHWICK_PAYOUT_ADDRESS.');
+  }
   return { cfg, catalog: catalogFromEntries(parsed.catalog), source: 'vault' };
 }
 
@@ -171,17 +206,24 @@ async function loadSellerConfig(): Promise<LoadedSellerConfig> {
 
   if (existsSync(configPath)) {
     const cfg = JSON.parse(readFileSync(configPath, 'utf8')) as SavedDaemonConfig;
+    if (!cfg.sellerKem) {
+      cfg.sellerKem = await pqCrypto.generateKem();
+      writeFileSync(configPath, JSON.stringify(cfg, null, 2), { mode: 0o600 });
+    }
     return { cfg, catalog: [], source: 'generated' };
   }
 
   const sellerHot = generateBchKeypair(network);
   const sellerCold = generateBchKeypair(network);
   const creatorIdentity = await pqCrypto.generateIdentity();
+  const sellerKem = await pqCrypto.generateKem();
   const cfg: SavedDaemonConfig = {
     createdAt: new Date().toISOString(),
     network,
     sellerHotPrivKeyHex: sellerHot.privateKeyHex,
     payoutAddress: process.env.HASHWICK_PAYOUT_ADDRESS ?? sellerCold.p2pkhAddress,
+    payoutXpub: process.env.HASHWICK_PAYOUT_XPUB,
+    sellerKem,
     creatorIdentity: {
       creator_id: creatorIdentity.creator_id,
       creator_id_prefix_hex: creatorIdentity.creator_id_prefix_hex,
@@ -224,6 +266,10 @@ async function main() {
     sellerBchPrivateKeyHex: sellerHot.privateKeyHex,
     sellerBchPublicKeyHex: sellerHot.publicKeyHex,
     payoutAddress: cfg.payoutAddress,
+    payoutXpub: cfg.payoutXpub,
+    network,
+    sellerKemEncapsKeyHex: cfg.sellerKem?.encaps_key_hex,
+    sellerKemDecapsKeyHex: cfg.sellerKem?.decaps_key_hex,
     defaultMode,
   });
 

@@ -4,6 +4,9 @@ import { createHash } from 'node:crypto';
 import { MockNetworkProvider } from 'cashscript';
 import {
   binToHex,
+  deriveHdPrivateNodeFromSeed,
+  deriveHdPublicNode,
+  encodeHdPublicKey,
   encodeTransaction,
   hexToBin,
 } from '@bitauth/libauth';
@@ -12,12 +15,17 @@ import {
   extractPreimageFromClaimTx,
 } from './escrow.js';
 import { parseAnchorTxHex } from './anchor.js';
+import { derivePerOfferSellerKeypair } from './wallet.js';
 import {
   buildSignedClaimTxBrowser,
   buildSignedRefundTxBrowser,
   buildUnsignedAnchorWcTx,
   deriveHashLockEscrowAddress,
+  derivePayoutAddressFromXpub,
+  derivePerOfferSellerKeypairBrowser,
   derivePubkeyHex,
+  extractPreimageFromClaimTxBrowser,
+  isValidHdXpub,
   pubkeyToCashAddress,
 } from './browser.js';
 
@@ -75,10 +83,14 @@ test('browser escrow derivation matches CashScript P2SH32 address and claim/refu
   const claimTxId = await provider.sendRawTransaction(claimBuilt.rawTxHex);
   assert.equal(claimTxId, claimBuilt.txid);
 
-  // Verify preimage extraction from browser-signed claim tx
+  // Verify preimage extraction from browser-signed claim tx (both Node and browser helpers)
   const extracted = extractPreimageFromClaimTx(claimBuilt.rawTxHex, hashLockHex);
   assert.ok(extracted, 'preimage must be extractable from browser claim tx');
   assert.equal(binToHex(extracted), preimageHex);
+  assert.equal(
+    extractPreimageFromClaimTxBrowser(claimBuilt.rawTxHex, hashLockHex),
+    preimageHex,
+  );
 
   // 3. Execute browser-signed refund() transaction on CashScript's real MockNetworkProvider VM
   const refundUtxo = { txid: 'bb'.repeat(32), vout: 1, satoshis: 12_000 };
@@ -119,4 +131,34 @@ test('browser escrow derivation matches CashScript P2SH32 address and claim/refu
   );
   // Sanity check outpoint byte order
   assert.equal(binToHex(hexToBin('ee'.repeat(32))), 'ee'.repeat(32));
+});
+
+test('per-offer seller keys and watch-only HD xpub payouts derive unique unlinkable addresses', () => {
+  const rootSecretHex = '33'.repeat(32);
+  const nodeKp1 = derivePerOfferSellerKeypair(rootSecretHex, 'offer-1', 'chipnet');
+  const browserKp1 = derivePerOfferSellerKeypairBrowser(rootSecretHex, 'offer-1', 'chipnet');
+  const browserKp2 = derivePerOfferSellerKeypairBrowser(rootSecretHex, 'offer-2', 'chipnet');
+
+  assert.equal(browserKp1.privateKeyHex, nodeKp1.privateKeyHex);
+  assert.equal(browserKp1.publicKeyHex, nodeKp1.publicKeyHex);
+  assert.equal(browserKp1.p2pkhAddress, nodeKp1.p2pkhAddress);
+  assert.notEqual(browserKp1.publicKeyHex, browserKp2.publicKeyHex);
+
+  const privNode = deriveHdPrivateNodeFromSeed(new Uint8Array(32).fill(9));
+  const pubNode = deriveHdPublicNode(privNode);
+  const encoded = encodeHdPublicKey({ network: 'mainnet', node: pubNode });
+  assert.ok(typeof encoded !== 'string');
+  const xpub = encoded.hdPublicKey;
+
+  assert.equal(isValidHdXpub(xpub), true);
+  assert.equal(isValidHdXpub('bchtest:qq0000000000000000000000000000000000'), false);
+
+  const addr0 = derivePayoutAddressFromXpub(xpub, 0, 'chipnet');
+  const addr1 = derivePayoutAddressFromXpub(xpub, 1, 'chipnet');
+  const addr0Mainnet = derivePayoutAddressFromXpub(xpub, 0, 'mainnet');
+
+  assert.ok(addr0.startsWith('bchtest:'));
+  assert.ok(addr1.startsWith('bchtest:'));
+  assert.ok(addr0Mainnet.startsWith('bitcoincash:'));
+  assert.notEqual(addr0, addr1);
 });

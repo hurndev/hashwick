@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type {
   DomainVerificationBody,
   ListingBody,
+  MailboxClaimSubmissionBody,
   MailboxOfferSubmissionBody,
   SellerHeartbeatBody,
   WrappedOfferBody,
@@ -42,6 +43,12 @@ export function canonicalMailboxOfferSubmissionBytes(
   body: MailboxOfferSubmissionBody,
 ): Uint8Array {
   return new TextEncoder().encode(`hashwick:mailbox-offer:v1\n${canonicalJson(body)}`);
+}
+
+export function canonicalMailboxClaimSubmissionBytes(
+  body: MailboxClaimSubmissionBody,
+): Uint8Array {
+  return new TextEncoder().encode(`hashwick:mailbox-claim:v1\n${canonicalJson(body)}`);
 }
 
 export function sha256Hex(data: Uint8Array | string): string {
