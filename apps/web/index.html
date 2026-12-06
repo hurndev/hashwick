@@ -4,7 +4,25 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>hashwick — Direct Digital Goods on Bitcoin Cash</title>
-    <link rel="icon" type="image/svg+xml" href="/hashwick-mark.svg" />
+    <link id="hashwick-favicon" rel="icon" type="image/svg+xml" href="/hashwick-mark.svg" />
+    <script>
+      // Pick the favicon from the browser/OS interface theme (not the in-app page theme).
+      (function () {
+        try {
+          var link = document.getElementById('hashwick-favicon');
+          var dark = window.matchMedia('(prefers-color-scheme: dark)');
+          var apply = function () {
+            link.href = dark.matches ? '/hashwick-mark-dark.svg' : '/hashwick-mark.svg';
+          };
+          apply();
+          if (dark.addEventListener) {
+            dark.addEventListener('change', apply);
+          } else if (dark.addListener) {
+            dark.addListener(apply);
+          }
+        } catch (e) {}
+      })();
+    </script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
