@@ -9,6 +9,7 @@ import {
   Radio,
   RotateCcw,
   ShieldCheck,
+  Shuffle,
   Upload,
   Zap,
 } from 'lucide-react';
@@ -136,6 +137,24 @@ export const AboutPage: React.FC<AboutPageProps> = ({
         </div>
       </section>
 
+      <section className="rounded-2xl border border-[var(--hw-verified)]/30 bg-[var(--hw-verified-soft)]/25 p-5 sm:p-6 space-y-4">
+        <div className="flex items-start gap-3">
+          <Shuffle className="mt-0.5 h-5 w-5 shrink-0 text-[var(--hw-verified)]" />
+          <div className="space-y-1.5">
+            <h2 className="text-lg font-bold text-[var(--hw-ink)]">Random previews, not cherry-picked ones</h2>
+            <p className="text-sm leading-relaxed text-[var(--hw-ink-muted)]">
+              For EPUB books and CBZ comics, sellers can opt into random sampling. Once the listing confirms on Bitcoin Cash, that block&apos;s hash selects excerpts or pages from the committed file. The seller cannot choose only the best parts to show you.
+            </p>
+          </div>
+        </div>
+        <p className="text-sm leading-relaxed text-[var(--hw-ink-muted)]">
+          Your browser checks the selection and cryptographic proofs locally, confirming that each preview belongs to the exact package you would buy. This reduces the trust needed in the seller; creator reputation and reviews still matter for everything outside the samples.
+        </p>
+        <p className="border-t border-[var(--hw-verified)]/20 pt-3 text-sm leading-relaxed text-[var(--hw-ink-muted)]">
+          Also included: multiple files and formats, fiat-pegged and pay-what-you-want pricing, free releases, hosting mirrors, and encrypted purchase backups protected by a 12-word recovery phrase.
+        </p>
+      </section>
+
       {/* Practical answers for first-time users and protocol-savvy readers. */}
       <section className="space-y-5">
         <div className="space-y-2">
@@ -186,7 +205,7 @@ export const AboutPage: React.FC<AboutPageProps> = ({
             {
               question: 'What if I refresh or lose my browser data?',
               answer:
-                'A refresh is fine: active purchases are restored from the local buyer vault. Clearing browser data or losing the device is different—keep an exported vault backup for unfinished purchases. Files you already downloaded and decrypted are not affected.',
+                'A refresh is fine: active purchases are restored from the local buyer vault. For device loss or cleared browser data, create a 12-word recovery phrase and back up your purchases, or save individual receipt files. Files you already downloaded and decrypted are not affected.',
             },
             {
               question: 'What fees am I paying?',

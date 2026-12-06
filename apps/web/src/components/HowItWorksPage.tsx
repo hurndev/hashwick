@@ -14,6 +14,7 @@ import {
   Radio,
   RotateCcw,
   ShieldCheck,
+  Shuffle,
   UserCheck,
   Wallet,
   Zap,
@@ -217,6 +218,35 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
             </code>
           </div>
         </div>
+      </section>
+
+      <section className="rounded-2xl border border-[var(--hw-verified)]/30 bg-[var(--hw-verified-soft)]/25 p-5 sm:p-6">
+        <div className="flex items-start gap-3 mb-5">
+          <Shuffle className="mt-0.5 h-5 w-5 shrink-0 text-[var(--hw-verified)]" />
+          <div className="space-y-1.5">
+            <h2 className="text-xl font-bold tracking-[-0.02em] text-[var(--hw-ink)]">Optional random previews for EPUB and CBZ</h2>
+            <p className="max-w-3xl text-sm leading-relaxed text-[var(--hw-ink-muted)]">
+              A confirmed BCH block—not the seller—chooses which excerpts or comic pages buyers can sample.
+            </p>
+          </div>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-4">
+            <h3 className="text-sm font-bold text-[var(--hw-ink)]">Selection cannot be cherry-picked</h3>
+            <p className="mt-1.5 text-sm leading-relaxed text-[var(--hw-ink-muted)]">
+              The listing commits to every encrypted slice before its anchor block is known. That block&apos;s hash deterministically selects byte-weighted samples inside the seller&apos;s chosen spoiler window.
+            </p>
+          </div>
+          <div className="rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-4">
+            <h3 className="text-sm font-bold text-[var(--hw-ink)]">Previews belong to the purchase</h3>
+            <p className="mt-1.5 text-sm leading-relaxed text-[var(--hw-ink-muted)]">
+              The seller reveals only the selected slice keys with <code className="font-mono-code">pi_sample</code> proofs. Your browser recomputes the selection and verifies every proof and file hash locally, reducing trust in the seller without trusting the storefront.
+            </p>
+          </div>
+        </div>
+        <p className="mt-4 text-sm leading-relaxed text-[var(--hw-ink-muted)]">
+          Samples verify the parts they reveal; they cannot judge the quality of the remaining work. Multi-file downloads, flexible pricing, mirrors, and encrypted 12-word purchase backups use the same self-custodial model.
+        </p>
       </section>
 
       <section>
