@@ -45,6 +45,47 @@ export interface BrowserFreePreview {
   source: BrowserContentSource;
 }
 
+export interface BrowserListingArtifact {
+  id: string;
+  label: string;
+  filename: string;
+  keySaltHex: string;
+  plaintextSha256: string;
+  plaintextSizeBytes: number;
+  source: BrowserContentSource;
+}
+
+/** Auto-suggest a concise format or platform label from an uploaded filename. */
+export function suggestArtifactLabel(fileName: string): string {
+  const lower = fileName.toLowerCase();
+  if (lower.includes('flac')) return 'FLAC Audio';
+  if (lower.includes('mp3')) return 'MP3 Audio';
+  if (lower.includes('wav')) return 'WAV Audio';
+  if (lower.includes('aiff') || lower.includes('aif')) return 'AIFF Audio';
+  if (lower.includes('stems')) return 'Stems';
+  if (lower.endsWith('.epub')) return 'EPUB Ebook';
+  if (lower.endsWith('.pdf')) return 'PDF';
+  if (lower.endsWith('.cbz') || lower.endsWith('.cbr')) return 'Comic Archive';
+  if (lower.endsWith('.dmg') || lower.includes('macos') || lower.includes('darwin') || lower.includes('osx')) {
+    return 'macOS';
+  }
+  if (lower.endsWith('.exe') || lower.endsWith('.msi') || lower.includes('win64') || lower.includes('windows')) {
+    return 'Windows';
+  }
+  if (
+    lower.endsWith('.appimage') ||
+    lower.endsWith('.deb') ||
+    lower.endsWith('.rpm') ||
+    lower.includes('linux')
+  ) {
+    return 'Linux';
+  }
+  if (lower.endsWith('.apk')) return 'Android';
+  const ext = fileName.split('.').pop()?.trim().toUpperCase();
+  if (ext && ext.length <= 8 && ext !== fileName.toUpperCase()) return ext;
+  return 'Download';
+}
+
 export interface SellerOfferSession {
   requestId: string;
   offerId: string;
@@ -514,6 +555,7 @@ export interface BrowserListingBody {
   };
   masterKeyCommitment: string;
   archive: BrowserContentSource;
+  artifacts?: BrowserListingArtifact[];
   cover: BrowserContentSource | null;
   previews: BrowserFreePreview[];
   publishedAt: string;
@@ -554,6 +596,8 @@ export async function prepareListingFromBrowserVault(params: {
   refundTimeoutBlocks: number;
   fileName: string;
   fileSource: Blob;
+  /** Optional multi-artifact list (overrides single fileName/fileSource when non-empty). */
+  files?: Array<{ file: Blob; fileName: string; label?: string }>;
   onEncryptionProgress?: (progress: {
     processedBytes: number;
     totalBytes: number;
@@ -571,28 +615,81 @@ export async function prepareListingFromBrowserVault(params: {
   }
   const vaultWithKem = await ensureSellerKemKey(params.vault);
 
-  // 1. Stream-encrypt locally in WASM — K_master never leaves the browser and only
-  //    one 1 MiB plaintext/ciphertext chunk is held at a time.
-  const enc = await wasmCrypto.encryptArchiveStream(params.fileSource, (progress) =>
-    params.onEncryptionProgress?.({
-      processedBytes: progress.processedBytes,
-      totalBytes: progress.totalBytes,
-    }),
+  const inputFiles =
+    params.files && params.files.length > 0
+      ? params.files
+      : [{ file: params.fileSource, fileName: params.fileName, label: suggestArtifactLabel(params.fileName) }];
+
+  // 1. Generate one K_master for the listing; derive an independent 1-block K_item per artifact.
+  const kMasterHex = generateRandomHex32();
+  const hMasterHex = await sha256HexBrowser(
+    new Uint8Array(
+      Array.from({ length: 32 }, (_, i) => parseInt(kMasterHex.slice(i * 2, i * 2 + 2), 16)),
+    ),
   );
 
-  // 2. Upload the opaque encrypted archive. Passing the OPFS-backed Blob lets the
-  //    browser stream it instead of buffering the whole ciphertext in JS memory.
-  const blobRes = await fetch(`${INDEXER_URL}/api/blobs`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/octet-stream' },
-    body: enc.archive.blob,
-  });
-  const storedBlob = (await blobRes.json().catch(() => null)) as
-    | { sha256?: string; sizeBytes?: number; error?: string }
-    | null;
-  await enc.archive.dispose();
-  if (!blobRes.ok || !storedBlob?.sha256) {
-    throw new Error(storedBlob?.error ?? `Encrypted blob upload failed (${blobRes.status})`);
+  const totalInputBytes = inputFiles.reduce((sum, entry) => sum + entry.file.size, 0);
+  let completedBytes = 0;
+  const usedIds = new Set<string>();
+  const artifacts: BrowserListingArtifact[] = [];
+
+  for (let idx = 0; idx < inputFiles.length; idx++) {
+    const entry = inputFiles[idx];
+    const label = entry.label?.trim() || suggestArtifactLabel(entry.fileName);
+    const baseSlug =
+      label
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 20) || `file-${idx + 1}`;
+    let itemId = baseSlug;
+    let suffix = 2;
+    while (usedIds.has(itemId)) {
+      itemId = `${baseSlug}-${suffix++}`;
+    }
+    usedIds.add(itemId);
+
+    const keySaltHex = generateRandomHex32();
+    const { k_item_hex } = await wasmCrypto.deriveItemKey(kMasterHex, itemId, keySaltHex);
+
+    const enc = await wasmCrypto.encryptArchiveStream(
+      entry.file,
+      (progress) =>
+        params.onEncryptionProgress?.({
+          processedBytes: completedBytes + progress.processedBytes,
+          totalBytes: totalInputBytes,
+        }),
+      k_item_hex,
+    );
+    completedBytes += entry.file.size;
+
+    const blobRes = await fetch(`${INDEXER_URL}/api/blobs`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/octet-stream' },
+      body: enc.archive.blob,
+    });
+    const storedBlob = (await blobRes.json().catch(() => null)) as
+      | { sha256?: string; sizeBytes?: number; error?: string }
+      | null;
+    await enc.archive.dispose();
+    if (!blobRes.ok || !storedBlob?.sha256) {
+      throw new Error(storedBlob?.error ?? `Encrypted blob upload failed (${blobRes.status})`);
+    }
+
+    artifacts.push({
+      id: itemId,
+      label,
+      filename: entry.fileName,
+      keySaltHex,
+      plaintextSha256: enc.plaintextSha256,
+      plaintextSizeBytes: entry.file.size,
+      source: {
+        sha256: storedBlob.sha256,
+        sizeBytes: storedBlob.sizeBytes ?? enc.archive.blob.size,
+        mimeType: 'application/octet-stream',
+        mirrors: [`${INDEXER_URL}/blobs/${storedBlob.sha256}`],
+      },
+    });
   }
 
   const coverSource = params.cover
@@ -616,6 +713,11 @@ export async function prepareListingFromBrowserVault(params: {
   const listingId = `${slug}-${Date.now().toString(36).slice(-4)}`;
 
   const cleanTip = params.tipAddress?.trim() || vaultWithKem.tipAddress?.trim() || null;
+  const primaryArtifact = artifacts[0];
+  const formatSummary =
+    artifacts.length === 1
+      ? primaryArtifact.filename.split('.').pop()?.toUpperCase() || primaryArtifact.label
+      : artifacts.map((a) => a.label).join(' · ');
 
   const body: BrowserListingBody = {
     version: 1,
@@ -631,8 +733,8 @@ export async function prepareListingFromBrowserVault(params: {
     subtitle: params.subtitle.trim(),
     description: params.description.trim(),
     category: params.category,
-    formatSummary: params.fileName.split('.').pop()?.toUpperCase() || 'ARCHIVE',
-    contents: [params.fileName],
+    formatSummary,
+    contents: artifacts.map((a) => a.filename),
     priceSats: params.priceSats,
     fulfillment: {
       mode: params.autoSpeed,
@@ -640,13 +742,9 @@ export async function prepareListingFromBrowserVault(params: {
       typicalWaitLabel: params.typicalWaitLabel || '~6 hours',
       refundTimeoutBlocks: params.refundTimeoutBlocks,
     },
-    masterKeyCommitment: enc.h_master_hex,
-    archive: {
-      sha256: storedBlob.sha256,
-      sizeBytes: storedBlob.sizeBytes ?? enc.archive.blob.size,
-      mimeType: 'application/octet-stream',
-      mirrors: [`${INDEXER_URL}/blobs/${storedBlob.sha256}`],
-    },
+    masterKeyCommitment: hMasterHex,
+    archive: primaryArtifact.source,
+    artifacts,
     cover: coverSource,
     previews: previewSources,
     publishedAt: new Date().toISOString(),
@@ -665,16 +763,17 @@ export async function prepareListingFromBrowserVault(params: {
   };
   const listingSha256 = await sha256HexBrowser(canonicalJson(signedListing));
 
+  const totalCiphertextBytes = artifacts.reduce((sum, a) => sum + a.source.sizeBytes, 0);
   const catalogEntry: SellerCatalogEntry = {
     listingId,
     title: body.title,
     revision: body.revision,
     priceSats: body.priceSats,
     refundTimeoutBlocks: body.fulfillment.refundTimeoutBlocks,
-    kMasterHex: enc.k_master_hex,
-    hMasterHex: enc.h_master_hex,
-    ciphertextSha256: storedBlob.sha256,
-    sizeBytes: storedBlob.sizeBytes ?? enc.archive.blob.size,
+    kMasterHex,
+    hMasterHex,
+    ciphertextSha256: primaryArtifact.source.sha256,
+    sizeBytes: totalCiphertextBytes,
     createdAt: body.publishedAt,
   };
 

@@ -41,6 +41,39 @@ export const ListingAbout: React.FC<{ listing: Listing }> = ({ listing }) => {
               {listing.description}
             </p>
 
+            {listing.artifacts && listing.artifacts.length > 0 && (
+              <div className="rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface-subtle)]/60 p-4 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-sm font-semibold uppercase tracking-[0.08em] text-[var(--hw-ink-faint)]">
+                    Included files ({listing.artifacts.length})
+                  </span>
+                  <span className="text-sm text-[var(--hw-ink-faint)]">
+                    Immutable · SHA-256 committed
+                  </span>
+                </div>
+                <div className="divide-y divide-[var(--hw-border)]">
+                  {listing.artifacts.map((artifact) => (
+                    <div
+                      key={artifact.id}
+                      className="py-2.5 flex flex-wrap items-center justify-between gap-2"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span className="rounded-full px-2.5 py-0.5 text-sm font-semibold bg-[var(--hw-surface)] border border-[var(--hw-border)] text-[var(--hw-ink)] shrink-0">
+                          {artifact.label}
+                        </span>
+                        <span className="font-mono-code text-sm text-[var(--hw-ink-muted)] truncate">
+                          {artifact.filename}
+                        </span>
+                      </div>
+                      <span className="font-mono-code text-sm text-[var(--hw-ink-faint)] shrink-0">
+                        {formatPreviewBytes(artifact.plaintextSizeBytes)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {listing.previewMedia && listing.previewMedia.length > 0 && (
               <div className="rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface-subtle)]/60 p-4 space-y-3">
                 <div className="flex items-center justify-between">

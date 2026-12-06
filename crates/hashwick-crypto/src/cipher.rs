@@ -16,6 +16,42 @@ pub const GCM_TAG_LEN: usize = 16;
 /// Domain prefix for wrapping `K_master` with per-buyer secret `t` (16 bytes -> 16+32=48B fits 1 SHA-256 block).
 pub const WRAP_DOMAIN: &[u8; 16] = b"hashwick:wrap:v1";
 
+/// Domain prefix for per-artifact subkey tags: `tag16 = SHA256("hashwick:item:v1" || item_id || salt32)[0..16]`.
+pub const ITEM_DOMAIN: &[u8; 16] = b"hashwick:item:v1";
+
+/// Compute the public 16-byte domain-separated item tag:
+///   `tag16 = SHA256("hashwick:item:v1" || item_id || salt32)[0..16]`
+pub fn derive_item_tag(item_id: &str, salt32: &[u8; 32]) -> [u8; 16] {
+    let mut h = Sha256::new();
+    h.update(ITEM_DOMAIN);
+    h.update(item_id.as_bytes());
+    h.update(salt32);
+    let full: [u8; 32] = h.finalize().into();
+    let mut tag = [0u8; 16];
+    tag.copy_from_slice(&full[..16]);
+    tag
+}
+
+/// Derive a 256-bit independent AES-256-GCM subkey for one artifact/item using a single SHA-256 block:
+///   `K_item = SHA256(tag16 || K_master)` (48-byte input -> 1 SHA-256 compression block).
+pub fn derive_item_key_from_tag(tag16: &[u8; 16], k_master: &[u8; 32]) -> [u8; 32] {
+    let mut h = Sha256::new();
+    h.update(tag16);
+    h.update(k_master);
+    h.finalize().into()
+}
+
+/// Convenience helper deriving both `(tag16, K_item)` from `(k_master, item_id, salt32)`.
+pub fn derive_item_key(
+    k_master: &[u8; 32],
+    item_id: &str,
+    salt32: &[u8; 32],
+) -> ([u8; 16], [u8; 32]) {
+    let tag16 = derive_item_tag(item_id, salt32);
+    let k_item = derive_item_key_from_tag(&tag16, k_master);
+    (tag16, k_item)
+}
+
 /// Compute SHA-256 of arbitrary bytes.
 pub fn sha256(data: &[u8]) -> [u8; 32] {
     let mut h = Sha256::new();

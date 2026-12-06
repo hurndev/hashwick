@@ -48,6 +48,8 @@ export interface LiveSwapArtifacts {
   ciphertextBlob?: Blob;
   ciphertextUrl?: string;
   hMasterHex: string;
+  /** Unwrapped master key K_master once the seller's claim reveals preimage t. */
+  kMasterHex?: string;
   hTHex: string;
   eHex: string;
   preimageTHex?: string;

@@ -8,7 +8,7 @@ use std::alloc::{alloc, dealloc, Layout};
 use std::slice;
 
 use hashwick_crypto::{
-    archive_header, creator_id_hash, decrypt_archive, decrypt_archive_chunk,
+    archive_header, creator_id_hash, decrypt_archive, decrypt_archive_chunk, derive_item_key,
     derive_manual_preimage, encode_creator_id, encrypt_archive, encrypt_archive_chunk,
     master_key_commitment, open_envelope, random_32, seal_envelope, sha256, unwrap_master_key,
     verify_signature, wrap_master_key, CreatorKeypair, KemKeypair, SealedEnvelope,
@@ -107,7 +107,14 @@ enum Request {
         ciphertext_hex: String,
         k_master_hex: String,
     },
-    BeginArchiveEncryption,
+    BeginArchiveEncryption {
+        k_master_hex: Option<String>,
+    },
+    DeriveItemKey {
+        k_master_hex: String,
+        item_id: String,
+        salt_hex: String,
+    },
     EncryptArchiveChunk {
         k_master_hex: String,
         base_nonce_hex: String,
@@ -258,8 +265,11 @@ fn dispatch(req: Request) -> Result<serde_json::Value, String> {
                 "plaintext_sha256": hex::encode(sha256(&pt)),
             }))
         }
-        Request::BeginArchiveEncryption => {
-            let k_master = random_32();
+        Request::BeginArchiveEncryption { k_master_hex } => {
+            let k_master = match k_master_hex {
+                Some(h) => decode_32(&h, "k_master_hex")?,
+                None => random_32(),
+            };
             let base_nonce = random_32();
             let base_nonce: [u8; 12] = base_nonce[..12]
                 .try_into()
@@ -271,6 +281,19 @@ fn dispatch(req: Request) -> Result<serde_json::Value, String> {
                 "base_nonce_hex": hex::encode(base_nonce),
                 "chunk_size": DEFAULT_CHUNK_SIZE,
                 "header_hex": hex::encode(header),
+            }))
+        }
+        Request::DeriveItemKey {
+            k_master_hex,
+            item_id,
+            salt_hex,
+        } => {
+            let k_master = decode_32(&k_master_hex, "k_master_hex")?;
+            let salt = decode_32(&salt_hex, "salt_hex")?;
+            let (tag16, k_item) = derive_item_key(&k_master, &item_id, &salt);
+            Ok(serde_json::json!({
+                "tag16_hex": hex::encode(tag16),
+                "k_item_hex": hex::encode(k_item),
             }))
         }
         Request::EncryptArchiveChunk {

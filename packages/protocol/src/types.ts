@@ -8,6 +8,24 @@ export interface ContentSource {
   mirrors: string[];
 }
 
+/** One immutable encrypted file/format inside a multi-artifact listing. */
+export interface ListingArtifact {
+  /** Stable item identifier within the listing (e.g. "flac", "mp3", "linux-x64"). */
+  id: string;
+  /** Human-readable format or platform label (e.g. "24-bit FLAC", "Windows (.zip)"). */
+  label: string;
+  /** Original filename suggested when the buyer downloads this file. */
+  filename: string;
+  /** 32-byte random salt hex for `tag16 = SHA256("hashwick:item:v1" || id || salt32)[0..16]`. */
+  keySaltHex: string;
+  /** SHA-256 of the unencrypted plaintext bytes (for verification & objective fraud proofs). */
+  plaintextSha256: string;
+  /** Unencrypted plaintext size in bytes. */
+  plaintextSizeBytes: number;
+  /** Content-addressed encrypted blob encrypted under `K_item = SHA256(tag16 || K_master)`. */
+  source: ContentSource;
+}
+
 export type FulfillmentMode = 'instant' | 'next-block' | 'manual';
 
 /** Purchase-specific terms; seller implementation (server, browser, CLI) is irrelevant. */
@@ -72,8 +90,13 @@ export interface ListingBody {
   fulfillment: FulfillmentSpec;
   /** SHA-256 commitment to the master symmetric encryption key K_master (`h_master`). */
   masterKeyCommitment: string;
-  /** Content-addressed encrypted digital good `C`. */
+  /** Primary content-addressed encrypted archive `C` (points to `artifacts[0].source` on v1.2+). */
   archive: ContentSource;
+  /**
+   * Optional immutable multi-artifact file list (each encrypted under its own 1-block subkey
+   * `K_item = SHA256(tag16 || K_master)`). Omitted on legacy single-archive v1.0 listings.
+   */
+  artifacts?: ListingArtifact[];
   /** Optional unencrypted cover image (SHA-256 verified & cached by storefronts). */
   cover: ContentSource | null;
   /** Optional unencrypted preview tracks / sample files. */

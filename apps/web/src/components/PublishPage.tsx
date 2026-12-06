@@ -3,6 +3,7 @@ import {
   FileArchive,
   FileText,
   Music,
+  Plus,
   Upload,
   X,
 } from 'lucide-react';
@@ -21,6 +22,7 @@ import {
   prepareListingFromBrowserVault,
   prepareListingRevisionFromBrowserVault,
   sellerPayoutDisplayValue,
+  suggestArtifactLabel,
   type BrowserSignedListing,
 } from '../lib/sellerVault';
 import { bchWalletConnector, type ConnectedWalletState } from '../lib/walletConnector';
@@ -154,7 +156,8 @@ export const PublishPage: React.FC<PublishPageProps> = ({
       ? String(Math.max(1, Math.round(editBody.fulfillment.refundTimeoutBlocks / 6)))
       : (initialDraft?.maxRefundHours ?? '48'),
   );
-  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [selectedFiles, setSelectedFiles] = useState<Array<{ file: File; label: string }>>([]);
+  const selectedFile = selectedFiles[0]?.file ?? null;
   const [coverFile, setCoverFile] = useState<File | null>(null);
   const [previewFiles, setPreviewFiles] = useState<File[]>([]);
   const [submitted, setSubmitted] = useState(false);
@@ -348,6 +351,11 @@ export const PublishPage: React.FC<PublishPageProps> = ({
           refundTimeoutBlocks: effectiveRefundTimeoutBlocks,
           fileName,
           fileSource,
+          files: selectedFiles.map((entry) => ({
+            file: entry.file,
+            fileName: entry.file.name,
+            label: entry.label,
+          })),
           onEncryptionProgress: setEncryptionProgress,
           cover: coverFile
             ? {
@@ -483,7 +491,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
     setAutoSpeed('instant');
     setManualTypicalWait('~6 hours');
     setMaxRefundHours('48');
-    setSelectedFile(null);
+    setSelectedFiles([]);
     setCoverFile(null);
     setPreviewFiles([]);
     setLivePublish(null);
@@ -627,27 +635,120 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                 {!isEditing && (
                   <div>
                     <label className="block text-sm font-medium text-[var(--hw-ink-muted)] mb-1.5">
-                      File
+                      {selectedFiles.length > 1 ? `Files (${selectedFiles.length})` : 'File'}
                     </label>
                     <label className="flex items-center gap-2.5 rounded-xl border border-dashed border-[var(--hw-border-strong)] bg-[var(--hw-surface-subtle)]/60 px-4 py-2.5 text-sm text-[var(--hw-ink-muted)] cursor-pointer hover:border-[var(--hw-accent)]">
                       <FileArchive className="h-4 w-4 text-[var(--hw-accent)] shrink-0" />
                       <span className="truncate">
                         {selectedFile
-                          ? selectedFile.name
+                          ? selectedFiles.length > 1
+                            ? `${selectedFile.name} + ${selectedFiles.length - 1} more`
+                            : selectedFile.name
                           : initialDraft?.fileName
                             ? `Reselect ${initialDraft.fileName}…`
                             : 'Choose file…'}
                       </span>
                       <input
                         type="file"
-                        required
+                        required={selectedFiles.length === 0}
                         className="hidden"
-                        onChange={(e) => setSelectedFile(e.target.files?.[0] ?? null)}
+                        onChange={(e) => {
+                          const picked = e.target.files?.[0] ?? null;
+                          if (!picked) return;
+                          setSelectedFiles((prev) => {
+                            const nextEntry = {
+                              file: picked,
+                              label: suggestArtifactLabel(picked.name),
+                            };
+                            return prev.length > 1 ? [nextEntry, ...prev.slice(1)] : [nextEntry];
+                          });
+                        }}
                       />
                     </label>
                   </div>
                 )}
               </div>
+
+              {!isEditing && selectedFiles.length > 0 && (
+                <div className="rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-sm font-semibold text-[var(--hw-ink)]">
+                      Committed release files ({selectedFiles.length})
+                    </span>
+                    <label className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--hw-border-strong)] bg-[var(--hw-surface)] px-3 py-1.5 text-sm font-semibold text-[var(--hw-ink)] hover:border-[var(--hw-accent)] cursor-pointer">
+                      <Plus className="h-3.5 w-3.5 text-[var(--hw-accent)]" />
+                      Add another file / format
+                      <input
+                        type="file"
+                        multiple
+                        className="hidden"
+                        onChange={(e) => {
+                          const picked = Array.from(e.target.files ?? []);
+                          if (picked.length > 0) {
+                            setSelectedFiles((prev) => [
+                              ...prev,
+                              ...picked.map((file) => ({
+                                file,
+                                label: suggestArtifactLabel(file.name),
+                              })),
+                            ]);
+                          }
+                          e.target.value = '';
+                        }}
+                      />
+                    </label>
+                  </div>
+                  <div className="space-y-2">
+                    {selectedFiles.map((entry, idx) => (
+                      <div
+                        key={`${entry.file.name}-${idx}`}
+                        className="flex flex-col sm:flex-row sm:items-center gap-2.5 rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-3"
+                      >
+                        <input
+                          type="text"
+                          value={entry.label}
+                          onChange={(e) => {
+                            const nextLabel = e.target.value;
+                            setSelectedFiles((prev) =>
+                              prev.map((item, i) =>
+                                i === idx ? { ...item, label: nextLabel } : item,
+                              ),
+                            );
+                          }}
+                          placeholder="Label (e.g. FLAC, MP3, Linux)"
+                          maxLength={48}
+                          className="sm:w-44 rounded-lg border border-[var(--hw-border)] bg-[var(--hw-bg)] px-3 py-1.5 text-sm font-medium text-[var(--hw-ink)] focus:outline-none focus:border-[var(--hw-accent)]"
+                        />
+                        <div className="min-w-0 flex-1 flex items-center justify-between gap-2">
+                          <span className="truncate font-mono-code text-sm text-[var(--hw-ink-muted)]">
+                            {entry.file.name}
+                          </span>
+                          <span className="shrink-0 font-mono-code text-sm text-[var(--hw-ink-faint)]">
+                            {formatFileSize(entry.file.size)}
+                          </span>
+                        </div>
+                        {selectedFiles.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSelectedFiles((prev) => prev.filter((_, i) => i !== idx))
+                            }
+                            className="self-end sm:self-center text-[var(--hw-ink-faint)] hover:text-[var(--hw-warning)] cursor-pointer"
+                            aria-label={`Remove ${entry.file.name}`}
+                          >
+                            <X className="h-4 w-4" />
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                  <p className="text-sm text-[var(--hw-ink-faint)]">
+                    Each file encrypts under its own subkey derived from one master key. Buyers pay
+                    once and can download individual formats or platforms selectively. Files stay
+                    immutable after publishing.
+                  </p>
+                </div>
+              )}
             </div>
 
             {/* Cover Art & Free Previews (new listings only) */}

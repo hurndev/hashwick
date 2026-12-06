@@ -151,6 +151,19 @@ export const pqCrypto = {
     };
   },
 
+  deriveItemKey(
+    kMasterHex: string,
+    itemId: string,
+    saltHex: string,
+  ): Promise<{ tag16_hex: string; k_item_hex: string }> {
+    return callRust({
+      op: 'derive_item_key',
+      k_master_hex: kMasterHex,
+      item_id: itemId,
+      salt_hex: saltHex,
+    });
+  },
+
   proveWrap(params: {
     kMasterHex: string;
     preimageTHex?: string;

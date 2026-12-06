@@ -154,6 +154,20 @@ export interface RemoteSignedListingRow {
         sizeBytes: number;
         mirrors: string[];
       };
+      artifacts?: Array<{
+        id: string;
+        label: string;
+        filename: string;
+        keySaltHex: string;
+        plaintextSha256: string;
+        plaintextSizeBytes: number;
+        source: {
+          sha256: string;
+          sizeBytes: number;
+          mimeType: string;
+          mirrors: string[];
+        };
+      }>;
       cover: {
         sha256: string;
         sizeBytes: number;
@@ -256,7 +270,11 @@ export function mapRemoteRowToListing(row: RemoteSignedListingRow, index: number
     verifiedDomain: b.verifiedDomain,
     priceBch,
     priceUsd,
-    fileSize: formatFileSize(b.archive.sizeBytes),
+    fileSize: formatFileSize(
+      b.artifacts && b.artifacts.length > 0
+        ? b.artifacts.reduce((sum, item) => sum + item.plaintextSizeBytes, 0)
+        : b.archive.sizeBytes,
+    ),
     formatSummary: b.formatSummary,
     fulfillment: {
       kind: mode,
@@ -273,6 +291,17 @@ export function mapRemoteRowToListing(row: RemoteSignedListingRow, index: number
     coverVariant: knownCover[b.listingId] ?? COVER_CYCLE[index % COVER_CYCLE.length],
     description: b.description,
     contents: b.contents,
+    artifacts: b.artifacts?.map((item) => ({
+      id: item.id,
+      label: item.label,
+      filename: item.filename,
+      keySaltHex: item.keySaltHex,
+      plaintextSha256: item.plaintextSha256,
+      plaintextSizeBytes: item.plaintextSizeBytes,
+      ciphertextSha256: item.source.sha256,
+      ciphertextSizeBytes: item.source.sizeBytes,
+      mirrors: item.source.mirrors,
+    })),
     cover: b.cover ? remoteSourceToMedia(b.cover) : null,
     previewMedia:
       b.previews?.map((preview) => ({

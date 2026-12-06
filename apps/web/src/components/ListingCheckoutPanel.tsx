@@ -15,7 +15,8 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
-import type { Listing } from '../data/catalog';
+import type { Listing, ListingArtifactItem } from '../data/catalog';
+import { formatFileSize } from '../lib/format';
 import type { StoredBuyerSwap } from '../lib/buyerVault';
 import {
   CHECKOUT_STEPS,
@@ -65,6 +66,8 @@ export interface ListingCheckoutPanelProps {
   refundBusy: boolean;
   refundAddressInput: string;
   decryptProgress: { processedBytes: number; totalBytes: number } | null;
+  downloadingArtifactId?: string | null;
+  downloadedArtifactIds?: Record<string, boolean>;
   showReportForm: boolean;
   reportReason: 'corrupted' | 'misrepresented' | 'empty' | 'other';
   reportDetails: string;
@@ -83,6 +86,7 @@ export interface ListingCheckoutPanelProps {
   onRetryWalletBroadcast: () => void;
   onClaimRefund: () => void;
   onDownloadDecrypted: () => void;
+  onDownloadArtifact?: (artifact: ListingArtifactItem) => void;
   onSubmitDefectReport: (event: React.FormEvent) => void;
   onToggleBuyerNotifications: () => void;
   onStartCheckout: (mode?: PurchaseMode) => void;
@@ -123,6 +127,8 @@ export const ListingCheckoutPanel: React.FC<ListingCheckoutPanelProps> = (props)
     refundBusy,
     refundAddressInput,
     decryptProgress,
+    downloadingArtifactId = null,
+    downloadedArtifactIds = {},
     showReportForm,
     reportReason,
     reportDetails,
@@ -141,6 +147,7 @@ export const ListingCheckoutPanel: React.FC<ListingCheckoutPanelProps> = (props)
     onRetryWalletBroadcast,
     onClaimRefund,
     onDownloadDecrypted,
+    onDownloadArtifact,
     onSubmitDefectReport,
     onToggleBuyerNotifications,
     onStartCheckout,
@@ -665,10 +672,12 @@ export const ListingCheckoutPanel: React.FC<ListingCheckoutPanelProps> = (props)
                     <div className="flex items-center gap-2 text-sm font-semibold text-[var(--hw-verified)]">
                       <KeyRound className="h-4 w-4 shrink-0" />
                       {decryptProgress
-                        ? 'Order fulfilled — decrypting your archive locally…'
-                        : liveSwap?.decryptedBytes
-                          ? 'Order fulfilled — archive decrypted & verified locally'
-                          : 'Order fulfilled — preparing your local decryption…'}
+                        ? 'Order fulfilled — decrypting & verifying file locally…'
+                        : listing.artifacts && listing.artifacts.length > 0 && liveSwap?.kMasterHex
+                          ? 'Order fulfilled — master key verified; select files to decrypt and download'
+                          : liveSwap?.decryptedBytes
+                            ? 'Order fulfilled — archive decrypted & verified locally'
+                            : 'Order fulfilled — preparing your local decryption…'}
                     </div>
                     <div className="rounded-xl bg-[var(--hw-bg)] border border-[var(--hw-border)] p-3.5 space-y-2">
                       {liveSwap?.claimTxId && (
@@ -701,23 +710,79 @@ export const ListingCheckoutPanel: React.FC<ListingCheckoutPanelProps> = (props)
                         label="Verifying and decrypting chunk-by-chunk"
                       />
                     )}
-                    <div className="flex flex-wrap items-center gap-2.5">
-                      <button
-                        onClick={onDownloadDecrypted}
-                        disabled={Boolean(decryptProgress) && !liveSwap?.decryptedBytes}
-                        className="inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-bold bg-[var(--hw-verified)] text-[#09090d] hover:opacity-90 disabled:opacity-60 transition-opacity cursor-pointer"
-                      >
-                        <Download className="h-4 w-4" />
-                        Download Decrypted File ({listing.fileSize})
-                      </button>
-                      <button
-                        onClick={() => onShowReportFormChange(!showReportForm)}
-                        className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2.5 text-sm font-medium text-[var(--hw-ink-muted)] border border-[var(--hw-border)] hover:text-[var(--hw-ink)] bg-[var(--hw-surface-subtle)] cursor-pointer"
-                      >
-                        <Flag className="h-3.5 w-3.5" />
-                        Report defect
-                      </button>
-                    </div>
+                    {listing.artifacts && listing.artifacts.length > 0 && onDownloadArtifact ? (
+                      <div className="space-y-2.5">
+                        <div className="divide-y divide-[var(--hw-border)] rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] overflow-hidden">
+                          {listing.artifacts.map((artifact) => {
+                            const isBusy = downloadingArtifactId === artifact.id;
+                            const isDone = Boolean(downloadedArtifactIds[artifact.id]);
+                            return (
+                              <div
+                                key={artifact.id}
+                                className="px-4 py-3 flex flex-wrap items-center justify-between gap-3"
+                              >
+                                <div className="min-w-0 space-y-0.5">
+                                  <div className="flex items-center gap-2">
+                                    <span className="text-sm font-semibold text-[var(--hw-ink)]">
+                                      {artifact.label}
+                                    </span>
+                                    {isDone && (
+                                      <span className="inline-flex items-center gap-1 text-sm font-medium text-[var(--hw-verified)]">
+                                        <CheckCircle2 className="h-3.5 w-3.5" />
+                                        SHA-256 verified
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="font-mono-code text-sm text-[var(--hw-ink-faint)] truncate">
+                                    {artifact.filename} · {formatFileSize(artifact.plaintextSizeBytes)}
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  disabled={Boolean(downloadingArtifactId) || !liveSwap?.kMasterHex}
+                                  onClick={() => onDownloadArtifact(artifact)}
+                                  className="inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-bold bg-[var(--hw-verified)] text-[#09090d] hover:opacity-90 disabled:opacity-60 transition-opacity cursor-pointer shrink-0"
+                                >
+                                  {isBusy ? (
+                                    <Loader2 className="h-4 w-4 animate-spin" />
+                                  ) : (
+                                    <Download className="h-4 w-4" />
+                                  )}
+                                  {isBusy ? 'Decrypting…' : isDone ? 'Download again' : 'Download'}
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2.5">
+                          <button
+                            onClick={() => onShowReportFormChange(!showReportForm)}
+                            className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2.5 text-sm font-medium text-[var(--hw-ink-muted)] border border-[var(--hw-border)] hover:text-[var(--hw-ink)] bg-[var(--hw-surface-subtle)] cursor-pointer"
+                          >
+                            <Flag className="h-3.5 w-3.5" />
+                            Report defect
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <button
+                          onClick={onDownloadDecrypted}
+                          disabled={Boolean(decryptProgress) && !liveSwap?.decryptedBytes}
+                          className="inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-bold bg-[var(--hw-verified)] text-[#09090d] hover:opacity-90 disabled:opacity-60 transition-opacity cursor-pointer"
+                        >
+                          <Download className="h-4 w-4" />
+                          Download Decrypted File ({listing.fileSize})
+                        </button>
+                        <button
+                          onClick={() => onShowReportFormChange(!showReportForm)}
+                          className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2.5 text-sm font-medium text-[var(--hw-ink-muted)] border border-[var(--hw-border)] hover:text-[var(--hw-ink)] bg-[var(--hw-surface-subtle)] cursor-pointer"
+                        >
+                          <Flag className="h-3.5 w-3.5" />
+                          Report defect
+                        </button>
+                      </div>
+                    )}
 
                     {showReportForm && (
                       <form

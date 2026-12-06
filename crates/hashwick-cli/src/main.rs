@@ -5,10 +5,10 @@
 use std::io::{self, Read};
 
 use hashwick_crypto::{
-    creator_id_hash, decrypt_archive, derive_manual_preimage, encode_creator_id, encrypt_archive,
-    master_key_commitment, open_envelope, random_32, seal_envelope, sha256, unwrap_master_key,
-    verify_signature, wrap_master_key, CreatorKeypair, KemKeypair, SealedEnvelope,
-    DEFAULT_CHUNK_SIZE,
+    creator_id_hash, decrypt_archive, derive_item_key, derive_manual_preimage, encode_creator_id,
+    encrypt_archive, master_key_commitment, open_envelope, random_32, seal_envelope, sha256,
+    unwrap_master_key, verify_signature, wrap_master_key, CreatorKeypair, KemKeypair,
+    SealedEnvelope, DEFAULT_CHUNK_SIZE,
 };
 use hashwick_zk::{prove_wrap, verify_wrap, WrapProof, WrapStatement};
 use serde::{Deserialize, Serialize};
@@ -46,6 +46,11 @@ enum Request {
     DecryptArchive {
         ciphertext_hex: String,
         k_master_hex: String,
+    },
+    DeriveItemKey {
+        k_master_hex: String,
+        item_id: String,
+        salt_hex: String,
     },
     ProveWrap {
         k_master_hex: String,
@@ -179,6 +184,19 @@ fn handle(req: Request) -> Result<serde_json::Value, String> {
             Ok(serde_json::json!({
                 "plaintext_hex": hex::encode(&pt),
                 "plaintext_sha256": hex::encode(sha256(&pt)),
+            }))
+        }
+        Request::DeriveItemKey {
+            k_master_hex,
+            item_id,
+            salt_hex,
+        } => {
+            let k_master = decode_32(&k_master_hex, "k_master_hex")?;
+            let salt = decode_32(&salt_hex, "salt_hex")?;
+            let (tag16, k_item) = derive_item_key(&k_master, &item_id, &salt);
+            Ok(serde_json::json!({
+                "tag16_hex": hex::encode(tag16),
+                "k_item_hex": hex::encode(k_item),
             }))
         }
         Request::ProveWrap {

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { X } from 'lucide-react';
-import { Listing } from '../data/catalog';
+import type { Listing, ListingArtifactItem } from '../data/catalog';
 import {
   canTransitionCheckout,
   isEscrowCheckoutStage,
@@ -127,6 +127,8 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     processedBytes: number;
     totalBytes: number;
   } | null>(null);
+  const [downloadingArtifactId, setDownloadingArtifactId] = useState<string | null>(null);
+  const [downloadedArtifactIds, setDownloadedArtifactIds] = useState<Record<string, boolean>>({});
 
   // Buyer-verified defect report form state
   const [showReportForm, setShowReportForm] = useState(false);
@@ -932,21 +934,35 @@ export const ListingPage: React.FC<ListingPageProps> = ({
       stage !== 'unlocked' ||
       !liveSwap ||
       !liveSwap.preimageTHex ||
-      (!liveSwap.ciphertextBlob && !liveSwap.ciphertextHex && !liveSwap.ciphertextUrl) ||
-      liveSwap.decryptedBytes
+      liveSwap.decryptedBytes ||
+      (listing.artifacts && listing.artifacts.length > 0 && liveSwap.kMasterHex)
     ) {
+      return;
+    }
+    const hasArtifacts = Boolean(listing.artifacts && listing.artifacts.length > 0);
+    if (!hasArtifacts && !liveSwap.ciphertextBlob && !liveSwap.ciphertextHex && !liveSwap.ciphertextUrl) {
       return;
     }
     let cancelled = false;
     (async () => {
       try {
-        setDecryptProgress({ processedBytes: 0, totalBytes: 0 });
-        const kMasterHex = await wasmCrypto.unwrapKey(
-          liveSwap.eHex,
-          liveSwap.preimageTHex!,
-          liveSwap.hMasterHex,
-        );
+        const kMasterHex =
+          liveSwap.kMasterHex ??
+          (await wasmCrypto.unwrapKey(
+            liveSwap.eHex,
+            liveSwap.preimageTHex!,
+            liveSwap.hMasterHex,
+          ));
+        if (cancelled) return;
 
+        // Multi-artifact (v1.2+) listings derive independent K_item keys on demand so buyers
+        // can download individual formats/platforms selectively without fetching every blob upfront.
+        if (hasArtifacts) {
+          setLiveSwap((prev) => (prev ? { ...prev, kMasterHex } : prev));
+          return;
+        }
+
+        setDecryptProgress({ processedBytes: 0, totalBytes: 0 });
         let ciphertext = liveSwap.ciphertextBlob;
         if (!ciphertext && liveSwap.ciphertextHex) {
           ciphertext = new Blob([hexToBytes(liveSwap.ciphertextHex)], {
@@ -978,6 +994,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
             prev
               ? {
                   ...prev,
+                  kMasterHex,
                   ciphertextBlob: ciphertext ?? undefined,
                   decryptedBytes: decrypted.blob,
                   decryptedDispose: decrypted.dispose,
@@ -999,7 +1016,56 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [stage, liveSwap]);
+  }, [stage, liveSwap, listing.artifacts]);
+
+  const handleDownloadArtifact = useCallback(
+    async (artifact: ListingArtifactItem) => {
+      if (!liveSwap?.preimageTHex) return;
+      setDownloadingArtifactId(artifact.id);
+      setWasmError(null);
+      setDecryptProgress({ processedBytes: 0, totalBytes: artifact.ciphertextSizeBytes });
+      try {
+        const kMasterHex =
+          liveSwap.kMasterHex ??
+          (await wasmCrypto.unwrapKey(liveSwap.eHex, liveSwap.preimageTHex, liveSwap.hMasterHex));
+        const { k_item_hex } = await wasmCrypto.deriveItemKey(
+          kMasterHex,
+          artifact.id,
+          artifact.keySaltHex,
+        );
+        const mirrorUrl = artifact.mirrors[0];
+        if (!mirrorUrl) throw new Error(`No download mirror available for ${artifact.filename}`);
+        const ctResp = await fetch(mirrorUrl);
+        if (!ctResp.ok) {
+          throw new Error(`Failed to fetch ${artifact.filename} (${ctResp.status})`);
+        }
+        const ctBlob = await ctResp.blob();
+        const decrypted = await wasmCrypto.decryptArchiveStream(
+          ctBlob,
+          k_item_hex,
+          (progress) => {
+            setDecryptProgress({
+              processedBytes: progress.processedBytes,
+              totalBytes: progress.totalBytes,
+            });
+          },
+          artifact.plaintextSha256,
+        );
+        try {
+          downloadBlob(decrypted.blob, artifact.filename);
+          setDownloadedArtifactIds((prev) => ({ ...prev, [artifact.id]: true }));
+        } finally {
+          window.setTimeout(() => void decrypted.dispose().catch(() => undefined), 5_000);
+        }
+      } catch (err) {
+        setWasmError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setDownloadingArtifactId(null);
+        setDecryptProgress(null);
+      }
+    },
+    [liveSwap],
+  );
 
   const decryptedDispose = liveSwap?.decryptedDispose;
   useEffect(() => {
@@ -1440,6 +1506,8 @@ export const ListingPage: React.FC<ListingPageProps> = ({
             refundBusy={refundBusy}
             refundAddressInput={refundAddressInput}
             decryptProgress={decryptProgress}
+            downloadingArtifactId={downloadingArtifactId}
+            downloadedArtifactIds={downloadedArtifactIds}
             showReportForm={showReportForm}
             reportReason={reportReason}
             reportDetails={reportDetails}
@@ -1458,6 +1526,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
             onRetryWalletBroadcast={() => void handleRetryWalletBroadcast()}
             onClaimRefund={() => void handleClaimRefund()}
             onDownloadDecrypted={handleDownloadDecrypted}
+            onDownloadArtifact={(artifact) => void handleDownloadArtifact(artifact)}
             onSubmitDefectReport={(event) => void handleSubmitDefectReport(event)}
             onToggleBuyerNotifications={() => void handleToggleBuyerNotifications()}
             onStartCheckout={handleStartCheckout}

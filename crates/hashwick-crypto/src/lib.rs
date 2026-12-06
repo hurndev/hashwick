@@ -4,10 +4,11 @@ pub mod error;
 pub mod identity;
 
 pub use cipher::{
-    archive_header, decrypt_archive, decrypt_archive_chunk, derive_manual_preimage,
-    encrypt_archive, encrypt_archive_chunk, master_key_commitment, random_32, sha256,
-    unwrap_master_key, wrap_mask, wrap_master_key, ARCHIVE_HEADER_LEN, ARCHIVE_MAGIC,
-    ARCHIVE_VERSION, DEFAULT_CHUNK_SIZE, GCM_TAG_LEN, WRAP_DOMAIN,
+    archive_header, decrypt_archive, decrypt_archive_chunk, derive_item_key,
+    derive_item_key_from_tag, derive_item_tag, derive_manual_preimage, encrypt_archive,
+    encrypt_archive_chunk, master_key_commitment, random_32, sha256, unwrap_master_key, wrap_mask,
+    wrap_master_key, ARCHIVE_HEADER_LEN, ARCHIVE_MAGIC, ARCHIVE_VERSION, DEFAULT_CHUNK_SIZE,
+    GCM_TAG_LEN, ITEM_DOMAIN, WRAP_DOMAIN,
 };
 pub use envelope::{open_envelope, seal_envelope, KemKeypair, SealedEnvelope};
 pub use error::CryptoError;
@@ -147,5 +148,27 @@ mod tests {
 
         // Wrong preimage must fail h_master commitment check
         assert!(unwrap_master_key(&e, &t2, &h_master).is_err());
+    }
+
+    #[test]
+    fn per_item_subkey_derivation_is_domain_separated_and_independent() {
+        let k_master = random_32();
+        let salt1 = [1u8; 32];
+        let salt2 = [2u8; 32];
+        let (tag_flac, k_flac) = derive_item_key(&k_master, "flac", &salt1);
+        let (tag_mp3, k_mp3) = derive_item_key(&k_master, "mp3", &salt1);
+        let (tag_flac_b, k_flac_b) = derive_item_key(&k_master, "flac", &salt2);
+
+        assert_ne!(tag_flac, tag_mp3);
+        assert_ne!(tag_flac, tag_flac_b);
+        assert_ne!(k_flac, k_mp3);
+        assert_ne!(k_flac, k_flac_b);
+        assert_ne!(k_flac, k_master);
+        assert_eq!(derive_item_key_from_tag(&tag_flac, &k_master), k_flac);
+
+        let ct_flac = encrypt_archive(b"flac bytes", &k_flac, 1024).unwrap();
+        assert_eq!(decrypt_archive(&ct_flac, &k_flac).unwrap(), b"flac bytes");
+        assert!(decrypt_archive(&ct_flac, &k_mp3).is_err());
+        assert!(decrypt_archive(&ct_flac, &k_master).is_err());
     }
 }

@@ -517,6 +517,33 @@ export async function startIndexerServer(
             sendJson(res, 409, { error: `Revision must be > ${existing.revision}` });
             return;
           }
+          // Immutability rule: revisions may update metadata, price, status, or fulfillment,
+          // but must preserve masterKeyCommitment, primary archive hash, and committed artifacts[].
+          const prevBody = existing.signedListing.body;
+          if (signedListing.body.masterKeyCommitment !== prevBody.masterKeyCommitment) {
+            sendJson(res, 409, {
+              error:
+                'Listing files are immutable: masterKeyCommitment cannot be changed in a revision.',
+            });
+            return;
+          }
+          if (signedListing.body.archive.sha256 !== prevBody.archive.sha256) {
+            sendJson(res, 409, {
+              error:
+                'Listing files are immutable: archive ciphertext sha256 cannot be changed in a revision.',
+            });
+            return;
+          }
+          if (
+            canonicalJson(signedListing.body.artifacts ?? []) !==
+            canonicalJson(prevBody.artifacts ?? [])
+          ) {
+            sendJson(res, 409, {
+              error:
+                'Listing files are immutable: committed artifacts[] cannot be modified in a revision.',
+            });
+            return;
+          }
         }
 
         // Verify BCH OP_RETURN HWK1 anchor & storefront fee output

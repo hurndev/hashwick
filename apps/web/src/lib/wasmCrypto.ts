@@ -1,3 +1,5 @@
+import { sha256 as libauthSha256 } from '@bitauth/libauth';
+
 export interface WasmSealedEnvelope {
   kem_ciphertext_hex: string;
   nonce_hex: string;
@@ -36,6 +38,7 @@ export interface CryptoProgress {
 
 export interface StreamedArchive {
   blob: Blob;
+  plaintextSha256?: string;
   dispose: () => Promise<void>;
 }
 
@@ -270,19 +273,36 @@ export const wasmCrypto = {
     };
   },
 
+  deriveItemKey(
+    kMasterHex: string,
+    itemId: string,
+    saltHex: string,
+  ): Promise<{ tag16_hex: string; k_item_hex: string }> {
+    return callWasm({
+      op: 'derive_item_key',
+      k_master_hex: kMasterHex,
+      item_id: itemId,
+      salt_hex: saltHex,
+    });
+  },
+
   /**
    * Stream-encrypt a File/Blob into the exact Hashwick chunked AES-256-GCM archive
    * format. Plaintext and ciphertext are held one chunk at a time; output is written
-   * to Origin Private File System storage when available.
+   * to Origin Private File System storage when available. Also computes streaming
+   * `plaintextSha256` with O(1) memory.
    */
   async encryptArchiveStream(
     source: Blob,
     onProgress?: (progress: CryptoProgress) => void,
-  ): Promise<
-    WasmArchiveBegin & { archive: StreamedArchive }
-  > {
-    const begin = await callWasm<WasmArchiveBegin>({ op: 'begin_archive_encryption' });
+    kMasterHex?: string,
+  ): Promise<WasmArchiveBegin & { archive: StreamedArchive; plaintextSha256: string }> {
+    const begin = await callWasm<WasmArchiveBegin>({
+      op: 'begin_archive_encryption',
+      k_master_hex: kMasterHex ?? null,
+    });
     const sink = await createArchiveSink('encrypted');
+    let hashState = libauthSha256.init();
     try {
       await sink.write(hexToBytes(begin.header_hex));
       const chunkSize = begin.chunk_size;
@@ -291,6 +311,7 @@ export const wasmCrypto = {
         const start = index * chunkSize;
         const end = Math.min(start + chunkSize, source.size);
         const plaintext = new Uint8Array(await source.slice(start, end).arrayBuffer());
+        hashState = libauthSha256.update(hashState, plaintext);
         const chunk = await callWasm<{ ciphertext_hex: string }>({
           op: 'encrypt_archive_chunk',
           k_master_hex: begin.k_master_hex,
@@ -307,8 +328,9 @@ export const wasmCrypto = {
           totalBytes: source.size,
         });
       }
+      const plaintextSha256 = bytesToHex(libauthSha256.final(hashState));
       const archive = await sink.finish();
-      return { ...begin, archive };
+      return { ...begin, plaintextSha256, archive: { ...archive, plaintextSha256 } };
     } catch (err) {
       await sink.abort().catch(() => undefined);
       throw err;
@@ -318,11 +340,13 @@ export const wasmCrypto = {
   /**
    * Stream-decrypt a Hashwick archive without loading it into memory. Output is
    * written to OPFS when available, otherwise an in-memory Blob is used.
+   * Computes streaming `plaintextSha256` and verifies against `expectedPlaintextSha256` if given.
    */
   async decryptArchiveStream(
     ciphertext: Blob,
     kMasterHex: string,
     onProgress?: (progress: CryptoProgress) => void,
+    expectedPlaintextSha256?: string,
   ): Promise<StreamedArchive> {
     if (ciphertext.size < ARCHIVE_HEADER_LENGTH + GCM_TAG_LENGTH) {
       throw new Error('Encrypted archive is truncated.');
@@ -340,6 +364,7 @@ export const wasmCrypto = {
     const bodyLength = ciphertext.size - ARCHIVE_HEADER_LENGTH;
     const totalChunks = Math.max(1, Math.ceil(bodyLength / encryptedChunkLength));
     const sink = await createArchiveSink('decrypted');
+    let hashState = libauthSha256.init();
     try {
       for (let index = 0; index < totalChunks; index++) {
         const start = ARCHIVE_HEADER_LENGTH + index * encryptedChunkLength;
@@ -354,14 +379,27 @@ export const wasmCrypto = {
           is_final: index + 1 === totalChunks,
           ciphertext_hex: bytesToHex(encryptedChunk),
         });
-        await sink.write(hexToBytes(chunk.plaintext_hex));
+        const ptBytes = hexToBytes(chunk.plaintext_hex);
+        hashState = libauthSha256.update(hashState, ptBytes);
+        await sink.write(ptBytes);
         onProgress?.({
           phase: 'decrypt',
           processedBytes: end,
           totalBytes: ciphertext.size,
         });
       }
-      return await sink.finish();
+      const plaintextSha256 = bytesToHex(libauthSha256.final(hashState));
+      if (
+        expectedPlaintextSha256 &&
+        plaintextSha256.toLowerCase() !== expectedPlaintextSha256.toLowerCase()
+      ) {
+        await sink.abort().catch(() => undefined);
+        throw new Error(
+          `Plaintext SHA-256 mismatch: expected ${expectedPlaintextSha256.slice(0, 12)}…, got ${plaintextSha256.slice(0, 12)}….`,
+        );
+      }
+      const finished = await sink.finish();
+      return { ...finished, plaintextSha256 };
     } catch (err) {
       await sink.abort().catch(() => undefined);
       throw err;

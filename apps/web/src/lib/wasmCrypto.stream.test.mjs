@@ -125,3 +125,47 @@ test('WASM streaming chunks reject final-flag forgery', () => {
     }),
   );
 });
+
+test('WASM derive_item_key produces isolated per-artifact keys for streaming encryption', () => {
+  const kMasterHex = '11'.repeat(32);
+  const salt1 = 'aa'.repeat(32);
+  const salt2 = 'bb'.repeat(32);
+  const flac = call({ op: 'derive_item_key', k_master_hex: kMasterHex, item_id: 'flac', salt_hex: salt1 });
+  const mp3 = call({ op: 'derive_item_key', k_master_hex: kMasterHex, item_id: 'mp3', salt_hex: salt2 });
+  assert.notEqual(flac.k_item_hex, mp3.k_item_hex);
+  assert.notEqual(flac.k_item_hex, kMasterHex);
+
+  const begin = call({ op: 'begin_archive_encryption', k_master_hex: flac.k_item_hex });
+  assert.equal(begin.k_master_hex, flac.k_item_hex);
+  const pt = new Uint8Array([1, 2, 3, 4, 5]);
+  const enc = call({
+    op: 'encrypt_archive_chunk',
+    k_master_hex: begin.k_master_hex,
+    base_nonce_hex: begin.base_nonce_hex,
+    chunk_size: begin.chunk_size,
+    chunk_index: 0,
+    is_final: true,
+    plaintext_hex: bytesToHex(pt),
+  });
+  const dec = call({
+    op: 'decrypt_archive_chunk',
+    k_master_hex: flac.k_item_hex,
+    base_nonce_hex: begin.base_nonce_hex,
+    chunk_size: begin.chunk_size,
+    chunk_index: 0,
+    is_final: true,
+    ciphertext_hex: enc.ciphertext_hex,
+  });
+  assert.deepEqual(hexToBytes(dec.plaintext_hex), pt);
+  assert.throws(() =>
+    call({
+      op: 'decrypt_archive_chunk',
+      k_master_hex: mp3.k_item_hex,
+      base_nonce_hex: begin.base_nonce_hex,
+      chunk_size: begin.chunk_size,
+      chunk_index: 0,
+      is_final: true,
+      ciphertext_hex: enc.ciphertext_hex,
+    }),
+  );
+});
