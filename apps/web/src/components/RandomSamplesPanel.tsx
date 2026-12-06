@@ -192,7 +192,9 @@ export const RandomSamplesPanel: React.FC<{ listing: Listing }> = ({ listing }) 
       : 'awaiting_block';
   const scopeLabel =
     spec.containerFormat === 'bundle'
-      ? 'the committed files'
+      ? spec.originalFilename.endsWith('.zip')
+        ? 'the committed files'
+        : spec.originalFilename
       : spec.originalFilename;
 
   return (

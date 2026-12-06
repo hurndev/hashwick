@@ -1076,7 +1076,10 @@ export async function prepareListingFromBrowserVault(params: {
   const primaryArtifact = artifacts[0];
   const formatSummary = params.randomSampling
     ? params.randomSampling.containerFormat === 'bundle'
-      ? `${params.sourceFiles?.length ?? 0} files · ${params.randomSampling.sliceArtifactIds.length} verifiable slices`
+      ? (() => {
+          const count = params.sourceFiles?.length ?? 0;
+          return `${count} file${count === 1 ? '' : 's'} · ${params.randomSampling.sliceArtifactIds.length} verifiable slices`;
+        })()
       : `${params.randomSampling.containerFormat.toUpperCase()} · ${params.randomSampling.sliceArtifactIds.length} verifiable slices`
     : artifacts.length === 1
       ? primaryArtifact.filename.split('.').pop()?.toUpperCase() || primaryArtifact.label
