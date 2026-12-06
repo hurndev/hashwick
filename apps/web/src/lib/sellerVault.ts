@@ -801,6 +801,16 @@ export interface BrowserListingBody {
   cover: BrowserContentSource | null;
   previews: BrowserFreePreview[];
   provableSamples?: BrowserProvableSample[];
+  randomSampling?: {
+    version: 1;
+    containerFormat: 'epub' | 'cbz' | 'bundle';
+    originalFilename: string;
+    originalMimeType: string;
+    sliceArtifactIds: string[];
+    containerShellArtifactId?: string;
+    sampleCount: number;
+    spoilerWindowPercent: number;
+  } | null;
   publishedAt: string;
 }
 
@@ -848,12 +858,22 @@ export async function prepareListingFromBrowserVault(params: {
   fileSource: Blob;
   /** Optional multi-artifact list (overrides single fileName/fileSource when non-empty). */
   files?: Array<{
+    id?: string;
     file: Blob;
     fileName: string;
     label?: string;
     mimeType?: string;
     provableSample?: boolean;
   }>;
+  randomSampling?: {
+    containerFormat: 'epub' | 'cbz';
+    originalFilename: string;
+    originalMimeType: string;
+    sliceArtifactIds: string[];
+    containerShellArtifactId: string;
+    sampleCount: number;
+    spoilerWindowPercent: number;
+  } | null;
   onEncryptionProgress?: (progress: {
     processedBytes: number;
     totalBytes: number;
@@ -888,6 +908,17 @@ export async function prepareListingFromBrowserVault(params: {
           },
         ];
 
+  if (params.randomSampling) {
+    if (isFreeRelease) throw new Error('Random sampling requires an encrypted paid listing.');
+    const ids = inputFiles.map((entry) => entry.id);
+    if (ids.some((id) => !id)) {
+      throw new Error('Random sampling slices require stable artifact IDs.');
+    }
+    for (const id of [...params.randomSampling.sliceArtifactIds, params.randomSampling.containerShellArtifactId]) {
+      if (!ids.includes(id)) throw new Error(`Random sampling input is missing artifact ${id}.`);
+    }
+  }
+
   // 1. For paid releases: generate K_master and encrypt every artifact under 1-block K_item.
   //    For $0 free releases: upload unencrypted plaintext directly (SHA-256 verified, no K_master).
   const kMasterHex = isFreeRelease ? '' : generateRandomHex32();
@@ -914,10 +945,10 @@ export async function prepareListingFromBrowserVault(params: {
         .replace(/[^a-z0-9]+/g, '-')
         .replace(/^-+|-+$/g, '')
         .slice(0, 20) || `file-${idx + 1}`;
-    let itemId = baseSlug;
+    let itemId = entry.id?.trim() || baseSlug;
     let suffix = 2;
     while (usedIds.has(itemId)) {
-      itemId = `${baseSlug}-${suffix++}`;
+      itemId = `${entry.id?.trim() || baseSlug}-${suffix++}`;
     }
     usedIds.add(itemId);
 
@@ -1041,8 +1072,9 @@ export async function prepareListingFromBrowserVault(params: {
 
   const cleanTip = params.tipAddress?.trim() || vaultWithKem.tipAddress?.trim() || null;
   const primaryArtifact = artifacts[0];
-  const formatSummary =
-    artifacts.length === 1
+  const formatSummary = params.randomSampling
+    ? `${params.randomSampling.containerFormat.toUpperCase()} · ${params.randomSampling.sliceArtifactIds.length} verifiable slices`
+    : artifacts.length === 1
       ? primaryArtifact.filename.split('.').pop()?.toUpperCase() || primaryArtifact.label
       : artifacts.map((a) => a.label).join(' · ');
 
@@ -1064,7 +1096,9 @@ export async function prepareListingFromBrowserVault(params: {
     description: params.description.trim(),
     category: params.category,
     formatSummary,
-    contents: artifacts.map((a) => a.filename),
+    contents: params.randomSampling
+      ? [params.randomSampling.originalFilename]
+      : artifacts.map((a) => a.filename),
     priceSats: isFreeRelease ? 0 : params.priceSats,
     ...(!isFreeRelease && params.allowPayWhatYouWant ? { allowPayWhatYouWant: true } : {}),
     ...(isFreeRelease ? { isFreeRelease: true } : {}),
@@ -1081,6 +1115,7 @@ export async function prepareListingFromBrowserVault(params: {
     cover: coverSource,
     previews: previewSources,
     ...(provableSamples.length > 0 ? { provableSamples } : {}),
+    ...(params.randomSampling ? { randomSampling: { version: 1 as const, ...params.randomSampling } } : {}),
     publishedAt: new Date().toISOString(),
   };
 

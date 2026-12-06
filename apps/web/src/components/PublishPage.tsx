@@ -4,6 +4,7 @@ import {
   FileText,
   Music,
   Plus,
+  Shuffle,
   Upload,
   X,
 } from 'lucide-react';
@@ -30,6 +31,10 @@ import {
 } from '../lib/sellerVault';
 import { bchWalletConnector, type ConnectedWalletState } from '../lib/walletConnector';
 import { wasmCrypto } from '../lib/wasmCrypto';
+import {
+  sliceCbzForRandomSampling,
+  sliceEpubForRandomSampling,
+} from '../lib/randomSampling';
 import { BackButton } from './BackButton';
 import { OrderFulfillmentFields } from './OrderFulfillmentFields';
 import { PublishSuccess } from './PublishSuccess';
@@ -179,6 +184,9 @@ export const PublishPage: React.FC<PublishPageProps> = ({
     Array<{ file: File; label: string; provableSample: boolean }>
   >([]);
   const selectedFile = selectedFiles[0]?.file ?? null;
+  const [randomSamplingEnabled, setRandomSamplingEnabled] = useState(false);
+  const [randomSampleCount, setRandomSampleCount] = useState(3);
+  const [spoilerWindowPercent, setSpoilerWindowPercent] = useState(85);
   const [coverFile, setCoverFile] = useState<File | null>(null);
   const [previewFiles, setPreviewFiles] = useState<File[]>([]);
   const [submitted, setSubmitted] = useState(false);
@@ -263,6 +271,11 @@ export const PublishPage: React.FC<PublishPageProps> = ({
       : indexerInfo && indexerInfo.policy === 'free'
         ? 0
         : STOREFRONT_INFO.listingFeeBch;
+
+  const randomSamplingSupported =
+    selectedFiles.length === 1 &&
+    pricingMode !== 'free' &&
+    Boolean(selectedFile && /\.(epub|cbz)$/i.test(selectedFile.name));
 
   const previewKindFor = (file: File) =>
     file.type.startsWith('audio/')
@@ -379,6 +392,57 @@ export const PublishPage: React.FC<PublishPageProps> = ({
 
       const fileSource = selectedFile;
       const fileName = selectedFile.name;
+      const useRandomSampling = randomSamplingEnabled && randomSamplingSupported;
+      if (randomSamplingEnabled && !randomSamplingSupported) {
+        throw new Error('Block-hash random sampling supports one paid EPUB or CBZ file per listing.');
+      }
+      if (useRandomSampling && (!liveMode || !connectedWallet)) {
+        throw new Error('Connect a BCH wallet to publish a randomly sampled EPUB or CBZ.');
+      }
+
+      let publishFiles = selectedFiles.map((entry) => ({
+        id: undefined as string | undefined,
+        file: entry.file as Blob,
+        fileName: entry.file.name,
+        label: entry.label,
+        mimeType: entry.file.type || 'application/octet-stream',
+        provableSample: entry.provableSample,
+      }));
+      let randomSamplingSpec: Parameters<typeof prepareListingFromBrowserVault>[0]['randomSampling'] = null;
+      if (useRandomSampling) {
+        setWorkingLabel('Slicing container into verifiable pages…');
+        const bytes = new Uint8Array(await selectedFile.arrayBuffer());
+        const sliced = selectedFile.name.toLowerCase().endsWith('.epub')
+          ? await sliceEpubForRandomSampling(bytes, selectedFile.name)
+          : await sliceCbzForRandomSampling(bytes, selectedFile.name);
+        publishFiles = [
+          ...sliced.slices.map((slice) => ({
+            id: slice.id,
+            file: new Blob([new Uint8Array(slice.bytes)]),
+            fileName: slice.filename,
+            label: slice.label,
+            mimeType: slice.mimeType,
+            provableSample: false,
+          })),
+          {
+            id: sliced.containerShell.id,
+            file: new Blob([new Uint8Array(sliced.containerShell.bytes)]),
+            fileName: sliced.containerShell.filename,
+            label: sliced.containerShell.label,
+            mimeType: sliced.containerShell.mimeType,
+            provableSample: false,
+          },
+        ];
+        randomSamplingSpec = {
+          containerFormat: sliced.containerFormat,
+          originalFilename: sliced.originalFilename,
+          originalMimeType: sliced.originalMimeType,
+          sliceArtifactIds: sliced.slices.map((slice) => slice.id),
+          containerShellArtifactId: sliced.containerShell.id,
+          sampleCount: randomSampleCount,
+          spoilerWindowPercent,
+        };
+      }
 
       // Path 1: Browser Seller Vault + Connected BCH Wallet (WizardConnect / WalletConnect — zero :4789 bridge!)
       if (liveMode && connectedWallet) {
@@ -411,13 +475,8 @@ export const PublishPage: React.FC<PublishPageProps> = ({
           refundTimeoutBlocks: effectiveRefundTimeoutBlocks,
           fileName,
           fileSource,
-          files: selectedFiles.map((entry) => ({
-            file: entry.file,
-            fileName: entry.file.name,
-            label: entry.label,
-            mimeType: entry.file.type || 'application/octet-stream',
-            provableSample: entry.provableSample,
-          })),
+          files: publishFiles,
+          randomSampling: randomSamplingSpec,
           onEncryptionProgress: setEncryptionProgress,
           cover: coverFile
             ? {
@@ -558,6 +617,9 @@ export const PublishPage: React.FC<PublishPageProps> = ({
     setManualTypicalWait('~6 hours');
     setMaxRefundHours('48');
     setSelectedFiles([]);
+    setRandomSamplingEnabled(false);
+    setRandomSampleCount(3);
+    setSpoilerWindowPercent(85);
     setCoverFile(null);
     setPreviewFiles([]);
     setLivePublish(null);
@@ -950,6 +1012,57 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                       ? 'Files are uploaded unencrypted and verified by SHA-256 so anyone can download them directly. Files stay immutable after publishing.'
                       : 'Each file encrypts under its own subkey derived from one master key. Buyers pay once and can download individual formats or platforms selectively. Files stay immutable after publishing.'}
                   </p>
+                </div>
+              )}
+
+              {!isEditing && randomSamplingSupported && (
+                <div className="rounded-2xl border border-[var(--hw-verified)]/30 bg-[var(--hw-verified-soft)]/20 p-5 space-y-4">
+                  <label className="flex items-start gap-3 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={randomSamplingEnabled}
+                      onChange={(event) => setRandomSamplingEnabled(event.target.checked)}
+                      className="mt-0.5 rounded border-[var(--hw-border-strong)] accent-[var(--hw-accent)]"
+                    />
+                    <span className="space-y-1">
+                      <span className="flex items-center gap-2 text-sm font-semibold text-[var(--hw-ink)]">
+                        <Shuffle className="h-4 w-4 text-[var(--hw-verified)]" />
+                        BCH block-hash random sampling
+                      </span>
+                      <span className="block text-sm leading-relaxed text-[var(--hw-ink-muted)]">
+                        Split this {selectedFile?.name.toLowerCase().endsWith('.epub') ? 'book into readable page slices' : 'comic into individual pages'}. After the listing anchor confirms, its block hash chooses the free samples. The seller cannot cherry-pick them.
+                      </span>
+                    </span>
+                  </label>
+                  {randomSamplingEnabled && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pl-7">
+                      <label className="text-sm text-[var(--hw-ink-muted)]">
+                        Random samples (1–15)
+                        <input
+                          type="number"
+                          min={1}
+                          max={15}
+                          value={randomSampleCount}
+                          onChange={(event) => setRandomSampleCount(Math.max(1, Math.min(15, Number(event.target.value))))}
+                          className="mt-1.5 w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-3.5 py-2 text-sm text-[var(--hw-ink)]"
+                        />
+                      </label>
+                      <label className="text-sm text-[var(--hw-ink-muted)]">
+                        Sample from first (%)
+                        <input
+                          type="number"
+                          min={10}
+                          max={100}
+                          value={spoilerWindowPercent}
+                          onChange={(event) => setSpoilerWindowPercent(Math.max(10, Math.min(100, Number(event.target.value))))}
+                          className="mt-1.5 w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-3.5 py-2 text-sm text-[var(--hw-ink)]"
+                        />
+                      </label>
+                      <p className="sm:col-span-2 text-sm text-[var(--hw-ink-faint)]">
+                        Use 100% to sample the whole work. A lower limit protects the ending from spoilers. Keep your Seller Dashboard open after publication to generate and publish the selected ZK proofs.
+                      </p>
+                    </div>
+                  )}
                 </div>
               )}
             </div>

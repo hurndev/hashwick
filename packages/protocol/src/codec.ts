@@ -5,6 +5,7 @@ import type {
   ListingBody,
   MailboxClaimSubmissionBody,
   MailboxOfferSubmissionBody,
+  RandomSampleSetBody,
   SellerHeartbeatBody,
   SellerReportReplyBody,
   WrappedOfferBody,
@@ -59,6 +60,10 @@ export function canonicalMailboxClaimSubmissionBytes(
 
 export function canonicalReportReplyBytes(body: SellerReportReplyBody): Uint8Array {
   return new TextEncoder().encode(`hashwick:report-reply:v1\n${canonicalJson(body)}`);
+}
+
+export function canonicalRandomSampleSetBytes(body: RandomSampleSetBody): Uint8Array {
+  return new TextEncoder().encode(`hashwick:random-samples:v1\n${canonicalJson(body)}`);
 }
 
 export function sha256Hex(data: Uint8Array | string): string {

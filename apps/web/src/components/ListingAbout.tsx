@@ -23,6 +23,7 @@ import {
 import { buildSignedSellerReportReply, loadSellerVault } from '../lib/sellerVault';
 import { computeItemTag16Hex, wasmCrypto } from '../lib/wasmCrypto';
 import { CopyableHash } from './CopyableHash';
+import { RandomSamplesPanel } from './RandomSamplesPanel';
 
 function formatPreviewBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -182,7 +183,7 @@ export const ListingAbout: React.FC<{ listing: Listing }> = ({ listing }) => {
               {listing.description}
             </p>
 
-            {listing.artifacts && listing.artifacts.length > 0 && (
+            {!listing.randomSampling && listing.artifacts && listing.artifacts.length > 0 && (
               <div className="rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface-subtle)]/60 p-4 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-sm font-semibold uppercase tracking-[0.08em] text-[var(--hw-ink-faint)]">
@@ -214,6 +215,8 @@ export const ListingAbout: React.FC<{ listing: Listing }> = ({ listing }) => {
                 </div>
               </div>
             )}
+
+            <RandomSamplesPanel listing={listing} />
 
             {listing.provableSamples && listing.provableSamples.length > 0 && (
               <div className="rounded-xl border border-[var(--hw-verified)]/30 bg-[var(--hw-verified-soft)]/20 p-4 space-y-3">

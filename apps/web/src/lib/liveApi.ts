@@ -5,7 +5,13 @@ import {
   extractPreimageFromClaimTxBrowser,
   type BrowserBchNetwork,
 } from '@hashwick/contracts/browser';
-import type { CoverVariant, FreePreviewKind, Listing, SignedMediaSource } from '../data/catalog';
+import type {
+  CoverVariant,
+  FreePreviewKind,
+  Listing,
+  RandomSamplingInfo,
+  SignedMediaSource,
+} from '../data/catalog';
 import type { LiveSignedDirectInvoice, LiveSignedWrappedOffer } from './checkoutTypes';
 import { estimateUsdFromBch, formatFileSize, formatRefundWindow, formatWaitBadge } from './format';
 import { sha256BlobStreamHex, type WasmSealedEnvelope } from './wasmCrypto';
@@ -153,6 +159,8 @@ export interface RemoteSignedListingRow {
   lastHeartbeatAt?: string | null;
   pendingRequestsCount?: number;
   defectReportCount?: number;
+  randomSamplingStatus?: 'none' | 'awaiting_block' | 'awaiting_reveal' | 'ready';
+  randomSampleRevealedCount?: number;
   signedListing: {
     body: {
       listingId: string;
@@ -228,11 +236,97 @@ export interface RemoteSignedListingRow {
         kItemHex: string;
         piSampleHex: string;
       }>;
+      randomSampling?: RandomSamplingInfo | null;
       publishedAt: string;
     };
     creatorPublicKeyHex: string;
     signatureHex: string;
   };
+}
+
+export interface LiveRandomSampleRevealEntry {
+  artifactId: string;
+  sliceIndex: number;
+  title: string;
+  mimeType: string;
+  tag16Hex: string;
+  kItemHex: string;
+  piSampleSha256: string;
+  piSampleMirrors?: string[];
+}
+
+export interface LiveSignedRandomSampleSet {
+  body: {
+    version: 1;
+    listingId: string;
+    revision: number;
+    anchorBlockHash: string;
+    anchorBlockHeight: number;
+    samples: LiveRandomSampleRevealEntry[];
+    createdAt: string;
+  };
+  creatorPublicKeyHex: string;
+  signatureHex: string;
+}
+
+export interface LiveRandomSampleResponse {
+  listingId: string;
+  anchorBlock: {
+    listingId: string;
+    anchorTxId: string;
+    confirmed: boolean;
+    anchorBlockHash: string | null;
+    anchorBlockHeight: number | null;
+    confirmations: number;
+  };
+  randomSampling: RandomSamplingInfo | null;
+  selectedSlices: Array<{
+    artifactId: string;
+    sliceIndex: number;
+    byteOffset: number;
+    plaintextSizeBytes: number;
+  }> | null;
+  sampleSet: LiveSignedRandomSampleSet | null;
+}
+
+export async function fetchRandomSamplesLive(listingId: string): Promise<LiveRandomSampleResponse> {
+  const res = await fetch(
+    `${INDEXER_URL}/api/listings/${encodeURIComponent(listingId)}/random-samples`,
+    { signal: AbortSignal.timeout(15_000) },
+  );
+  const data = (await res.json().catch(() => null)) as
+    | (LiveRandomSampleResponse & { error?: string })
+    | null;
+  if (!res.ok || !data) throw new Error(data?.error ?? `Random sample lookup failed (${res.status})`);
+  return data;
+}
+
+export async function uploadOpaqueBlobLive(bytes: Blob): Promise<{ sha256: string; sizeBytes: number }> {
+  const res = await fetch(`${INDEXER_URL}/api/blobs`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/octet-stream' },
+    body: bytes,
+  });
+  const data = (await res.json().catch(() => null)) as
+    | { sha256?: string; sizeBytes?: number; error?: string }
+    | null;
+  if (!res.ok || !data?.sha256) throw new Error(data?.error ?? `Blob upload failed (${res.status})`);
+  return { sha256: data.sha256, sizeBytes: data.sizeBytes ?? bytes.size };
+}
+
+export async function publishRandomSamplesLive(sampleSet: LiveSignedRandomSampleSet): Promise<void> {
+  const res = await fetch(
+    `${INDEXER_URL}/api/listings/${encodeURIComponent(sampleSet.body.listingId)}/random-samples`,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(sampleSet),
+    },
+  );
+  if (!res.ok) {
+    const data = (await res.json().catch(() => null)) as { error?: string } | null;
+    throw new Error(data?.error ?? `Random sample reveal failed (${res.status})`);
+  }
 }
 
 const COVER_CYCLE: CoverVariant[] = [
@@ -300,6 +394,7 @@ export function mapRemoteRowToListing(row: RemoteSignedListingRow, index: number
 
   return {
     id: b.listingId,
+    revision: row.revision,
     title: b.title,
     subtitle: b.subtitle,
     category: (['Music', 'Books & Zines', 'Software', 'Datasets', 'Audio & Samples'].includes(
@@ -361,6 +456,9 @@ export function mapRemoteRowToListing(row: RemoteSignedListingRow, index: number
         source: remoteSourceToMedia(preview.source),
       })) ?? [],
     provableSamples: b.provableSamples ?? [],
+    randomSampling: b.randomSampling ?? null,
+    randomSamplingStatus: row.randomSamplingStatus ?? 'none',
+    randomSampleRevealedCount: row.randomSampleRevealedCount ?? 0,
     defectReportCount: row.defectReportCount ?? 0,
     approvalStatus: row.approvalStatus,
     protocol: {

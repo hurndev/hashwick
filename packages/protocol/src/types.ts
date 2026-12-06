@@ -45,6 +45,75 @@ export interface ProvableSample {
   piSampleHex: string;
 }
 
+export type RandomSamplingContainerFormat = 'epub' | 'cbz' | 'bundle';
+
+/**
+ * Opt-in BCH block-hash random sampling commitment included in `ListingBody` BEFORE
+ * the listing's OP_RETURN anchor transaction confirms in a BCH block.
+ */
+export interface RandomSamplingSpec {
+  version: 1;
+  /** Container type: 'epub' (sliced XHTML chapters), 'cbz' (comic image pages), or 'bundle' (multi-file pack). */
+  containerFormat: RandomSamplingContainerFormat;
+  /** Original container filename to reconstruct on download (e.g. "novel.epub" or "issue-01.cbz"). */
+  originalFilename: string;
+  /** Original container MIME type (e.g. "application/epub+zip", "application/vnd.comicbook+zip"). */
+  originalMimeType: string;
+  /** Ordered list of artifact IDs in `ListingBody.artifacts[]` eligible for random sampling. */
+  sliceArtifactIds: string[];
+  /** Optional encrypted container shell artifact ID (EPUB/CBZ non-slice assets + reassembly manifest). */
+  containerShellArtifactId?: string;
+  /** Target number of unique slices deterministically selected by the confirmed anchor block hash (1..15). */
+  sampleCount: number;
+  /** Transparent spoiler-control sampling window (10..100% of total slice bytes, e.g. 85 = first 85%). */
+  spoilerWindowPercent: number;
+}
+
+/** One randomly selected slice revealed post-confirmation with a content-addressed `pi_sample` proof blob. */
+export interface RandomSampleRevealEntry {
+  artifactId: string;
+  sliceIndex: number;
+  title: string;
+  mimeType: string;
+  /** Public 16-byte item tag hex (`SHA256("hashwick:item:v1" || artifactId || salt32)[0..16]`). */
+  tag16Hex: string;
+  /** Revealed derived subkey `K_item = SHA256(tag16 || K_master)`. */
+  kItemHex: string;
+  /** SHA-256 of the binary 2-block `pi_sample` proof stored in `/blobs/:piSampleSha256` (keeps catalog JSON tiny). */
+  piSampleSha256: string;
+  /** Optional HTTPS mirrors serving the binary `pi_sample` proof blob. */
+  piSampleMirrors?: string[];
+}
+
+/** Signed post-confirmation reveal sidecar proving the seller unveiled the EXACT block-hash-picked slices. */
+export interface RandomSampleSetBody {
+  version: 1;
+  listingId: string;
+  revision: number;
+  /** Confirmed 64-char hex BCH block hash containing the listing's OP_RETURN anchor tx. */
+  anchorBlockHash: string;
+  /** Confirmed BCH block height containing the listing's anchor tx. */
+  anchorBlockHeight: number;
+  /** Exact ordered list of revealed slices matching deterministic byte-weighted selection. */
+  samples: RandomSampleRevealEntry[];
+  createdAt: string;
+}
+
+export interface SignedRandomSampleSet {
+  body: RandomSampleSetBody;
+  creatorPublicKeyHex: string;
+  signatureHex: string;
+}
+
+export interface AnchorBlockInfo {
+  listingId: string;
+  anchorTxId: string;
+  confirmed: boolean;
+  anchorBlockHash: string | null;
+  anchorBlockHeight: number | null;
+  confirmations: number;
+}
+
 export type FulfillmentMode = 'instant' | 'next-block' | 'manual';
 
 /** Purchase-specific terms; seller implementation (server, browser, CLI) is irrelevant. */
@@ -167,6 +236,8 @@ export interface ListingBody {
   previews: Array<{ title: string; source: ContentSource }>;
   /** Cryptographically proven samples verified by 2-block `pi_sample` against `masterKeyCommitment`. */
   provableSamples?: ProvableSample[];
+  /** Optional BCH block-hash random sampling commitment (non-interactive cut-and-choose). */
+  randomSampling?: RandomSamplingSpec | null;
   publishedAt: string; // ISO-8601
 }
 

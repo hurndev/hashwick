@@ -51,6 +51,7 @@ import {
   isRequestClaimed,
 } from '../lib/requestStatus';
 import { useSellerPresence } from '../lib/useSellerPresence';
+import { useSellerRandomSampleReveals } from '../lib/useSellerRandomSampleReveals';
 import { bchWalletConnector, type ConnectedWalletState } from '../lib/walletConnector';
 import { downloadJsonFile } from '../lib/download';
 import { BackButton } from './BackButton';
@@ -149,6 +150,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
     browserVault,
     Boolean(browserVault) && !walletStatus?.outboundDaemonRunning,
   );
+  const randomSampleStates = useSellerRandomSampleReveals(browserVault, myListingRows, onRefresh);
 
   // Hide stale automation errors once their request is funded, cancelled, or expired.
   const actionableRequestIds = new Set(actionableRequests.map((request) => request.requestId));
@@ -743,6 +745,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
               {myListingRows.map((row) => {
                 const b = row.signedListing.body;
                 const busy = revisionBusyId === row.listingId;
+                const randomSampleState = randomSampleStates[row.listingId];
                 return (
                   <div
                     key={row.listingId}
@@ -763,6 +766,17 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                           {' · '}
                           {b.fulfillment.mode === 'next-block' ? '1-conf' : '0-conf'}
                         </div>
+                        {b.randomSampling && (
+                          <div className={`text-sm ${randomSampleState?.phase === 'error' ? 'text-[var(--hw-warning)]' : 'text-[var(--hw-verified)]'}`}>
+                            {row.randomSamplingStatus === 'ready' || randomSampleState?.phase === 'ready'
+                              ? `${row.randomSampleRevealedCount ?? b.randomSampling.sampleCount} random samples verified`
+                              : randomSampleState?.phase === 'working'
+                                ? 'Generating selected ZK proofs…'
+                                : randomSampleState?.phase === 'error'
+                                  ? randomSampleState.message
+                                  : 'Random samples publish after the anchor confirms'}
+                          </div>
+                        )}
                       </button>
                       <div className="flex flex-wrap items-center gap-2 shrink-0">
                         <button

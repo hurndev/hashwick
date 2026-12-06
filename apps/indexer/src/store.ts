@@ -9,6 +9,7 @@ import type {
   PurchaseRequestStatus,
   SealedEnvelope,
   SignedListing,
+  SignedRandomSampleSet,
   SignedSellerReportReply,
 } from '@hashwick/protocol';
 
@@ -21,6 +22,10 @@ export interface StoredListingRow {
   status: 'active' | 'delisted';
   approvalStatus: ApprovalStatus;
   anchorTxId: string;
+  /** Immutable revision-1 anchor txid whose confirmed BCH block hash seeds random sampling. */
+  initialAnchorTxId?: string;
+  anchorBlockHash?: string | null;
+  anchorBlockHeight?: number | null;
   feePaidSats: number;
   listingSha256: string;
   signedListing: SignedListing;
@@ -133,7 +138,29 @@ export class IndexerStore {
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
       );
+
+      -- Post-confirmation BCH block-hash random sample reveal sidecars (keeps /api/listings compact).
+      CREATE TABLE IF NOT EXISTS random_sample_sets (
+        listing_id TEXT PRIMARY KEY,
+        anchor_block_hash TEXT NOT NULL,
+        anchor_block_height INTEGER NOT NULL,
+        signed_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
     `);
+
+    const listingColumns = this.db.prepare(`PRAGMA table_info(listings)`).all() as Array<{
+      name: string;
+    }>;
+    if (!listingColumns.some((column) => column.name === 'initial_anchor_txid')) {
+      this.db.exec(`ALTER TABLE listings ADD COLUMN initial_anchor_txid TEXT`);
+    }
+    if (!listingColumns.some((column) => column.name === 'anchor_block_hash')) {
+      this.db.exec(`ALTER TABLE listings ADD COLUMN anchor_block_hash TEXT`);
+    }
+    if (!listingColumns.some((column) => column.name === 'anchor_block_height')) {
+      this.db.exec(`ALTER TABLE listings ADD COLUMN anchor_block_height INTEGER`);
+    }
 
     const requestColumns = this.db.prepare(`PRAGMA table_info(purchase_requests)`).all() as Array<{
       name: string;
@@ -183,17 +210,24 @@ export class IndexerStore {
     const now = new Date().toISOString();
     const existing = this.getListing(entry.listingId);
     const createdAt = existing?.createdAt ?? now;
+    const initialAnchorTxId = existing?.initialAnchorTxId ?? existing?.anchorTxId ?? entry.anchorTxId;
+    const anchorBlockHash = existing?.anchorBlockHash ?? entry.anchorBlockHash ?? null;
+    const anchorBlockHeight = existing?.anchorBlockHeight ?? entry.anchorBlockHeight ?? null;
     this.db
       .prepare(
         `INSERT INTO listings (
           listing_id, creator_id, revision, status, approval_status,
-          anchor_txid, fee_paid_sats, listing_sha256, signed_json, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          anchor_txid, initial_anchor_txid, anchor_block_hash, anchor_block_height,
+          fee_paid_sats, listing_sha256, signed_json, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(listing_id) DO UPDATE SET
           revision = excluded.revision,
           status = excluded.status,
           approval_status = excluded.approval_status,
           anchor_txid = excluded.anchor_txid,
+          initial_anchor_txid = COALESCE(listings.initial_anchor_txid, excluded.initial_anchor_txid),
+          anchor_block_hash = COALESCE(listings.anchor_block_hash, excluded.anchor_block_hash),
+          anchor_block_height = COALESCE(listings.anchor_block_height, excluded.anchor_block_height),
           fee_paid_sats = MAX(listings.fee_paid_sats, excluded.fee_paid_sats),
           listing_sha256 = excluded.listing_sha256,
           signed_json = excluded.signed_json,
@@ -206,6 +240,9 @@ export class IndexerStore {
         entry.status,
         entry.approvalStatus,
         entry.anchorTxId,
+        initialAnchorTxId,
+        anchorBlockHash,
+        anchorBlockHeight,
         entry.feePaidSats,
         entry.listingSha256,
         JSON.stringify(entry.signedListing),
@@ -749,6 +786,51 @@ export class IndexerStore {
     return { payloadJson: String(row.payload_json), updatedAt: String(row.updated_at) };
   }
 
+  // --- Phase 2.2: Anchor Block Confirmation & Random Sample Sidecars ---
+
+  recordAnchorBlockConfirmation(
+    listingId: string,
+    anchorBlockHash: string,
+    anchorBlockHeight: number,
+  ): void {
+    this.db
+      .prepare(
+        `UPDATE listings
+         SET anchor_block_hash = COALESCE(anchor_block_hash, ?),
+             anchor_block_height = COALESCE(anchor_block_height, ?)
+         WHERE listing_id = ?`,
+      )
+      .run(anchorBlockHash.toLowerCase(), anchorBlockHeight, listingId);
+  }
+
+  upsertRandomSampleSet(sampleSet: SignedRandomSampleSet): void {
+    this.db
+      .prepare(
+        `INSERT INTO random_sample_sets (
+           listing_id, anchor_block_hash, anchor_block_height, signed_json, created_at
+         ) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(listing_id) DO UPDATE SET
+           anchor_block_hash = excluded.anchor_block_hash,
+           anchor_block_height = excluded.anchor_block_height,
+           signed_json = excluded.signed_json,
+           created_at = excluded.created_at`,
+      )
+      .run(
+        sampleSet.body.listingId,
+        sampleSet.body.anchorBlockHash.toLowerCase(),
+        sampleSet.body.anchorBlockHeight,
+        JSON.stringify(sampleSet),
+        sampleSet.body.createdAt,
+      );
+  }
+
+  getRandomSampleSet(listingId: string): SignedRandomSampleSet | null {
+    const row = this.db
+      .prepare(`SELECT signed_json FROM random_sample_sets WHERE listing_id = ?`)
+      .get(listingId) as { signed_json: string } | undefined;
+    return row ? (JSON.parse(String(row.signed_json)) as SignedRandomSampleSet) : null;
+  }
+
   private mapListing(row: Record<string, unknown>): StoredListingRow {
     return {
       listingId: String(row.listing_id),
@@ -757,6 +839,14 @@ export class IndexerStore {
       status: String(row.status) as 'active' | 'delisted',
       approvalStatus: String(row.approval_status) as ApprovalStatus,
       anchorTxId: String(row.anchor_txid),
+      initialAnchorTxId: row.initial_anchor_txid
+        ? String(row.initial_anchor_txid)
+        : String(row.anchor_txid),
+      anchorBlockHash: row.anchor_block_hash ? String(row.anchor_block_hash) : null,
+      anchorBlockHeight:
+        row.anchor_block_height !== null && row.anchor_block_height !== undefined
+          ? Number(row.anchor_block_height)
+          : null,
       feePaidSats: Number(row.fee_paid_sats),
       listingSha256: String(row.listing_sha256),
       signedListing: JSON.parse(String(row.signed_json)) as SignedListing,

@@ -88,6 +88,7 @@ export interface ListingCheckoutPanelProps {
   onClaimRefund: () => void;
   onDownloadDecrypted: () => void;
   onDownloadArtifact?: (artifact: ListingArtifactItem) => void;
+  onDownloadContainer?: () => void;
   onSubmitDefectReport: (event: React.FormEvent) => void;
   onToggleBuyerNotifications: () => void;
   onStartCheckout: (mode?: PurchaseMode) => void;
@@ -151,6 +152,7 @@ export const ListingCheckoutPanel: React.FC<ListingCheckoutPanelProps> = (props)
     onClaimRefund,
     onDownloadDecrypted,
     onDownloadArtifact,
+    onDownloadContainer,
     onSubmitDefectReport,
     onToggleBuyerNotifications,
     onStartCheckout,
@@ -714,7 +716,31 @@ export const ListingCheckoutPanel: React.FC<ListingCheckoutPanelProps> = (props)
                         label="Verifying and decrypting chunk-by-chunk"
                       />
                     )}
-                    {listing.artifacts && listing.artifacts.length > 0 && onDownloadArtifact ? (
+                    {listing.randomSampling?.containerShellArtifactId && onDownloadContainer ? (
+                      <div className="space-y-3">
+                        <button
+                          type="button"
+                          disabled={Boolean(downloadingArtifactId) || !liveSwap?.kMasterHex}
+                          onClick={onDownloadContainer}
+                          className="inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-bold bg-[var(--hw-verified)] text-[#09090d] disabled:opacity-60 cursor-pointer"
+                        >
+                          {downloadingArtifactId === 'container' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
+                          {downloadingArtifactId === 'container'
+                            ? 'Decrypting & rebuilding…'
+                            : `Download ${listing.randomSampling.originalFilename}`}
+                        </button>
+                        <p className="text-sm text-[var(--hw-ink-muted)]">
+                          Decrypts every committed slice, verifies each SHA-256 hash, and rebuilds the original {listing.randomSampling.containerFormat.toUpperCase()} locally.
+                        </p>
+                        <button
+                          onClick={() => onShowReportFormChange(!showReportForm)}
+                          className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2.5 text-sm font-medium text-[var(--hw-ink-muted)] border border-[var(--hw-border)] hover:text-[var(--hw-ink)] bg-[var(--hw-surface-subtle)] cursor-pointer"
+                        >
+                          <Flag className="h-3.5 w-3.5" />
+                          Report defect
+                        </button>
+                      </div>
+                    ) : listing.artifacts && listing.artifacts.length > 0 && onDownloadArtifact ? (
                       <div className="space-y-2.5">
                         <div className="divide-y divide-[var(--hw-border)] rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] overflow-hidden">
                           {listing.artifacts.map((artifact) => {

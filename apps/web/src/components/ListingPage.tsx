@@ -69,6 +69,7 @@ import { ListingCheckoutPanel } from './ListingCheckoutPanel';
 import { DirectExtraCopiesPanel } from './DirectExtraCopiesPanel';
 import { DirectSupportPanel } from './DirectSupportPanel';
 import { downloadBlob, downloadJsonFile } from '../lib/download';
+import { reassembleContainerFromSlices } from '../lib/randomSampling';
 
 interface ListingPageProps {
   listing: Listing;
@@ -1185,6 +1186,72 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     [liveSwap],
   );
 
+  const handleDownloadContainer = useCallback(async () => {
+    const spec = listing.randomSampling;
+    if (!liveSwap?.preimageTHex || !spec?.containerShellArtifactId) return;
+    setDownloadingArtifactId('container');
+    setWasmError(null);
+    try {
+      const shell = listing.artifacts?.find((item) => item.id === spec.containerShellArtifactId);
+      const slices = spec.sliceArtifactIds.map((id) => {
+        const artifact = listing.artifacts?.find((item) => item.id === id);
+        if (!artifact) throw new Error(`Committed container slice ${id} is missing.`);
+        return artifact;
+      });
+      if (!shell) throw new Error('The encrypted container shell is missing.');
+      const kMasterHex =
+        liveSwap.kMasterHex ??
+        (await wasmCrypto.unwrapKey(liveSwap.eHex, liveSwap.preimageTHex, liveSwap.hMasterHex));
+      const decryptArtifact = async (artifact: ListingArtifactItem): Promise<Uint8Array> => {
+        const { k_item_hex } = await wasmCrypto.deriveItemKey(
+          kMasterHex,
+          artifact.id,
+          artifact.keySaltHex,
+        );
+        const encrypted = await fetchBlobWithMirrorsAndResume(
+          artifact.mirrors,
+          artifact.ciphertextSha256,
+        );
+        const decrypted = await wasmCrypto.decryptArchiveStream(
+          encrypted.blob,
+          k_item_hex,
+          undefined,
+          artifact.plaintextSha256,
+        );
+        try {
+          return new Uint8Array(await decrypted.blob.arrayBuffer());
+        } finally {
+          await decrypted.dispose();
+        }
+      };
+
+      const ordered = [...slices, shell];
+      const totalBytes = ordered.reduce((sum, item) => sum + item.plaintextSizeBytes, 0);
+      let completedBytes = 0;
+      setDecryptProgress({ processedBytes: 0, totalBytes });
+      const shellBytes = await decryptArtifact(shell);
+      completedBytes += shell.plaintextSizeBytes;
+      setDecryptProgress({ processedBytes: completedBytes, totalBytes });
+      const decryptedSlices = new Map<string, Uint8Array>();
+      for (const artifact of slices) {
+        decryptedSlices.set(artifact.id, await decryptArtifact(artifact));
+        completedBytes += artifact.plaintextSizeBytes;
+        setDecryptProgress({ processedBytes: completedBytes, totalBytes });
+      }
+      const rebuilt = await reassembleContainerFromSlices(shellBytes, decryptedSlices);
+      downloadBlob(
+        new Blob([new Uint8Array(rebuilt.bytes)], { type: rebuilt.mimeType }),
+        rebuilt.filename,
+      );
+      setDownloadedArtifactIds((previous) => ({ ...previous, container: true }));
+    } catch (error) {
+      setWasmError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setDownloadingArtifactId(null);
+      setDecryptProgress(null);
+    }
+  }, [listing.artifacts, listing.randomSampling, liveSwap]);
+
   const decryptedDispose = liveSwap?.decryptedDispose;
   useEffect(() => {
     return () => {
@@ -1717,6 +1784,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
             onClaimRefund={() => void handleClaimRefund()}
             onDownloadDecrypted={handleDownloadDecrypted}
             onDownloadArtifact={(artifact) => void handleDownloadArtifact(artifact)}
+            onDownloadContainer={() => void handleDownloadContainer()}
             onSubmitDefectReport={(event) => void handleSubmitDefectReport(event)}
             onToggleBuyerNotifications={() => void handleToggleBuyerNotifications()}
             onStartCheckout={handleStartCheckout}

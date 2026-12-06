@@ -11,11 +11,15 @@ import {
   canonicalMailboxClaimSubmissionBytes,
   canonicalMailboxOfferSubmissionBytes,
   canonicalOfferBytes,
+  canonicalRandomSampleSetBytes,
   canonicalReportReplyBytes,
+  computeItemTag16Hex,
   INSTANT_OFFER_TIMEOUT_MS,
   INSTANT_REFUND_TIMEOUT_BLOCKS,
   pqCrypto,
+  selectRandomSampleArtifacts,
   sha256Hex,
+  type AnchorBlockInfo,
   type FiatCurrencyCode,
   type FiatPricingSpec,
   type FiatRatesSnapshot,
@@ -29,6 +33,7 @@ import {
   type SignedListing,
   type SignedMailboxClaimSubmission,
   type SignedMailboxOfferSubmission,
+  type SignedRandomSampleSet,
   type SignedSellerHeartbeat,
   type SignedSellerReportReply,
 } from '@hashwick/protocol';
@@ -66,12 +71,16 @@ export interface IndexerServerOptions {
   allowPrivateDomainVerification?: boolean;
   /** Max purchase requests per client IP per minute (default 30). */
   requestRatePerMinute?: number;
-  /** Max blob uploads per client IP per minute (default 10). */
+  /** Max blob uploads per client IP per minute (default 240 to support sliced EPUB/CBZ uploads). */
   blobUploadRatePerMinute?: number;
   /** Cancel unfunded requested/offered requests older than this (default 7 days). */
   staleRequestTtlMs?: number;
   /** Optional static fiat rates override for offline dev or deterministic tests. */
   fiatRatesOverride?: Record<FiatCurrencyCode, number>;
+  /** Optional hook resolving a listing's rev-1 anchor txid to its confirmed BCH block hash & height. */
+  anchorBlockLookup?: (
+    anchorTxId: string,
+  ) => Promise<{ blockHash: string; blockHeight: number; confirmations: number } | null>;
 }
 
 export interface RunningIndexer {
@@ -211,7 +220,7 @@ export async function startIndexerServer(
   const store = new IndexerStore(opts.dbPath);
   const blobs = new BlobStore(opts.blobDir, maxUploadBytes);
   const requestLimiter = new FixedWindowRateLimiter(opts.requestRatePerMinute ?? 30, 60_000);
-  const blobLimiter = new FixedWindowRateLimiter(opts.blobUploadRatePerMinute ?? 10, 60_000);
+  const blobLimiter = new FixedWindowRateLimiter(opts.blobUploadRatePerMinute ?? 240, 60_000);
   const staleRequestTtlMs = opts.staleRequestTtlMs ?? 7 * 24 * 60 * 60 * 1000;
 
   // Live SSE subscriber registries (outbound-only seller servers + waiting buyers)
@@ -295,6 +304,16 @@ export async function startIndexerServer(
     const liveFulfillmentMode: 'instant' | 'next-block' | 'manual' = sellerOnline
       ? presence!.mode
       : 'manual';
+    const hasRandomSampling = Boolean(row.signedListing.body.randomSampling);
+    const sampleSet = hasRandomSampling ? store.getRandomSampleSet(row.listingId) : null;
+    const randomSamplingStatus: 'none' | 'awaiting_block' | 'awaiting_reveal' | 'ready' =
+      !hasRandomSampling
+        ? 'none'
+        : sampleSet
+          ? 'ready'
+          : row.anchorBlockHash
+            ? 'awaiting_reveal'
+            : 'awaiting_block';
     return {
       ...row,
       sellerOnline,
@@ -302,6 +321,84 @@ export async function startIndexerServer(
       lastHeartbeatAt: presence ? new Date(presence.lastSeenMs).toISOString() : null,
       pendingRequestsCount: store.countPendingRequests(row.listingId),
       defectReportCount: store.countDefectReports(row.listingId),
+      randomSamplingStatus,
+      randomSampleRevealedCount: sampleSet ? sampleSet.body.samples.length : 0,
+    };
+  };
+
+  /**
+   * Resolve and persist the confirmed BCH block hash + height for a listing's immutable rev-1
+   * anchor transaction. Once confirmed, the block hash is stored permanently in SQLite so
+   * random sampling selection is frozen and cannot be re-rolled by metadata revisions.
+   */
+  const resolveAnchorBlock = async (row: StoredListingRow): Promise<AnchorBlockInfo> => {
+    const anchorTxId = row.initialAnchorTxId || row.anchorTxId;
+    if (row.anchorBlockHash && row.anchorBlockHeight) {
+      return {
+        listingId: row.listingId,
+        anchorTxId,
+        confirmed: true,
+        anchorBlockHash: row.anchorBlockHash,
+        anchorBlockHeight: row.anchorBlockHeight,
+        confirmations: 1,
+      };
+    }
+
+    let resolved: { blockHash: string; blockHeight: number; confirmations: number } | null = null;
+    if (opts.anchorBlockLookup) {
+      resolved = await opts.anchorBlockLookup(anchorTxId);
+    } else if (opts.provider && 'performRequest' in opts.provider) {
+      try {
+        const txInfo = (await (opts.provider as ElectrumNetworkProvider).performRequest(
+          'blockchain.transaction.get',
+          anchorTxId,
+          true,
+        )) as { blockhash?: string; confirmations?: number };
+        const confirmations = Math.max(0, Number(txInfo?.confirmations ?? 0));
+        if (
+          txInfo?.blockhash &&
+          /^[0-9a-f]{64}$/i.test(txInfo.blockhash) &&
+          confirmations >= 1
+        ) {
+          const tipHeight = await opts.provider.getBlockHeight();
+          const blockHeight = Math.max(1, tipHeight - confirmations + 1);
+          resolved = {
+            blockHash: txInfo.blockhash.toLowerCase(),
+            blockHeight,
+            confirmations,
+          };
+        }
+      } catch {
+        resolved = null;
+      }
+    }
+
+    if (
+      resolved &&
+      /^[0-9a-f]{64}$/i.test(resolved.blockHash) &&
+      Number.isInteger(resolved.blockHeight) &&
+      resolved.blockHeight >= 1 &&
+      resolved.confirmations >= 1
+    ) {
+      const normalizedHash = resolved.blockHash.toLowerCase();
+      store.recordAnchorBlockConfirmation(row.listingId, normalizedHash, resolved.blockHeight);
+      return {
+        listingId: row.listingId,
+        anchorTxId,
+        confirmed: true,
+        anchorBlockHash: normalizedHash,
+        anchorBlockHeight: resolved.blockHeight,
+        confirmations: resolved.confirmations,
+      };
+    }
+
+    return {
+      listingId: row.listingId,
+      anchorTxId,
+      confirmed: false,
+      anchorBlockHash: null,
+      anchorBlockHeight: null,
+      confirmations: 0,
     };
   };
 
@@ -780,6 +877,91 @@ export async function startIndexerServer(
             });
             return;
           }
+          if (
+            canonicalJson(signedListing.body.randomSampling ?? null) !==
+            canonicalJson(prevBody.randomSampling ?? null)
+          ) {
+            sendJson(res, 409, {
+              error:
+                'Random sampling parameters are immutable: committed randomSampling cannot be modified in a revision.',
+            });
+            return;
+          }
+        }
+
+        // Validate opt-in BCH block-hash randomSampling commitment if present
+        if (signedListing.body.randomSampling) {
+          const rs = signedListing.body.randomSampling;
+          if (isFree) {
+            sendJson(res, 400, {
+              error: 'randomSampling is only applicable to encrypted paid listings',
+            });
+            return;
+          }
+          if (!['epub', 'cbz', 'bundle'].includes(rs.containerFormat)) {
+            sendJson(res, 400, {
+              error: 'randomSampling.containerFormat must be epub, cbz, or bundle',
+            });
+            return;
+          }
+          if (
+            !Array.isArray(rs.sliceArtifactIds) ||
+            rs.sliceArtifactIds.length === 0 ||
+            new Set(rs.sliceArtifactIds).size !== rs.sliceArtifactIds.length
+          ) {
+            sendJson(res, 400, {
+              error: 'randomSampling.sliceArtifactIds must be a non-empty list of unique artifact IDs',
+            });
+            return;
+          }
+          if (
+            !Number.isInteger(rs.sampleCount) ||
+            rs.sampleCount < 1 ||
+            rs.sampleCount > 15
+          ) {
+            sendJson(res, 400, {
+              error: 'randomSampling.sampleCount must be an integer between 1 and 15',
+            });
+            return;
+          }
+          if (
+            !Number.isInteger(rs.spoilerWindowPercent) ||
+            rs.spoilerWindowPercent < 10 ||
+            rs.spoilerWindowPercent > 100
+          ) {
+            sendJson(res, 400, {
+              error: 'randomSampling.spoilerWindowPercent must be an integer between 10 and 100',
+            });
+            return;
+          }
+          const committedIds = new Set((signedListing.body.artifacts ?? []).map((a) => a.id));
+          for (const sliceId of rs.sliceArtifactIds) {
+            if (!committedIds.has(sliceId)) {
+              sendJson(res, 400, {
+                error: `randomSampling slice "${sliceId}" does not exist in artifacts[]`,
+              });
+              return;
+            }
+          }
+          if (rs.containerShellArtifactId && !committedIds.has(rs.containerShellArtifactId)) {
+            sendJson(res, 400, {
+              error: `randomSampling containerShellArtifactId "${rs.containerShellArtifactId}" does not exist in artifacts[]`,
+            });
+            return;
+          }
+          if (
+            rs.containerShellArtifactId &&
+            rs.sliceArtifactIds.includes(rs.containerShellArtifactId)
+          ) {
+            sendJson(res, 400, { error: 'The container shell cannot be a random sample slice' });
+            return;
+          }
+          if (rs.containerFormat !== 'bundle' && !rs.containerShellArtifactId) {
+            sendJson(res, 400, {
+              error: `${rs.containerFormat} random sampling requires containerShellArtifactId`,
+            });
+            return;
+          }
         }
 
         // Verify all provableSamples[] via 2-block KKW ZK proof `pi_sample` against masterKeyCommitment
@@ -880,6 +1062,205 @@ export async function startIndexerServer(
         });
 
         sendJson(res, 201, { listing: enrichListing(saved) });
+        return;
+      }
+
+      // 4b. Phase 2.2: Anchor block confirmation & deterministic random slice selection lookup
+      const anchorBlockMatch = path.match(/^\/api\/listings\/([^/]+)\/anchor-block$/);
+      if (req.method === 'GET' && anchorBlockMatch) {
+        const listingId = decodeURIComponent(anchorBlockMatch[1]);
+        const row = store.getListing(listingId);
+        if (!row) {
+          sendJson(res, 404, { error: 'Listing not found' });
+          return;
+        }
+        const anchorBlock = await resolveAnchorBlock(row);
+        const rs = row.signedListing.body.randomSampling ?? null;
+        const selectedSlices =
+          anchorBlock.confirmed && anchorBlock.anchorBlockHash && rs
+            ? selectRandomSampleArtifacts({
+                anchorBlockHash: anchorBlock.anchorBlockHash,
+                listingId: row.listingId,
+                artifacts: row.signedListing.body.artifacts ?? [],
+                randomSampling: rs,
+              })
+            : null;
+        sendJson(res, 200, {
+          anchorBlock,
+          randomSampling: rs,
+          selectedSlices,
+        });
+        return;
+      }
+
+      // 4c. Phase 2.2: Fetch or publish signed post-confirmation random sample reveal sidecar
+      const randomSamplesMatch = path.match(/^\/api\/listings\/([^/]+)\/random-samples$/);
+      if (randomSamplesMatch && (req.method === 'GET' || req.method === 'POST')) {
+        const listingId = decodeURIComponent(randomSamplesMatch[1]);
+        const row = store.getListing(listingId);
+        if (!row) {
+          sendJson(res, 404, { error: 'Listing not found' });
+          return;
+        }
+        const rs = row.signedListing.body.randomSampling ?? null;
+
+        if (req.method === 'GET') {
+          const anchorBlock = await resolveAnchorBlock(row);
+          const sampleSet = store.getRandomSampleSet(listingId);
+          const selectedSlices =
+            anchorBlock.confirmed && anchorBlock.anchorBlockHash && rs
+              ? selectRandomSampleArtifacts({
+                  anchorBlockHash: anchorBlock.anchorBlockHash,
+                  listingId: row.listingId,
+                  artifacts: row.signedListing.body.artifacts ?? [],
+                  randomSampling: rs,
+                })
+              : null;
+          sendJson(res, 200, {
+            listingId,
+            anchorBlock,
+            randomSampling: rs,
+            selectedSlices,
+            sampleSet,
+          });
+          return;
+        }
+
+        // POST /api/listings/:id/random-samples
+        if (!rs) {
+          sendJson(res, 400, { error: 'Random sampling is not enabled on this listing' });
+          return;
+        }
+        const anchorBlock = await resolveAnchorBlock(row);
+        if (!anchorBlock.confirmed || !anchorBlock.anchorBlockHash || !anchorBlock.anchorBlockHeight) {
+          sendJson(res, 409, {
+            error:
+              'Listing anchor transaction is not yet confirmed in a BCH block. Wait for 1 confirmation before revealing random samples.',
+            anchorBlock,
+          });
+          return;
+        }
+
+        const raw = await readBody(req, 1024 * 1024);
+        const sampleSet = JSON.parse(raw.toString('utf8')) as SignedRandomSampleSet;
+        if (
+          !sampleSet?.body ||
+          !sampleSet.creatorPublicKeyHex ||
+          !sampleSet.signatureHex ||
+          !Array.isArray(sampleSet.body.samples)
+        ) {
+          sendJson(res, 400, { error: 'Missing SignedRandomSampleSet fields' });
+          return;
+        }
+        if (sampleSet.body.listingId !== listingId) {
+          sendJson(res, 400, { error: 'SignedRandomSampleSet listingId mismatch' });
+          return;
+        }
+        if (sampleSet.body.version !== 1 || sampleSet.body.revision !== 1) {
+          sendJson(res, 400, {
+            error: 'SignedRandomSampleSet must attest to the immutable revision-1 artifacts',
+          });
+          return;
+        }
+        if (sampleSet.creatorPublicKeyHex !== row.signedListing.creatorPublicKeyHex) {
+          sendJson(res, 403, { error: 'Only the listing creator may publish random samples' });
+          return;
+        }
+        if (
+          sampleSet.body.anchorBlockHash.toLowerCase() !== anchorBlock.anchorBlockHash.toLowerCase() ||
+          sampleSet.body.anchorBlockHeight !== anchorBlock.anchorBlockHeight
+        ) {
+          sendJson(res, 400, {
+            error: `anchorBlockHash/height mismatch: expected block ${anchorBlock.anchorBlockHeight} (${anchorBlock.anchorBlockHash})`,
+          });
+          return;
+        }
+
+        // Verify ML-DSA-65 signature
+        const sigCheck = await pqCrypto.verifySignature(
+          sampleSet.creatorPublicKeyHex,
+          canonicalRandomSampleSetBytes(sampleSet.body),
+          sampleSet.signatureHex,
+        );
+        if (!sigCheck.valid || sigCheck.creator_id !== row.creatorId) {
+          sendJson(res, 403, { error: 'Invalid ML-DSA-65 signature on SignedRandomSampleSet' });
+          return;
+        }
+
+        // Deterministically recompute the exact required slice selection from the confirmed BCH block hash
+        const expectedSlices = selectRandomSampleArtifacts({
+          anchorBlockHash: anchorBlock.anchorBlockHash,
+          listingId,
+          artifacts: row.signedListing.body.artifacts ?? [],
+          randomSampling: rs,
+        });
+        if (sampleSet.body.samples.length !== expectedSlices.length) {
+          sendJson(res, 400, {
+            error: `Expected exactly ${expectedSlices.length} revealed random slices, received ${sampleSet.body.samples.length}`,
+          });
+          return;
+        }
+
+        const artifactById = new Map(
+          (row.signedListing.body.artifacts ?? []).map((a) => [a.id, a]),
+        );
+        for (let i = 0; i < expectedSlices.length; i++) {
+          const expected = expectedSlices[i];
+          const revealed = sampleSet.body.samples[i];
+          if (
+            revealed.artifactId !== expected.artifactId ||
+            revealed.sliceIndex !== expected.sliceIndex
+          ) {
+            sendJson(res, 400, {
+              error: `Cherry-picking rejected at position ${i}: expected slice "${expected.artifactId}" (#${expected.sliceIndex}), got "${revealed.artifactId}" (#${revealed.sliceIndex})`,
+            });
+            return;
+          }
+          const artifact = artifactById.get(revealed.artifactId);
+          if (!artifact) {
+            sendJson(res, 400, { error: `Unknown artifact "${revealed.artifactId}"` });
+            return;
+          }
+          const expectedTag16 = computeItemTag16Hex(artifact.id, artifact.keySaltHex);
+          if (revealed.tag16Hex.toLowerCase() !== expectedTag16) {
+            sendJson(res, 400, {
+              error: `Random sample "${revealed.artifactId}" tag16Hex does not match committed artifact salt`,
+            });
+            return;
+          }
+          if (!/^[0-9a-f]{64}$/i.test(revealed.piSampleSha256)) {
+            sendJson(res, 400, {
+              error: `Random sample "${revealed.artifactId}" has invalid piSampleSha256`,
+            });
+            return;
+          }
+          const proofBytes = blobs.get(revealed.piSampleSha256.toLowerCase());
+          if (!proofBytes) {
+            sendJson(res, 400, {
+              error: `pi_sample proof blob ${revealed.piSampleSha256} must be uploaded to /api/blobs first`,
+            });
+            return;
+          }
+          const proofValid = await pqCrypto.verifySample({
+            hMasterHex: row.signedListing.body.masterKeyCommitment,
+            tag16Hex: expectedTag16,
+            kItemHex: revealed.kItemHex,
+            piSampleHex: proofBytes.toString('hex'),
+          });
+          if (!proofValid) {
+            sendJson(res, 400, {
+              error: `Random sample "${revealed.artifactId}" failed 2-block pi_sample ZK verification against h_master`,
+            });
+            return;
+          }
+        }
+
+        store.upsertRandomSampleSet(sampleSet);
+        sendJson(res, 201, {
+          listingId,
+          anchorBlock,
+          sampleSet,
+        });
         return;
       }
 
