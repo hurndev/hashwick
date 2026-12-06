@@ -1,8 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
   FileArchive,
-  FileText,
-  Music,
   Plus,
   Shuffle,
   Upload,
@@ -31,10 +29,7 @@ import {
 } from '../lib/sellerVault';
 import { bchWalletConnector, type ConnectedWalletState } from '../lib/walletConnector';
 import { wasmCrypto } from '../lib/wasmCrypto';
-import {
-  sliceCbzForRandomSampling,
-  sliceEpubForRandomSampling,
-} from '../lib/randomSampling';
+import { sliceFilesForRandomSampling } from '../lib/randomSampling';
 import { BackButton } from './BackButton';
 import { OrderFulfillmentFields } from './OrderFulfillmentFields';
 import { PublishSuccess } from './PublishSuccess';
@@ -185,7 +180,6 @@ export const PublishPage: React.FC<PublishPageProps> = ({
   const [randomSampleCount, setRandomSampleCount] = useState(3);
   const [spoilerWindowPercent, setSpoilerWindowPercent] = useState(85);
   const [coverFile, setCoverFile] = useState<File | null>(null);
-  const [previewFiles, setPreviewFiles] = useState<File[]>([]);
   const [submitted, setSubmitted] = useState(false);
   const [working, setWorking] = useState(false);
   const [workingLabel, setWorkingLabel] = useState(
@@ -267,21 +261,11 @@ export const PublishPage: React.FC<PublishPageProps> = ({
         ? 0
         : STOREFRONT_INFO.listingFeeBch;
 
-  const randomSamplingSupported =
-    selectedFiles.length === 1 &&
-    pricingMode !== 'free' &&
-    Boolean(selectedFile && /\.(epub|cbz)$/i.test(selectedFile.name));
+  const randomSamplingSupported = selectedFiles.length > 0 && pricingMode !== 'free';
 
   useEffect(() => {
     if (!randomSamplingSupported) setRandomSamplingEnabled(false);
   }, [randomSamplingSupported]);
-
-  const previewKindFor = (file: File) =>
-    file.type.startsWith('audio/')
-      ? 'audio'
-      : file.type === 'application/pdf'
-        ? 'PDF'
-        : 'file';
 
   const handlePublish = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -399,10 +383,10 @@ export const PublishPage: React.FC<PublishPageProps> = ({
       const fileName = selectedFile.name;
       const useRandomSampling = randomSamplingEnabled && randomSamplingSupported;
       if (randomSamplingEnabled && !randomSamplingSupported) {
-        throw new Error('Block-hash random sampling supports one paid EPUB or CBZ file per listing.');
+        throw new Error('Random sampling requires a paid listing with at least one file.');
       }
       if (useRandomSampling && (!liveMode || !connectedWallet)) {
-        throw new Error('Connect a BCH wallet to publish a randomly sampled EPUB or CBZ.');
+        throw new Error('Connect a BCH wallet to publish a randomly sampled listing.');
       }
 
       let publishFiles = selectedFiles.map((entry) => ({
@@ -414,12 +398,20 @@ export const PublishPage: React.FC<PublishPageProps> = ({
         provableSample: entry.provableSample,
       }));
       let randomSamplingSpec: Parameters<typeof prepareListingFromBrowserVault>[0]['randomSampling'] = null;
+      let randomSamplingSourceFiles:
+        | Array<{ filename: string; mimeType: string }>
+        | undefined;
       if (useRandomSampling) {
-        setWorkingLabel('Slicing container into verifiable pages…');
-        const bytes = new Uint8Array(await selectedFile.arrayBuffer());
-        const sliced = selectedFile.name.toLowerCase().endsWith('.epub')
-          ? await sliceEpubForRandomSampling(bytes, selectedFile.name)
-          : await sliceCbzForRandomSampling(bytes, selectedFile.name);
+        setWorkingLabel('Slicing files into verifiable slices…');
+        const sliced = await sliceFilesForRandomSampling(
+          await Promise.all(
+            selectedFiles.map(async (entry) => ({
+              filename: entry.file.name,
+              mimeType: entry.file.type || 'application/octet-stream',
+              bytes: new Uint8Array(await entry.file.arrayBuffer()),
+            })),
+          ),
+        );
         publishFiles = [
           ...sliced.slices.map((slice) => ({
             id: slice.id,
@@ -447,6 +439,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
           sampleCount: randomSampleCount,
           spoilerWindowPercent,
         };
+        randomSamplingSourceFiles = sliced.sourceFiles;
       }
 
       // Path 1: Browser Seller Vault + Connected BCH Wallet (WizardConnect / WalletConnect — zero :4789 bridge!)
@@ -457,13 +450,6 @@ export const PublishPage: React.FC<PublishPageProps> = ({
           creatorName: cleanCreatorName,
           payoutAddress: effectivePayout,
         });
-        const previewPayloads = await Promise.all(
-          previewFiles.map(async (file) => ({
-            title: file.name.replace(/\.[^.]+$/, '') || 'Free preview',
-            bytes: new Uint8Array(await file.arrayBuffer()),
-            mimeType: file.type || 'application/octet-stream',
-          })),
-        );
         const prepared = await prepareListingFromBrowserVault({
           vault,
           title: cleanTitle,
@@ -482,6 +468,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
           fileSource,
           files: publishFiles,
           randomSampling: randomSamplingSpec,
+          sourceFiles: randomSamplingSourceFiles,
           onEncryptionProgress: setEncryptionProgress,
           cover: coverFile
             ? {
@@ -489,7 +476,6 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                 mimeType: coverFile.type || 'image/jpeg',
               }
             : null,
-          previews: previewPayloads,
           payoutAddress: effectivePayout,
           creatorName: cleanCreatorName,
         });
@@ -551,13 +537,6 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                 contentBase64: bytesToBase64(new Uint8Array(await coverFile.arrayBuffer())),
               }
             : undefined,
-          previews: await Promise.all(
-            previewFiles.map(async (file) => ({
-              title: file.name.replace(/\.[^.]+$/, '') || 'Free preview',
-              mimeType: file.type || 'application/octet-stream',
-              contentBase64: bytesToBase64(new Uint8Array(await file.arrayBuffer())),
-            })),
-          ),
         });
         setLivePublish({
           listingId: res.listingId,
@@ -626,7 +605,6 @@ export const PublishPage: React.FC<PublishPageProps> = ({
     setRandomSampleCount(3);
     setSpoilerWindowPercent(85);
     setCoverFile(null);
-    setPreviewFiles([]);
     setLivePublish(null);
     setPublishError(null);
     setSubmitted(false);
@@ -984,7 +962,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                             {formatFileSize(entry.file.size)}
                           </span>
                         </div>
-                        {selectedFiles.length > 1 && pricingMode !== 'free' && (
+                        {selectedFiles.length > 1 && pricingMode !== 'free' && !randomSamplingEnabled && (
                           <label
                             className="inline-flex items-center gap-1.5 text-sm font-medium text-[var(--hw-ink-muted)] cursor-pointer shrink-0"
                             title="Let buyers verify and open this file as a free preview before paying"
@@ -1041,7 +1019,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                         Random free previews
                       </span>
                       <span className="block text-sm leading-relaxed text-[var(--hw-ink-muted)]">
-                        A confirmed Bitcoin Cash block chooses {selectedFile?.name.toLowerCase().endsWith('.epub') ? 'book excerpts' : 'comic pages'} for buyers to preview, so they cannot be cherry-picked.
+                        A confirmed Bitcoin Cash block chooses slices across your files for buyers to inspect before paying, so previews cannot be cherry-picked. Text and images preview inline; other formats are revealed as verifiable binary slices.
                       </span>
                     </span>
                   </label>
@@ -1070,7 +1048,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                         />
                       </label>
                       <p className="sm:col-span-2 text-sm text-[var(--hw-ink-faint)]">
-                        Use 100% to include the whole work, or a lower amount to avoid spoilers. Keep the Seller Dashboard open after publishing to finish the previews.
+                        Use 100% to include the whole package, or a lower amount to avoid spoilers. Keep the Seller Dashboard open after publishing to finish the previews.
                       </p>
                     </div>
                   )}
@@ -1084,10 +1062,10 @@ export const PublishPage: React.FC<PublishPageProps> = ({
             <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-6 space-y-5">
               <div className="space-y-1">
                 <h2 className="text-sm font-semibold text-[var(--hw-ink)]">
-                  Cover art &amp; previews
+                  Cover art
                 </h2>
                 <p className="text-sm text-[var(--hw-ink-muted)] leading-relaxed">
-                  Optional images, audio, or PDFs that buyers can see before purchasing.
+                  Optional image buyers see in the catalog.
                 </p>
               </div>
 
@@ -1119,69 +1097,8 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                     </button>
                   )}
                 </div>
-
-                <div className="space-y-2">
-                  <label className="block text-sm font-medium text-[var(--hw-ink-muted)]">
-                    Free preview files
-                  </label>
-                  <label className="flex items-center gap-2.5 rounded-xl border border-dashed border-[var(--hw-border-strong)] bg-[var(--hw-surface-subtle)]/60 px-4 py-2.5 text-sm text-[var(--hw-ink-muted)] cursor-pointer hover:border-[var(--hw-accent)]">
-                    <Upload className="h-4 w-4 text-[var(--hw-accent)] shrink-0" />
-                    <span className="truncate">
-                      {previewFiles.length === 0
-                        ? 'Choose audio or PDF files…'
-                        : `${previewFiles.length} preview${previewFiles.length === 1 ? '' : 's'} selected`}
-                    </span>
-                    <input
-                      type="file"
-                      accept="audio/*,application/pdf"
-                      multiple
-                      className="hidden"
-                      onChange={(e) => {
-                        const files = Array.from(e.target.files ?? []);
-                        setPreviewFiles((current) =>
-                          [...current, ...files].slice(0, 8),
-                        );
-                        e.target.value = '';
-                      }}
-                    />
-                  </label>
-                </div>
               </div>
 
-              {previewFiles.length > 0 && (
-                <div className="space-y-2">
-                  {previewFiles.map((file, index) => {
-                    const kind = previewKindFor(file);
-                    const Icon = kind === 'audio' ? Music : FileText;
-                    return (
-                      <div
-                        key={`${file.name}-${index}`}
-                        className="flex items-center justify-between gap-3 rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-3.5 py-2.5"
-                      >
-                        <div className="flex min-w-0 items-center gap-2.5 text-sm text-[var(--hw-ink)]">
-                          <Icon className="h-4 w-4 shrink-0 text-[var(--hw-accent)]" />
-                          <span className="truncate font-medium">{file.name}</span>
-                          <span className="font-mono-code text-[var(--hw-ink-faint)] shrink-0">
-                            {formatFileSize(file.size)}
-                          </span>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setPreviewFiles((current) =>
-                              current.filter((_, itemIndex) => itemIndex !== index),
-                            )
-                          }
-                          className="rounded-lg p-1 text-[var(--hw-ink-muted)] hover:text-[var(--hw-warning)] cursor-pointer"
-                          aria-label={`Remove ${file.name}`}
-                        >
-                          <X className="h-4 w-4" />
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
             </div>
             )}
 
