@@ -171,7 +171,7 @@ Hashwick also supports:
 - Additional HTTPS and Arweave hosting mirrors with automatic fallback and resumable downloads.
 - Hand-selected previews cryptographically proven to belong to the committed package.
 - Optional BCH block-hash random samples from the work for sale.
-- Portable encrypted purchase backups protected by a 12-word recovery phrase, plus individual receipt files.
+- Portable encrypted purchase backups in a single password-protected file, plus individual receipt files.
 - Additional-copy purchases without repeating the original escrow after the buyer already owns the master key.
 
 These features use the same self-custodial model: the storefront does not take custody of buyer funds, seller files, or plaintext purchase keys.
@@ -210,7 +210,7 @@ The buyer does not need anyone's approval. After the escrow's agreed block timeo
 
 ### What if I refresh or lose my browser data?
 
-A refresh is fine: active purchases are restored from the local buyer vault. For device loss or cleared browser data, the buyer should create a 12-word recovery phrase and back up purchases, or save individual receipt files. Files already downloaded and decrypted are not affected.
+A refresh is fine: active purchases are restored from the local buyer vault. For device loss or cleared browser data, the buyer should download an encrypted backup file protected by a password, or save individual receipt files. Files already downloaded and decrypted are not affected.
 
 ### What fees am I paying?
 

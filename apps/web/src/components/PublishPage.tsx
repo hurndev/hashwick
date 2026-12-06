@@ -64,7 +64,6 @@ interface PublishDraft {
   payoutAddress: string;
   category: Exclude<Category, 'All'>;
   autoSpeed: 'instant' | 'next-block';
-  manualTypicalWait: string;
   maxRefundHours: string;
   fileName?: string;
 }
@@ -83,8 +82,6 @@ function loadPublishDraft(): PublishDraft | null {
       payoutAddress: typeof draft.payoutAddress === 'string' ? draft.payoutAddress : '',
       category: draft.category as Exclude<Category, 'All'>,
       autoSpeed: draft.autoSpeed === 'next-block' ? 'next-block' : 'instant',
-      manualTypicalWait:
-        typeof draft.manualTypicalWait === 'string' ? draft.manualTypicalWait : '',
       maxRefundHours:
         typeof draft.maxRefundHours === 'string' ? draft.maxRefundHours : '48',
       ...(typeof draft.fileName === 'string' ? { fileName: draft.fileName } : {}),
@@ -173,7 +170,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
       : (initialDraft?.autoSpeed ?? 'instant'),
   );
   const [manualTypicalWait, setManualTypicalWait] = useState(
-    editBody?.fulfillment.typicalWaitLabel ?? initialDraft?.manualTypicalWait ?? '',
+    editBody?.fulfillment.typicalWaitLabel ?? '',
   );
   const [maxRefundHours, setMaxRefundHours] = useState(() =>
     editBody
@@ -237,7 +234,6 @@ export const PublishPage: React.FC<PublishPageProps> = ({
       payoutAddress,
       category,
       autoSpeed,
-      manualTypicalWait,
       maxRefundHours,
       ...(selectedFile ? { fileName: selectedFile.name } : {}),
     };
@@ -254,7 +250,6 @@ export const PublishPage: React.FC<PublishPageProps> = ({
     payoutAddress,
     category,
     autoSpeed,
-    manualTypicalWait,
     maxRefundHours,
     selectedFile,
     submitted,
@@ -354,7 +349,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
             allowPayWhatYouWant: !isFreeRelease && allowPayWhatYouWant,
             pricing: pricingSpec,
             autoSpeed,
-            typicalWaitLabel: manualTypicalWait,
+            typicalWaitLabel: isFreeRelease ? 'Free download' : manualTypicalWait,
             refundTimeoutBlocks: effectiveRefundTimeoutBlocks,
           },
         });
@@ -481,7 +476,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
           pricing: pricingSpec,
           extraMirrors,
           autoSpeed,
-          typicalWaitLabel: manualTypicalWait,
+          typicalWaitLabel: isFreeRelease ? 'Free download' : manualTypicalWait,
           refundTimeoutBlocks: effectiveRefundTimeoutBlocks,
           fileName,
           fileSource,
@@ -546,7 +541,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
           category,
           priceSats,
           autoSpeed,
-          typicalWaitLabel: manualTypicalWait,
+          typicalWaitLabel: isFreeRelease ? 'Free download' : manualTypicalWait,
           refundTimeoutBlocks: effectiveRefundTimeoutBlocks,
           fileName,
           fileContentBase64: bin,
@@ -1150,9 +1145,6 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                       }}
                     />
                   </label>
-                  <p className="text-sm text-[var(--hw-ink-faint)]">
-                    Up to 8 files. Audio previews play inline; PDFs open in a new tab.
-                  </p>
                 </div>
               </div>
 

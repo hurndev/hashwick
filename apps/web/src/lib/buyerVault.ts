@@ -507,6 +507,126 @@ export async function importHashwickReceiptAsync(
   return importRecoveryReceiptJson(rawText);
 }
 
+const BUYER_BACKUP_SCHEMA = 'hashwick.buyer-backup.v1';
+const ENCRYPTED_BUYER_BACKUP_SCHEMA = 'hashwick.buyer-backup.encrypted.v1';
+
+/** Export the complete purchase vault as one password-encrypted downloadable file. */
+export async function exportBuyerVaultBackupAsync(
+  passphrase: string,
+): Promise<{ payload: string; swapCount: number }> {
+  if (!passphrase.trim()) throw new Error('Choose a password for the backup.');
+  const vault = loadBuyerVault();
+  const plaintext = new TextEncoder().encode(
+    JSON.stringify({ schema: BUYER_BACKUP_SCHEMA, vault }),
+  );
+  const salt = new Uint8Array(16);
+  const iv = new Uint8Array(12);
+  crypto.getRandomValues(salt);
+  crypto.getRandomValues(iv);
+  const key = await derivePassphraseAesKey(passphrase, salt);
+  const ciphertext = new Uint8Array(
+    await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, plaintext),
+  );
+  return {
+    payload: JSON.stringify(
+      {
+        schema: ENCRYPTED_BUYER_BACKUP_SCHEMA,
+        kdf: 'PBKDF2-SHA256',
+        iterations: RECEIPT_PBKDF2_ITERATIONS,
+        saltHex: bytesToHex(salt),
+        ivHex: bytesToHex(iv),
+        ciphertextHex: bytesToHex(ciphertext),
+      },
+      null,
+      2,
+    ),
+    swapCount: vault.swaps.length,
+  };
+}
+
+/** Decrypt and merge a whole-vault backup without deleting purchases already on this device. */
+export async function importBuyerVaultBackupAsync(
+  rawText: string,
+  passphrase: string,
+): Promise<{ vault: BuyerVault; importedCount: number }> {
+  if (!passphrase.trim()) throw new Error('Enter the password used for this backup.');
+  let envelope: {
+    schema?: string;
+    saltHex?: string;
+    ivHex?: string;
+    ciphertextHex?: string;
+  };
+  try {
+    envelope = JSON.parse(rawText) as typeof envelope;
+  } catch {
+    throw new Error('This is not a valid Hashwick purchase backup.');
+  }
+  if (
+    envelope.schema !== ENCRYPTED_BUYER_BACKUP_SCHEMA ||
+    !envelope.saltHex ||
+    !envelope.ivHex ||
+    !envelope.ciphertextHex
+  ) {
+    throw new Error('This is not a valid encrypted Hashwick purchase backup.');
+  }
+
+  let backup: { schema?: string; vault?: BuyerVault };
+  try {
+    const key = await derivePassphraseAesKey(passphrase, hexToBytes(envelope.saltHex));
+    const iv = hexToBytes(envelope.ivHex);
+    const ciphertext = hexToBytes(envelope.ciphertextHex);
+    const plaintext = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: new Uint8Array(iv) },
+      key,
+      new Uint8Array(ciphertext),
+    );
+    backup = JSON.parse(new TextDecoder().decode(plaintext)) as typeof backup;
+  } catch {
+    throw new Error('Incorrect password or corrupted purchase backup.');
+  }
+
+  const restored = backup.vault;
+  if (
+    backup.schema !== BUYER_BACKUP_SCHEMA ||
+    restored?.version !== 1 ||
+    !/^[0-9a-f]{64}$/i.test(restored.seedHex) ||
+    !Array.isArray(restored.swaps) ||
+    restored.swaps.some(
+      (swap) =>
+        !swap ||
+        typeof swap.id !== 'string' ||
+        typeof swap.listingId !== 'string' ||
+        typeof swap.status !== 'string',
+    )
+  ) {
+    throw new Error('The purchase backup is malformed.');
+  }
+
+  const current = loadBuyerVault();
+  const currentIds = new Set(current.swaps.map((swap) => swap.id));
+  const byId = new Map<string, StoredBuyerSwap>();
+  for (const swap of [...restored.swaps, ...current.swaps]) {
+    const previous = byId.get(swap.id);
+    if (!previous || Date.parse(swap.updatedAt) > Date.parse(previous.updatedAt)) {
+      byId.set(swap.id, swap);
+    }
+  }
+  const merged: BuyerVault = {
+    version: 1,
+    seedHex: restored.seedHex,
+    ...(restored.mnemonic ? { mnemonic: restored.mnemonic } : {}),
+    defaultRefundAddress: current.defaultRefundAddress || restored.defaultRefundAddress || '',
+    swaps: [...byId.values()]
+      .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
+      .slice(0, 50),
+  };
+  saveBuyerVault(merged);
+  return {
+    vault: merged,
+    importedCount: restored.swaps.filter((swap) => !currentIds.has(swap.id)).length,
+  };
+}
+
 async function sha256Bytes(parts: Uint8Array[]): Promise<Uint8Array> {
   let total = 0;
   for (const p of parts) total += p.length;

@@ -202,7 +202,7 @@ export const AboutPage: React.FC<AboutPageProps> = ({
             {
               question: 'What if I refresh or lose my browser data?',
               answer:
-                'A refresh is fine: active purchases are restored from the local buyer vault. For device loss or cleared browser data, create a 12-word recovery phrase and back up your purchases, or save individual receipt files. Files you already downloaded and decrypted are not affected.',
+                'A refresh is fine: active purchases are restored from the local buyer vault. For device loss or cleared browser data, download an encrypted backup file protected by your password, or save individual receipt files. Files you already downloaded and decrypted are not affected.',
             },
             {
               question: 'What fees am I paying?',

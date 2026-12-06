@@ -107,7 +107,7 @@ export const OrderFulfillmentFields: React.FC<OrderFulfillmentFieldsProps> = ({
               onChange={(event) => onManualTypicalWaitChange(event.target.value)}
               className="hw-input w-full rounded-xl px-3.5 py-2.5 text-sm"
             >
-              <option value="" disabled>Select your usual reply time</option>
+              <option value="">Select your usual reply time</option>
               {manualTypicalWait && !MANUAL_WAIT_OPTIONS.some((opt) => opt.value === manualTypicalWait) && (
                 <option value={manualTypicalWait}>Usually {manualTypicalWait}</option>
               )}
@@ -142,10 +142,6 @@ export const OrderFulfillmentFields: React.FC<OrderFulfillmentFieldsProps> = ({
           </div>
         </div>
 
-        <p className="text-sm text-[var(--hw-ink-faint)]">
-          Applies to offline manual and 1-conf orders. 0-conf orders always use a 2-block (~20 min)
-          timeout.
-        </p>
       </div>
     </div>
   );

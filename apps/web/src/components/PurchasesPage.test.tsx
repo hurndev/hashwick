@@ -10,22 +10,24 @@ const mocks = vi.hoisted(() => ({
     swaps: [],
     mnemonic: undefined as string | undefined,
   },
-  generateBuyerRecoveryMnemonic: vi.fn(),
-  pushEncryptedBuyerLibrary: vi.fn(),
-  pullEncryptedBuyerLibrary: vi.fn(),
+  exportBuyerVaultBackupAsync: vi.fn(),
+  importBuyerVaultBackupAsync: vi.fn(),
 }));
 
 vi.mock('../lib/buyerVault', () => ({
   loadBuyerVault: vi.fn(() => mocks.vault),
-  generateBuyerRecoveryMnemonic: mocks.generateBuyerRecoveryMnemonic,
-  pushEncryptedBuyerLibrary: mocks.pushEncryptedBuyerLibrary,
-  pullEncryptedBuyerLibrary: mocks.pullEncryptedBuyerLibrary,
-  restoreBuyerVaultFromMnemonic: vi.fn(),
+  exportBuyerVaultBackupAsync: mocks.exportBuyerVaultBackupAsync,
+  importBuyerVaultBackupAsync: mocks.importBuyerVaultBackupAsync,
   exportHashwickReceiptAsync: vi.fn(),
   importHashwickReceiptAsync: vi.fn(),
   removeBuyerSwap: vi.fn(),
   setDefaultRefundAddress: vi.fn(() => mocks.vault),
   upsertBuyerSwap: vi.fn(),
+}));
+
+vi.mock('../lib/download', () => ({
+  downloadJsonFile: vi.fn(),
+  downloadBlob: vi.fn(),
 }));
 
 function renderPurchases() {
@@ -47,44 +49,45 @@ describe('PurchasesPage backups', () => {
     vi.clearAllMocks();
   });
 
-  it('starts with one clear recovery action', async () => {
-    mocks.generateBuyerRecoveryMnemonic.mockImplementation(async () => ({
-      ...mocks.vault,
-      mnemonic: 'one two three four five six seven eight nine ten eleven twelve',
-    }));
+  it('starts with a single password and two backup actions', () => {
     renderPurchases();
 
-    expect(screen.getByRole('button', { name: 'Create recovery phrase' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Back up purchases' })).toBeDisabled();
-    expect(screen.queryByText('Push sync')).not.toBeInTheDocument();
-    expect(screen.queryByText('Pull sync')).not.toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole('button', { name: 'Create recovery phrase' }));
-    expect(await screen.findByText('Recovery phrase created')).toBeInTheDocument();
+    expect(screen.getByLabelText('Backup password')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Download backup' })).toBeDisabled();
+    expect(screen.getByText('Restore backup')).toBeInTheDocument();
+    expect(screen.queryByText(/recovery phrase/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/push|pull|sync slot/i)).not.toBeInTheDocument();
   });
 
-  it('reveals the phrase and keeps advanced restore options out of the way', () => {
-    mocks.vault.mnemonic = 'one two three four five six seven eight nine ten eleven twelve';
+  it('downloads a password-encrypted backup', async () => {
+    mocks.exportBuyerVaultBackupAsync.mockResolvedValue({ payload: '{}', swapCount: 2 });
     renderPurchases();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Show' }));
-    expect(screen.getByText(mocks.vault.mnemonic)).toBeVisible();
+    fireEvent.change(screen.getByLabelText('Backup password'), {
+      target: { value: 'correct horse battery' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Download backup' }));
 
-    expect(screen.queryByLabelText('Your 12-word recovery phrase')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Restore on this device' }));
-    expect(screen.getByLabelText('Your 12-word recovery phrase')).toBeVisible();
-    expect(screen.getByRole('button', { name: 'Restore purchases' })).toBeEnabled();
+    await waitFor(() => expect(mocks.exportBuyerVaultBackupAsync).toHaveBeenCalledWith('correct horse battery'));
+    expect(await screen.findByText(/Backup downloaded \(2 purchases\)/)).toBeInTheDocument();
   });
 
-  it('backs up purchases with a plain-language confirmation', async () => {
-    mocks.vault.mnemonic = 'one two three four five six seven eight nine ten eleven twelve';
-    mocks.pushEncryptedBuyerLibrary.mockResolvedValue({ swapCount: 2, slotId: 'private-slot' });
+  it('restores purchases from a backup file without exposing merge details', async () => {
+    mocks.importBuyerVaultBackupAsync.mockResolvedValue({ vault: mocks.vault, importedCount: 3 });
     renderPurchases();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Back up purchases' }));
+    fireEvent.change(screen.getByLabelText('Backup password'), {
+      target: { value: 'correct horse battery' },
+    });
+    const input = screen.getByLabelText(/Restore backup/i);
+    expect(input).not.toBeNull();
+    const file = new File(['{}'], 'hashwick-purchases.hashwick-backup');
+    Object.defineProperty(file, 'text', { value: async () => '{}' });
+    fireEvent.change(input, { target: { files: [file] } });
 
-    await waitFor(() => expect(mocks.pushEncryptedBuyerLibrary).toHaveBeenCalledOnce());
-    expect(await screen.findByText(/Backed up 2 purchases/)).toBeInTheDocument();
-    expect(screen.queryByText(/private-slot/)).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(mocks.importBuyerVaultBackupAsync).toHaveBeenCalledWith('{}', 'correct horse battery'),
+    );
+    expect(await screen.findByText(/Restored 3 purchases/)).toBeInTheDocument();
   });
 });

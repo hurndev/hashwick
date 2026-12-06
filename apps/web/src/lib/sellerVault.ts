@@ -1106,7 +1106,7 @@ export async function prepareListingFromBrowserVault(params: {
     fulfillment: {
       mode: params.autoSpeed,
       daemonEndpoint: null,
-      typicalWaitLabel: params.typicalWaitLabel || '~6 hours',
+      typicalWaitLabel: params.typicalWaitLabel,
       refundTimeoutBlocks: params.refundTimeoutBlocks,
     },
     masterKeyCommitment: hMasterHex,
