@@ -223,6 +223,7 @@ export async function startIndexerServer(
   const staleRequestCleanup = setInterval(() => {
     const cutoff = new Date(Date.now() - staleRequestTtlMs).toISOString();
     store.expireStaleRequests(cutoff);
+    store.expireExpiredInstantRequests();
   }, 60_000);
   staleRequestCleanup.unref();
 
@@ -1086,7 +1087,7 @@ export async function startIndexerServer(
         return;
       }
 
-      // 9. Proof-of-Purchase gated defect reports
+      // 9. Buyer-verified defect reports
       if (req.method === 'POST' && path === '/api/reports') {
         const raw = await readBody(req, 128 * 1024);
         const report = JSON.parse(raw.toString('utf8')) as ProofOfPurchaseReport;
@@ -1096,7 +1097,7 @@ export async function startIndexerServer(
           !report.buyerBchPubkeyHex ||
           !report.buyerSignatureHex
         ) {
-          sendJson(res, 400, { error: 'Incomplete Proof-of-Purchase defect report' });
+          sendJson(res, 400, { error: 'Incomplete defect report' });
           return;
         }
         try {
@@ -1105,7 +1106,7 @@ export async function startIndexerServer(
           const msg = err instanceof Error ? err.message : String(err);
           if (msg.includes('UNIQUE')) {
             sendJson(res, 409, {
-              error: 'A Proof-of-Purchase defect report already exists for this escrow.',
+              error: 'A defect report already exists for this purchase.',
             });
             return;
           }

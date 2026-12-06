@@ -753,6 +753,43 @@ class BchWalletConnector {
     return this.signPreparedWalletTransaction(prepared, params.onSigned);
   }
 
+  /** Direct payment straight to a creator's payoutAddress (no escrow contract). */
+  async sendDirectPaymentWithConnectedWallet(params: {
+    recipientAddress: string;
+    amountSats: number;
+    memoLabel: string;
+  }): Promise<{ txid: string; signedTransaction: string }> {
+    let utxos: Awaited<ReturnType<BchWalletConnector['resolveWalletUtxos']>>['utxos'];
+    let changeAddress: string;
+    try {
+      ({ utxos, changeAddress } = await this.resolveWalletUtxos());
+    } catch (err) {
+      throw friendlyWalletError(err, 'reading your wallet balance');
+    }
+    if (utxos.length === 0) {
+      throw new Error(
+        'No spendable BCH coins were found for your wallet. Fund the connected address or scan the QR code.',
+      );
+    }
+
+    const wcTx = buildUnsignedFundWcTx({
+      walletAddress: changeAddress,
+      walletUtxos: utxos,
+      escrowAddress: params.recipientAddress,
+      amountSats: params.amountSats,
+      listingTitle: params.memoLabel,
+    });
+    wcTx.userPrompt = `Tip ${params.memoLabel} (${(params.amountSats / 1e8).toFixed(6)} BCH)`;
+
+    const inputPaths: [number, PathName, number][] = wcTx.transaction.inputs.map((inp, i) => {
+      const txidHex = binToHex(inp.outpointTransactionHash);
+      const match = utxos.find((u) => u.txid === txidHex && u.vout === inp.outpointIndex);
+      return [i, match?.pathName ?? 'receive', match?.pathIndex ?? 0];
+    });
+
+    return this.signAndBroadcastWcTx(wcTx, inputPaths);
+  }
+
   /** Seller Publish: sign & broadcast `OP_RETURN "HWK1"` anchor + storefront fee from connected BCH wallet. */
   async anchorListingWithConnectedWallet(params: {
     creatorIdPrefixHex: string;

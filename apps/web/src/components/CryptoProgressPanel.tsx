@@ -73,11 +73,11 @@ export const CryptoProgressPanel: React.FC<CryptoProgressPanelProps> = ({
         })}
       </div>
 
-      <p className="text-sm text-[var(--hw-ink-muted)]">
-        {phase === 'encrypt'
-          ? 'Only one authenticated chunk is held in memory. Your master key never leaves this browser.'
-          : 'Each chunk is authenticated before it is written. A tampered or truncated archive will stop immediately.'}
-      </p>
+      {phase === 'encrypt' && (
+        <p className="text-sm text-[var(--hw-ink-muted)]">
+          Your master key never leaves this browser.
+        </p>
+      )}
     </div>
   );
 };

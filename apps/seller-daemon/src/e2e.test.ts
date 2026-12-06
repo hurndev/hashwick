@@ -101,7 +101,7 @@ test('END-TO-END: Outbound-only lightweight seller server (zero port forwarding)
     ).json()) as { sha256: string; sizeBytes: number };
     assert.equal(blobRes.sha256, enc.ciphertext_sha256);
 
-    const listingId = 'amber-telemetry-outbound';
+    const listingId = 'test-release-outbound';
     const priceSats = 22_000;
     sellerStore.upsertCatalogItem({
       listingId,
@@ -121,16 +121,16 @@ test('END-TO-END: Outbound-only lightweight seller server (zero port forwarding)
       revision: 1,
       status: 'active',
       creatorId: creatorId.creator_id,
-      creatorName: 'Kestrel Tape Lab',
-      verifiedDomain: 'kestrel.audio',
+      creatorName: 'Test Seller',
+      verifiedDomain: 'seller.test',
       sellerBchPubkeyHex: sellerHotKey.publicKeyHex,
       payoutAddress: sellerColdPayout.p2pkhAddress,
-      title: 'Amber Telemetry',
-      subtitle: 'Nine analog synth studies.',
+      title: 'Test Release',
+      subtitle: 'A test release.',
       description: 'DRM-free 24-bit FLAC release.',
       category: 'Music',
       formatSummary: 'FLAC',
-      contents: ['01. Cold Filament.flac'],
+      contents: ['track.flac'],
       priceSats,
       fulfillment: {
         mode: 'instant',

@@ -65,6 +65,7 @@ interface ImportedOutboundBundle {
 
 const indexerUrl = process.env.HASHWICK_INDEXER_URL ?? 'http://127.0.0.1:4787';
 const network: BchNetwork = process.env.HASHWICK_NETWORK === 'mainnet' ? 'mainnet' : 'chipnet';
+const electrumHost = process.env.HASHWICK_ELECTRUM_HOST?.trim();
 const defaultMode = process.env.HASHWICK_DELIVERY_MODE === 'next-block' ? 'next-block' : 'instant';
 const dataDir = resolve(process.env.HASHWICK_DATA_DIR ?? `./data/daemon-${network}`);
 const configPath = resolve(dataDir, 'seller-keys.json');
@@ -196,7 +197,10 @@ async function loadSellerConfig(): Promise<LoadedSellerConfig> {
 async function main() {
   const loaded = await loadSellerConfig();
   const cfg = loaded.cfg;
-  const provider = new ElectrumNetworkProvider(network);
+  const provider = new ElectrumNetworkProvider(
+    network,
+    electrumHost ? { hostname: electrumHost } : {},
+  );
   const sellerHot = keypairFromPrivateKey(Buffer.from(cfg.sellerHotPrivKeyHex, 'hex'), network);
   const electrumClient: ZeroConfElectrumClient = {
     async request(method: string, ...params: unknown[]) {

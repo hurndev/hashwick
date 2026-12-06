@@ -130,6 +130,16 @@ test('instant requests require live presence and enforce their short refund term
     const manual = ((await manualRes.json()) as { request: PurchaseRequestRecord }).request;
     assert.equal(manual.purchaseMode, 'manual');
     assert.equal(manual.offerDeadlineAt, null);
+
+    // Abandoned Instant requests must expire without touching funded escrows or Manual requests.
+    const abandonedRes = await createRequest(indexer, 'instant');
+    assert.equal(abandonedRes.status, 201);
+    const abandoned = ((await abandonedRes.json()) as { request: PurchaseRequestRecord }).request;
+    const expired = indexer.store.expireExpiredInstantRequests(-60_000);
+    assert.ok(expired >= 1);
+    assert.equal(indexer.store.getPurchaseRequest(abandoned.requestId)?.status, 'cancelled');
+    assert.equal(indexer.store.getPurchaseRequest(instant.requestId)?.status, 'funded');
+    assert.equal(indexer.store.getPurchaseRequest(manual.requestId)?.status, 'requested');
   } finally {
     await indexer.close();
     rmSync(workDir, { recursive: true, force: true });

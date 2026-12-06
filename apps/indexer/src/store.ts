@@ -401,6 +401,23 @@ export class IndexerStore {
     return Number(result.changes);
   }
 
+  /** Expire Instant requests whose sealed-offer window closed without funding. */
+  expireExpiredInstantRequests(graceMs = 120_000): number {
+    const cutoff = new Date(Date.now() - graceMs).toISOString();
+    const now = new Date().toISOString();
+    const result = this.db
+      .prepare(
+        `UPDATE purchase_requests
+         SET status = 'cancelled', status_note = 'Instant offer window expired', updated_at = ?
+         WHERE purchase_mode = 'instant'
+           AND status IN ('requested', 'offered')
+           AND offer_deadline_at IS NOT NULL
+           AND offer_deadline_at < ?`,
+      )
+      .run(now, cutoff);
+    return Number(result.changes);
+  }
+
   markRequestFunded(
     requestId: string,
     params: {
@@ -486,7 +503,7 @@ export class IndexerStore {
     return Number(row?.cnt ?? 0);
   }
 
-  // --- Proof-of-Purchase Defect Reports ---
+  // --- Buyer-verified defect reports ---
 
   countDefectReports(listingId: string): number {
     const row = this.db

@@ -1,13 +1,13 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle,
-  ArrowLeft,
   Flag,
   Loader2,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
 } from 'lucide-react';
+import { BackButton } from './BackButton';
 import {
   fetchAdminListingsLive,
   fetchDefectReportsLive,
@@ -84,13 +84,7 @@ export const ModerationPage: React.FC<ModerationPageProps> = ({
     <div className="space-y-8">
       <div className="flex flex-wrap items-end justify-between gap-4 border-b border-[var(--hw-border)] pb-6">
         <div className="space-y-3">
-          <button
-            onClick={onBack}
-            className="inline-flex items-center gap-2 rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface)] px-3.5 py-2 text-sm font-medium text-[var(--hw-ink)] transition-colors hover:border-[var(--hw-border-strong)] cursor-pointer"
-          >
-            <ArrowLeft className="h-4 w-4" />
-            Back
-          </button>
+          <BackButton onClick={onBack} />
           <div>
             <h1 className="font-wordmark text-2xl font-bold tracking-[-0.025em] text-[var(--hw-ink)] sm:text-3xl">
               Moderation
@@ -110,7 +104,7 @@ export const ModerationPage: React.FC<ModerationPageProps> = ({
         </button>
       </div>
 
-      <div className="flex items-center gap-2 overflow-x-auto pb-1">
+      <div className="flex flex-wrap items-center gap-2">
         <button
           onClick={() => setActiveTab('listings')}
           className={`inline-flex items-center gap-2 whitespace-nowrap rounded-xl px-4 py-2.5 text-sm font-semibold transition-colors cursor-pointer ${

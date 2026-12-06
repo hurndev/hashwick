@@ -14,7 +14,7 @@ See [ARCHITECTURE.md](./ARCHITECTURE.md) for the full protocol specification.
 * `crates/hashwick-cli` — Native JSON-over-stdio bridge (`hashwick-crypto-cli`) used by Node services.
 * `packages/protocol` — Canonical schemas, `ML-DSA-65` revision model, `HWK1` `OP_RETURN` anchor codec, and Node `pqCrypto` client.
 * `packages/contracts` — CashScript `HashLockEscrow` (`OP_SHA256` + BIP68 CSV timeout refund), `OP_RETURN` anchor + storefront fee tx builder, on-chain preimage extractor, and Electrum/Fulcrum 0-conf DSProof checker.
-* `apps/indexer` — SQLite storefront indexer, configurable submission-fee verifier, moderation approval queue, content-addressed HTTP blob store, manual offer pool, and Proof-of-Purchase defect reports.
+* `apps/indexer` — SQLite storefront indexer, configurable submission-fee verifier, moderation approval queue, content-addressed HTTP blob store, manual offer pool, and buyer-verified defect reports.
 * `apps/seller-daemon` — Standalone automated seller server package (`@hashwick/seller`) that imports a browser Seller Vault or outbound bundle, then claims escrows directly to the seller's cold payout address.
 * `apps/web` — Interactive React/Vite storefront powered by `hashwick.wasm`.
 

@@ -1,0 +1,229 @@
+import React, { useEffect, useState } from 'react';
+import {
+  ChevronDown,
+  ChevronUp,
+  Download,
+  Lock,
+  Pause,
+  Play,
+  ShieldCheck,
+} from 'lucide-react';
+import type { Listing } from '../data/catalog';
+import { CopyableHash } from './CopyableHash';
+
+function formatPreviewBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export const ListingAbout: React.FC<{ listing: Listing }> = ({ listing }) => {
+  const [showProofs, setShowProofs] = useState(false);
+  const [playingTrack, setPlayingTrack] = useState<number | null>(null);
+  const [trackProgress, setTrackProgress] = useState(0);
+
+  useEffect(() => {
+    if (playingTrack === null) return;
+    const timer = window.setInterval(() => {
+      setTrackProgress((previous) => (previous >= 100 ? 0 : previous + 2));
+    }, 180);
+    return () => window.clearInterval(timer);
+  }, [playingTrack]);
+
+  return (
+    <div className="space-y-6">
+          {/* About This Release */}
+          <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-6 space-y-4">
+            <h3 className="text-sm font-semibold uppercase tracking-[0.08em] text-[var(--hw-ink-faint)]">
+              About
+            </h3>
+            <p className="text-sm sm:text-[15px] leading-relaxed text-[var(--hw-ink-muted)]">
+              {listing.description}
+            </p>
+
+            {listing.previewMedia && listing.previewMedia.length > 0 && (
+              <div className="rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface-subtle)]/60 p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-sm font-semibold uppercase tracking-[0.08em] text-[var(--hw-ink-faint)]">
+                    Free previews
+                  </span>
+                  <span className="text-sm text-[var(--hw-ink-faint)]">
+                    Included in the signed listing · SHA-256 verified
+                  </span>
+                </div>
+                {listing.previewMedia.map((preview) => (
+                  <div
+                    key={`${preview.title}-${preview.source.sha256}`}
+                    className="rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] p-3.5 space-y-2.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-sm font-semibold text-[var(--hw-ink)]">
+                        {preview.title}
+                      </span>
+                      <span className="font-mono-code text-sm text-[var(--hw-ink-faint)]">
+                        {formatPreviewBytes(preview.source.sizeBytes)} ·{' '}
+                        {preview.source.mimeType}
+                      </span>
+                    </div>
+                    {preview.kind === 'audio' && preview.source.url && (
+                      <audio controls preload="metadata" src={preview.source.url} className="w-full">
+                        <track kind="captions" />
+                      </audio>
+                    )}
+                    {preview.kind === 'pdf' && preview.source.url && (
+                      <a
+                        href={preview.source.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-sm font-semibold border border-[var(--hw-border-strong)] bg-[var(--hw-surface)] text-[var(--hw-ink)] hover:border-[var(--hw-accent)]"
+                      >
+                        <Download className="h-4 w-4 text-[var(--hw-accent)]" />
+                        Open free PDF preview
+                      </a>
+                    )}
+                    {preview.kind === 'other' && preview.source.url && (
+                      <a
+                        href={preview.source.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-2 text-sm font-medium text-[var(--hw-accent)] hover:underline"
+                      >
+                        <Download className="h-4 w-4" />
+                        Open preview
+                      </a>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {listing.previewTracks && (
+              <div className="rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface-subtle)]/60 p-4 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-sm font-semibold uppercase tracking-[0.08em] text-[var(--hw-ink-faint)]">
+                    Unencrypted Track Previews
+                  </span>
+                  <span className="text-sm text-[var(--hw-ink-faint)]">
+                    Free to audition before paying
+                  </span>
+                </div>
+                <div className="divide-y divide-[var(--hw-border)]">
+                  {listing.previewTracks.map((track, idx) => {
+                    const isPlaying = playingTrack === idx;
+                    return (
+                      <div
+                        key={track.title}
+                        className="py-2.5 flex items-center justify-between gap-3"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          {track.freePreview ? (
+                            <button
+                              onClick={() => {
+                                setPlayingTrack(isPlaying ? null : idx);
+                                setTrackProgress(0);
+                              }}
+                              className="h-7 w-7 rounded-full flex items-center justify-center bg-[var(--hw-ink)] text-[var(--hw-bg)] hover:bg-[var(--hw-accent)] hover:text-white transition-colors shrink-0 cursor-pointer"
+                              aria-label={isPlaying ? 'Pause preview' : 'Play preview'}
+                            >
+                              {isPlaying ? (
+                                <Pause className="h-3 w-3" />
+                              ) : (
+                                <Play className="h-3 w-3 ml-0.5" />
+                              )}
+                            </button>
+                          ) : (
+                            <span className="h-7 w-7 rounded-full flex items-center justify-center bg-[var(--hw-surface)] border border-[var(--hw-border)] text-[var(--hw-ink-faint)] shrink-0">
+                              <Lock className="h-3 w-3" />
+                            </span>
+                          )}
+                          <div className="min-w-0">
+                            <div className="text-sm font-medium text-[var(--hw-ink)] truncate">
+                              {track.title}
+                            </div>
+                            {isPlaying && (
+                              <div className="mt-1 h-1 w-36 rounded-full bg-[var(--hw-border)] overflow-hidden">
+                                <div
+                                  className="h-full bg-[var(--hw-accent)] transition-all duration-150"
+                                  style={{ width: `${trackProgress}%` }}
+                                />
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                        <span className="font-mono-code text-sm text-[var(--hw-ink-faint)]">
+                          {track.duration}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {listing.previewExcerpt && (
+              <div className="rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface-subtle)]/60 p-4 space-y-2">
+                <span className="text-sm font-semibold uppercase tracking-[0.08em] text-[var(--hw-ink-faint)]">
+                  Unencrypted Sample Preview
+                </span>
+                <pre className="whitespace-pre-wrap font-mono-code text-sm leading-relaxed text-[var(--hw-ink-muted)]">
+                  {listing.previewExcerpt}
+                </pre>
+              </div>
+            )}
+          </div>
+
+          {/* Expandable Cryptographic Verification Drawer */}
+          <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] overflow-hidden">
+            <button
+              onClick={() => setShowProofs(!showProofs)}
+              className="w-full px-5 py-4 flex items-center justify-between text-sm font-medium text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)] hover:bg-[var(--hw-surface-subtle)]/50 transition-colors cursor-pointer"
+            >
+              <span className="inline-flex items-center gap-2">
+                <ShieldCheck className="h-4 w-4 text-[var(--hw-verified)]" />
+                Cryptographic Metadata
+              </span>
+              {showProofs ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+            </button>
+
+            {showProofs && (
+              <div className="px-5 pb-5 pt-2 border-t border-[var(--hw-border)] bg-[var(--hw-surface-subtle)]/40 space-y-2.5 text-sm">
+                {[
+                  ['Creator ID (ML-DSA-65)', listing.creatorId, true],
+                  ['Ciphertext Hash H(C)', listing.protocol.ciphertextHash, true],
+                  ['Key Commitment h_master', listing.protocol.masterKeyCommitment, true],
+                  ['Archive Mirror', listing.protocol.ipfsCid, true],
+                  ['BCH OP_RETURN Anchor', listing.protocol.anchorTxId, true],
+                  [
+                    'Seller Endpoint',
+                    listing.protocol.daemonEndpoint ?? 'Manual fulfillment',
+                    Boolean(listing.protocol.daemonEndpoint),
+                  ],
+                  [
+                    'ZK / Escrow Stack',
+                    `${listing.protocol.zkProofSystem} · ${listing.protocol.escrowScript}`,
+                    false,
+                  ],
+                ].map(([label, val, isCopyable]) => (
+                  <div
+                    key={String(label)}
+                    className="space-y-1 py-2 border-b border-[var(--hw-border)]/60 last:border-b-0"
+                  >
+                    <div className="text-[var(--hw-ink-faint)] font-medium">{String(label)}</div>
+                    {isCopyable ? (
+                      <CopyableHash
+                        value={String(val)}
+                        defaultExpanded
+                        expandable={false}
+                        valueClassName="text-[var(--hw-ink)]"
+                      />
+                    ) : (
+                      <span className="font-mono-code text-[var(--hw-ink)]">{String(val)}</span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+    </div>
+  );
+};

@@ -1,0 +1,786 @@
+import React from 'react';
+import {
+  Bell,
+  CheckCircle2,
+  Clock,
+  Download,
+  FileKey2,
+  FileSearch,
+  Flag,
+  Hourglass,
+  KeyRound,
+  Loader2,
+  RotateCcw,
+  ShieldCheck,
+  Wallet,
+  X,
+} from 'lucide-react';
+import type { Listing } from '../data/catalog';
+import type { StoredBuyerSwap } from '../lib/buyerVault';
+import {
+  CHECKOUT_STEPS,
+  isStepActive,
+  isStepDone,
+  type CheckoutStage,
+} from '../lib/checkoutMachine';
+import type {
+  CheckoutPaymentPhase,
+  InstantFailureReason,
+  LiveSwapArtifacts,
+  PurchaseMode,
+} from '../lib/checkoutTypes';
+import type { LiveEscrowStatus } from '../lib/liveApi';
+import { notificationsEnabled, notificationsSupported } from '../lib/browserNotifications';
+import type {
+  ConnectedWalletState,
+  WalletTransactionReview,
+} from '../lib/walletConnector';
+import { CopyableHash } from './CopyableHash';
+import { CryptoProgressPanel } from './CryptoProgressPanel';
+import { QrCodeSvg } from './QrCodeSvg';
+import { TransactionBreakdown } from './TransactionBreakdown';
+
+export interface ListingCheckoutPanelProps {
+  listing: Listing;
+  stage: CheckoutStage;
+  liveMode: boolean;
+  liveSwap: LiveSwapArtifacts | null;
+  resumeSwap: StoredBuyerSwap | null;
+  purchaseMode: PurchaseMode;
+  refundTimeoutBlocks: number;
+  refundAfterLabel: string;
+  manualRefundLabel: string;
+  escrowAddressDisplay: string;
+  instantFailureCopy: { title: string; body: string };
+  instantFailureReason: InstantFailureReason;
+  wasmError: string | null;
+  negotiationStatus: string;
+  payingBusy: boolean;
+  paymentPhase: CheckoutPaymentPhase;
+  pendingBroadcast: { signedTransaction: string; txid: string } | null;
+  transactionReview: WalletTransactionReview | null;
+  reviewBusy: boolean;
+  waitingConfirmReason: string | null;
+  escrowStatus: LiveEscrowStatus | null;
+  refundBusy: boolean;
+  refundAddressInput: string;
+  decryptProgress: { processedBytes: number; totalBytes: number } | null;
+  showReportForm: boolean;
+  reportReason: 'corrupted' | 'misrepresented' | 'empty' | 'other';
+  reportDetails: string;
+  reportBusy: boolean;
+  notifyPermission: NotificationPermission;
+  mockPreimage: string;
+  checkoutIsFunded: boolean;
+  connectedWallet: ConnectedWalletState | null;
+  hasDevWallet: boolean;
+  onOpenSellerDash?: () => void;
+  onClose: () => void;
+  onDownloadRecoveryReceipt: () => void;
+  onReviewTransaction: () => void;
+  onFundWithConnectedWallet: () => void;
+  onFundOnChainOrSimulate: () => void;
+  onRetryWalletBroadcast: () => void;
+  onClaimRefund: () => void;
+  onDownloadDecrypted: () => void;
+  onSubmitDefectReport: (event: React.FormEvent) => void;
+  onToggleBuyerNotifications: () => void;
+  onStartCheckout: (mode?: PurchaseMode) => void;
+  onSimulateUnlocked: () => void;
+  onSimulateRefunded: () => void;
+  onCloseTransactionReview: () => void;
+  onRefundAddressChange: (value: string) => void;
+  onShowReportFormChange: (open: boolean) => void;
+  onReportReasonChange: (
+    reason: 'corrupted' | 'misrepresented' | 'empty' | 'other',
+  ) => void;
+  onReportDetailsChange: (details: string) => void;
+}
+
+export const ListingCheckoutPanel: React.FC<ListingCheckoutPanelProps> = (props) => {
+  const {
+    listing,
+    stage,
+    liveMode,
+    liveSwap,
+    resumeSwap,
+    purchaseMode,
+    refundTimeoutBlocks,
+    refundAfterLabel,
+    manualRefundLabel,
+    escrowAddressDisplay,
+    instantFailureCopy,
+    instantFailureReason,
+    wasmError,
+    negotiationStatus,
+    payingBusy,
+    paymentPhase,
+    pendingBroadcast,
+    transactionReview,
+    reviewBusy,
+    waitingConfirmReason,
+    escrowStatus,
+    refundBusy,
+    refundAddressInput,
+    decryptProgress,
+    showReportForm,
+    reportReason,
+    reportDetails,
+    reportBusy,
+    notifyPermission,
+    mockPreimage,
+    checkoutIsFunded,
+    connectedWallet,
+    hasDevWallet,
+    onOpenSellerDash,
+    onClose,
+    onDownloadRecoveryReceipt,
+    onReviewTransaction,
+    onFundWithConnectedWallet,
+    onFundOnChainOrSimulate,
+    onRetryWalletBroadcast,
+    onClaimRefund,
+    onDownloadDecrypted,
+    onSubmitDefectReport,
+    onToggleBuyerNotifications,
+    onStartCheckout,
+    onSimulateUnlocked,
+    onSimulateRefunded,
+    onCloseTransactionReview,
+    onRefundAddressChange,
+    onShowReportFormChange,
+    onReportReasonChange,
+    onReportDetailsChange,
+  } = props;
+
+  if (stage === 'browse') return null;
+
+  return (
+              <div className="rounded-2xl border border-[var(--hw-border-strong)] bg-[var(--hw-surface)] p-5 sm:p-6 space-y-5 shadow-sm">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-sm font-semibold text-[var(--hw-ink)]">
+                    <ShieldCheck className="h-4 w-4 text-[var(--hw-accent)] shrink-0" />
+                    <span>
+                      {liveMode || liveSwap?.isOnChainChipnet || resumeSwap
+                        ? 'Checkout'
+                        : 'Checkout (Preview)'}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {liveSwap?.isOnChainChipnet && liveSwap.buyerPrivkeyHex && (
+                      <button
+                        onClick={onDownloadRecoveryReceipt}
+                        className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm font-medium border border-[var(--hw-border)] bg-[var(--hw-bg)] text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)] transition-colors cursor-pointer"
+                        title="Download a JSON backup of your browser refund key so you can still claim a refund or decrypt your file if you clear browser data"
+                      >
+                        <FileKey2 className="h-3.5 w-3.5 text-[var(--hw-accent)]" />
+                        Backup Key
+                      </button>
+                    )}
+                    <button
+                      onClick={onClose}
+                      className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-sm font-medium border border-[var(--hw-border)] bg-[var(--hw-bg)] text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)] transition-colors cursor-pointer"
+                      title={
+                        checkoutIsFunded
+                          ? 'Close checkout; your escrow remains available in Purchases'
+                          : 'Cancel checkout'
+                      }
+                    >
+                      <X className="h-3.5 w-3.5" />
+                      {checkoutIsFunded ? 'Close' : 'Cancel'}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Step progress bar */}
+                <div className="grid grid-cols-3 gap-2 text-sm font-mono-code">
+                  {CHECKOUT_STEPS.map((step, idx) => {
+                    const isDone = isStepDone(idx, stage);
+                    const isRefund = idx === 2 && stage === 'refunded';
+                    const isActive = isStepActive(idx, stage);
+                    return (
+                      <div
+                        key={step.id}
+                        className={`rounded-xl px-2 py-2 border text-center leading-tight ${
+                          isRefund
+                            ? 'border-[var(--hw-warning)]/50 bg-[var(--hw-warning-soft)] text-[var(--hw-warning)]'
+                            : isDone
+                              ? 'border-[var(--hw-verified)]/40 bg-[var(--hw-verified-soft)] text-[var(--hw-verified)]'
+                              : isActive
+                                ? 'border-[var(--hw-accent)]/50 bg-[var(--hw-accent-soft)] text-[var(--hw-accent)]'
+                                : 'border-[var(--hw-border)] bg-[var(--hw-surface-subtle)] text-[var(--hw-ink-faint)]'
+                        }`}
+                      >
+                        {isDone ? '✓ ' : ''}
+                        {step.id === 'unlock' && stage === 'refunded' ? '3. Refunded' : step.label}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {stage === 'negotiating' && (
+                  <div className="py-3 text-sm text-[var(--hw-ink-muted)] space-y-2.5">
+                    {wasmError ? (
+                      <div className="rounded-xl bg-[var(--hw-warning-soft)] border border-[var(--hw-warning)]/30 p-4 text-sm text-[var(--hw-warning)] space-y-2.5">
+                        <div className="font-semibold">Checkout negotiation failed:</div>
+                        <div>{wasmError}</div>
+                        <button
+                          onClick={onClose}
+                          className="rounded-lg px-3.5 py-1.5 bg-[var(--hw-surface)] border border-[var(--hw-border)] text-[var(--hw-ink)] font-semibold cursor-pointer"
+                        >
+                          Try Again
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="space-y-2" role="status" aria-live="polite">
+                        <p className="flex items-center gap-2 font-medium text-[var(--hw-ink)]">
+                          <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[var(--hw-accent)]" />
+                          {negotiationStatus}
+                        </p>
+                        <p className="pl-6 text-sm text-[var(--hw-ink-muted)]">
+                          No BCH has been sent. You can cancel anytime.
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {stage === 'offer-expired' && (
+                  <div className="space-y-3.5 py-2">
+                    <div className="flex items-center gap-2 text-sm font-semibold text-[var(--hw-warning)]">
+                      <Clock className="h-4 w-4 shrink-0" />
+                      {instantFailureCopy.title}
+                    </div>
+                    <p className="text-sm leading-relaxed text-[var(--hw-ink-muted)]">
+                      {instantFailureCopy.body}
+                    </p>
+                    {wasmError && instantFailureReason !== 'offline' && (
+                      <div className="rounded-xl border border-[var(--hw-warning)]/30 bg-[var(--hw-warning-soft)] px-3.5 py-2.5 text-sm text-[var(--hw-warning)]">
+                        {wasmError}
+                      </div>
+                    )}
+                    <div className="flex flex-wrap gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => onStartCheckout('manual')}
+                        className="inline-flex items-center gap-2 rounded-xl bg-[var(--hw-accent)] px-4 py-2.5 text-sm font-bold text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] cursor-pointer"
+                      >
+                        <Hourglass className="h-4 w-4" />
+                        Buy with Manual delivery
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {stage === 'requested' && (
+                  <div className="py-2 space-y-3.5">
+                    <div className="flex items-center gap-2 text-sm font-semibold text-[var(--hw-warning)]">
+                      <Hourglass className="h-4 w-4 shrink-0" />
+                      Waiting for seller to approve &amp; seal offer
+                    </div>
+                    <p className="text-sm text-[var(--hw-ink-muted)] leading-relaxed">
+                      <strong className="text-[var(--hw-ink)]">No BCH is locked yet.</strong> Once the
+                      seller approves (usually{' '}
+                      <strong className="text-[var(--hw-ink)]">
+                        {listing.fulfillment.typicalWait}
+                      </strong>
+                      ),
+                      your payment QR will appear here and in{' '}
+                      <strong className="text-[var(--hw-ink)]">Purchases</strong>.
+                    </p>
+                    {wasmError && (
+                      <div className="rounded-xl bg-[var(--hw-warning-soft)] border border-[var(--hw-warning)]/30 px-3.5 py-2.5 text-sm text-[var(--hw-warning)]">
+                        {wasmError}
+                      </div>
+                    )}
+                    <div className="flex flex-wrap items-center gap-3 pt-0.5">
+                      <div className="inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold bg-[var(--hw-warning-soft)] border border-[var(--hw-warning)]/30 text-[var(--hw-warning)]">
+                        <span className="h-2 w-2 rounded-full bg-[var(--hw-warning)] animate-pulse shrink-0" />
+                        Listening for sealed offer…
+                      </div>
+                      {notificationsSupported() && (
+                        <button
+                          type="button"
+                          onClick={() => void onToggleBuyerNotifications()}
+                          disabled={notifyPermission === 'denied' && notificationsEnabled()}
+                          className={`inline-flex items-center gap-2 rounded-xl px-3.5 py-2.5 text-sm font-semibold border transition-colors cursor-pointer disabled:opacity-60 ${
+                            notificationsEnabled()
+                              ? 'border-[var(--hw-verified)]/40 bg-[var(--hw-verified-soft)] text-[var(--hw-verified)]'
+                              : 'border-[var(--hw-border)] bg-[var(--hw-bg)] text-[var(--hw-ink-muted)] hover:border-[var(--hw-accent)]'
+                          }`}
+                          title="Notify this device when the seller seals your offer"
+                        >
+                          <Bell className="h-4 w-4" />
+                          {notificationsEnabled() ? 'Alerts on' : 'Notify me'}
+                        </button>
+                      )}
+                      {hasDevWallet && (
+                        <button
+                          onClick={() => onOpenSellerDash?.()}
+                          className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-sm font-bold bg-[var(--hw-verified)] text-[#09090d] hover:opacity-90 cursor-pointer"
+                        >
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          Approve in Seller Dashboard
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {stage === 'funding' && (
+                  <div className="space-y-4 pt-1">
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-6 items-center">
+                    <div className="sm:col-span-4 flex justify-center">
+                      <QrCodeSvg
+                        value={
+                          liveSwap?.isOnChainChipnet
+                            ? `${escrowAddressDisplay}?amount=${listing.priceBch}`
+                            : escrowAddressDisplay
+                        }
+                        size={172}
+                      />
+                    </div>
+                    <div className="sm:col-span-8 space-y-3.5">
+                      <div className="inline-flex items-center gap-1.5 text-sm font-medium text-[var(--hw-verified)]">
+                        <CheckCircle2 className="h-4 w-4 shrink-0" />
+                        <span>
+                          {liveSwap ? `Proof verified (${liveSwap.verifyMs} ms)` : 'Proof verified'}
+                        </span>
+                      </div>
+                      {wasmError && (
+                        <div className="rounded-lg bg-[var(--hw-warning-soft)] border border-[var(--hw-warning)]/30 px-3 py-2 text-sm text-[var(--hw-warning)]">
+                          {wasmError}
+                        </div>
+                      )}
+                      <p className="text-sm text-[var(--hw-ink-muted)] leading-relaxed">
+                        Send <strong className="text-[var(--hw-ink)]">{listing.priceBch} BCH</strong>{' '}
+                        from any wallet to this escrow address. If unclaimed, you can reclaim it
+                        unilaterally after{' '}
+                        <strong className="text-[var(--hw-ink)]">{refundAfterLabel}</strong>
+                        {purchaseMode === 'instant'
+                          ? ' from the funding confirmation — the exact 2-block Instant term is checked by the contract.'
+                          : '.'}
+                      </p>
+                      <CopyableHash
+                        variant="box"
+                        value={escrowAddressDisplay}
+                        defaultExpanded
+                        expandable={false}
+                        valueClassName="text-[var(--hw-ink)]"
+                      />
+                      <div className="flex flex-wrap items-center gap-3 pt-0.5">
+                        {liveSwap?.isOnChainChipnet ? (
+                          <>
+                            <div className="inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold bg-[var(--hw-verified-soft)] border border-[var(--hw-verified)]/30 text-[var(--hw-verified)]">
+                              <span className="h-2 w-2 rounded-full bg-[var(--hw-verified)] animate-pulse shrink-0" />
+                              Waiting for your payment…
+                            </div>
+                            {connectedWallet && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => void onReviewTransaction()}
+                                  disabled={payingBusy || reviewBusy}
+                                  className="inline-flex items-center gap-2 rounded-xl border border-[var(--hw-border-strong)] bg-[var(--hw-surface)] px-4 py-2.5 text-sm font-semibold text-[var(--hw-ink)] hover:border-[var(--hw-accent)] disabled:opacity-60 transition-colors cursor-pointer"
+                                >
+                                  {reviewBusy ? (
+                                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                  ) : (
+                                    <FileSearch className="h-3.5 w-3.5" />
+                                  )}
+                                  {reviewBusy
+                                    ? 'Building review…'
+                                    : transactionReview
+                                      ? 'Hide review'
+                                      : 'Review transaction'}
+                                </button>
+                              <button
+                                onClick={() => void onFundWithConnectedWallet()}
+                                disabled={payingBusy || reviewBusy}
+                                className="inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-60 transition-colors cursor-pointer"
+                              >
+                                <Wallet className="h-3.5 w-3.5" />
+                                {payingBusy && paymentPhase !== 'idle'
+                                  ? paymentPhase === 'submitting'
+                                    ? 'Submitting payment…'
+                                    : `Confirm in ${connectedWallet.walletName}…`
+                                  : `Pay with ${connectedWallet.walletName}`}
+                              </button>
+                              {pendingBroadcast && (
+                                <button
+                                  type="button"
+                                  onClick={() => void onRetryWalletBroadcast()}
+                                  disabled={payingBusy}
+                                  className="inline-flex items-center gap-2 rounded-xl border border-[var(--hw-warning)]/40 bg-[var(--hw-warning-soft)] px-4 py-2.5 text-sm font-bold text-[var(--hw-warning)] hover:opacity-90 disabled:opacity-60 transition-colors cursor-pointer"
+                                >
+                                  {payingBusy ? (
+                                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                  ) : (
+                                    <RotateCcw className="h-3.5 w-3.5" />
+                                  )}
+                                  Retry signed payment broadcast
+                                </button>
+                              )}
+                              </>
+                            )}
+                            {hasDevWallet && (
+                              <button
+                                onClick={() => void onFundOnChainOrSimulate()}
+                                disabled={payingBusy}
+                                className="inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold border border-[var(--hw-border-strong)] bg-[var(--hw-surface-subtle)] text-[var(--hw-ink)] hover:border-[var(--hw-accent)] disabled:opacity-60 transition-colors cursor-pointer"
+                              >
+                                {payingBusy
+                                  ? 'Sending from Dev Wallet…'
+                                  : `Pay from Dev Wallet (${listing.priceBch} BCH)`}
+                              </button>
+                            )}
+                          </>
+                        ) : (
+                          <button
+                            onClick={() => void onFundOnChainOrSimulate()}
+                            disabled={payingBusy}
+                            className="inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-60 transition-colors cursor-pointer"
+                          >
+                            Simulate BCH Payment
+                          </button>
+                        )}
+                      </div>
+                      {payingBusy && paymentPhase !== 'idle' && connectedWallet && (
+                        <div
+                          className="flex items-start gap-2 text-sm text-[var(--hw-ink-muted)]"
+                          role="status"
+                          aria-live="polite"
+                        >
+                          <Loader2 className="mt-0.5 h-3.5 w-3.5 shrink-0 animate-spin text-[var(--hw-accent)]" />
+                          <span>
+                            {paymentPhase === 'submitting'
+                              ? 'Payment signed. Submitting it to the BCH network and waiting for it to appear…'
+                              : `Confirm the payment in ${connectedWallet.walletName}.`}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                    </div>
+                    {transactionReview && (
+                      <TransactionBreakdown
+                        review={transactionReview}
+                        onClose={() => onCloseTransactionReview()}
+                      />
+                    )}
+                  </div>
+                )}
+
+                {stage === 'waiting_confirm' && (
+                  <div className="py-2 space-y-3.5">
+                    <div className="flex items-center gap-2 text-sm font-semibold text-[var(--hw-accent)]">
+                      <Clock className="h-4 w-4 shrink-0" />
+                      Waiting for 1 confirmation
+                    </div>
+                    <p className="text-sm text-[var(--hw-ink-muted)] leading-relaxed">
+                      {waitingConfirmReason ??
+                        'Payment received. Your file will unlock automatically after the next block (~10 min). Track it anytime in Purchases.'}
+                    </p>
+                    {liveSwap?.fundTxId && (
+                      <div className="rounded-xl bg-[var(--hw-bg)] border border-[var(--hw-border)] px-3.5 py-2.5 space-y-2">
+                        <CopyableHash
+                          label="Funding tx:"
+                          value={liveSwap.fundTxId}
+                          valueClassName="text-[var(--hw-ink)]"
+                        />
+                        <div className="flex items-center justify-between gap-2 font-mono-code text-sm">
+                          <span className="text-[var(--hw-ink-faint)]">Confirmations</span>
+                          <span className="text-[var(--hw-verified)]">
+                            {escrowStatus?.confirmations ?? 0} / 1
+                          </span>
+                        </div>
+                      </div>
+                    )}
+                    <div className="inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold bg-[var(--hw-accent-soft)] border border-[var(--hw-accent)]/30 text-[var(--hw-accent)]">
+                      <span className="h-2 w-2 rounded-full bg-[var(--hw-accent)] animate-pulse shrink-0" />
+                      Watching for 1 confirmation…
+                    </div>
+                  </div>
+                )}
+
+                {stage === 'settling' && (
+                  <div className="py-2 space-y-3.5">
+                    <p className="flex items-center gap-2 text-sm font-medium text-[var(--hw-ink)]">
+                      <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[var(--hw-verified)]" />
+                      {purchaseMode === 'instant'
+                        ? 'Payment received. Waiting for seller...'
+                        : purchaseMode === 'next-block'
+                          ? 'Payment received — waiting for 1 block confirmation…'
+                          : 'Payment received — waiting for the seller to claim…'}
+                    </p>
+                    <p className="text-sm leading-relaxed text-[var(--hw-ink-muted)]">
+                      Your file unlocks as soon as the seller claims the escrow. If they do not claim,
+                      you can reclaim the full amount unilaterally after{' '}
+                      <strong className="text-[var(--hw-ink)]">{refundAfterLabel}</strong> from the
+                      funding confirmation. Saved in{' '}
+                      <strong className="text-[var(--hw-ink)]">Purchases</strong>.
+                    </p>
+
+                    {liveSwap?.isOnChainChipnet && escrowStatus && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-3.5 py-2.5 font-mono-code text-sm text-[var(--hw-ink-muted)]">
+                        <span>
+                          Refund timer: {escrowStatus.confirmations} / {refundTimeoutBlocks} blocks
+                        </span>
+                        <span
+                          className={
+                            escrowStatus.canRefund
+                              ? 'text-[var(--hw-verified)] font-semibold'
+                              : 'text-[var(--hw-ink-faint)]'
+                          }
+                        >
+                          {escrowStatus.canRefund
+                            ? 'Refund window elapsed'
+                            : `${escrowStatus.blocksRemaining} block${
+                                escrowStatus.blocksRemaining === 1 ? '' : 's'
+                              } left`}
+                        </span>
+                      </div>
+                    )}
+
+                    {wasmError && (
+                      <div className="rounded-xl border border-[var(--hw-warning)]/30 bg-[var(--hw-warning-soft)] px-3.5 py-2.5 text-sm text-[var(--hw-warning)]">
+                        {wasmError}
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap gap-2.5 pt-1">
+                      {liveSwap?.isOnChainChipnet ? (
+                        <>
+                          {hasDevWallet && (
+                            <button
+                              onClick={() => onOpenSellerDash?.()}
+                              className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-bold bg-[var(--hw-verified)] text-[#09090d] hover:opacity-90 cursor-pointer"
+                            >
+                              <CheckCircle2 className="h-3.5 w-3.5" />
+                              Claim in Seller Dashboard
+                            </button>
+                          )}
+                          <button
+                            onClick={() => void onClaimRefund()}
+                            disabled={
+                              refundBusy || (escrowStatus ? !escrowStatus.canRefund : false)
+                            }
+                            className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-semibold border border-[var(--hw-border-strong)] bg-[var(--hw-surface-subtle)] text-[var(--hw-ink)] hover:border-[var(--hw-warning)] disabled:opacity-50 cursor-pointer"
+                          >
+                            <RotateCcw className="h-3.5 w-3.5 text-[var(--hw-warning)]" />
+                            {refundBusy
+                              ? 'Signing & Refunding…'
+                              : escrowStatus?.canRefund
+                                ? 'Claim Refund'
+                                : `Refund (${escrowStatus?.blocksRemaining ?? refundTimeoutBlocks} blocks)`}
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            onClick={onSimulateUnlocked}
+                            className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-bold bg-[var(--hw-verified)] text-[#09090d] hover:opacity-90 cursor-pointer"
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            Simulate Seller Filling Order
+                          </button>
+                          <button
+                            onClick={onSimulateRefunded}
+                            className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-semibold border border-[var(--hw-border-strong)] bg-[var(--hw-surface-subtle)] text-[var(--hw-ink)] hover:border-[var(--hw-warning)] cursor-pointer"
+                          >
+                            <RotateCcw className="h-3.5 w-3.5 text-[var(--hw-warning)]" />
+                            Simulate {refundAfterLabel} Timeout Refund
+                          </button>
+                        </>
+                      )}
+                    </div>
+
+                    {liveSwap?.isOnChainChipnet && escrowStatus?.canRefund && (
+                      <div className="pt-1">
+                        <label className="mb-1 block text-sm text-[var(--hw-ink-muted)]">
+                          Refund destination address (optional — defaults to local wallet)
+                        </label>
+                        <input
+                          type="text"
+                          value={refundAddressInput}
+                          onChange={(e) => onRefundAddressChange(e.target.value)}
+                          placeholder="bchtest:q... or bitcoincash:q..."
+                          className="w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-3.5 py-2 font-mono-code text-sm text-[var(--hw-ink)]"
+                        />
+                      </div>
+                    )}
+
+                    {liveSwap?.fundTxId && (
+                      <CopyableHash label="Funding tx:" value={liveSwap.fundTxId} />
+                    )}
+                  </div>
+                )}
+
+                {stage === 'refunded' && (
+                  <div className="space-y-3 pt-1">
+                    <div className="flex items-center gap-2 text-sm font-semibold text-[var(--hw-warning)]">
+                      <RotateCcw className="h-4 w-4 shrink-0" />
+                      Escrow refunded — 100% of your BCH returned unilaterally
+                    </div>
+                    <p className="text-sm text-[var(--hw-ink-muted)] leading-relaxed">
+                      Because {listing.creatorName} did not claim the escrow before the{' '}
+                      <code className="font-mono-code">
+                        {refundTimeoutBlocks}-block
+                      </code>{' '}
+                      timelock elapsed, your client broadcast the unilateral BIP68 CSV refund
+                      transaction returning{' '}
+                      <strong className="text-[var(--hw-ink)]">{listing.priceBch} BCH</strong>.
+                    </p>
+                    {liveSwap?.refundTxId && (
+                      <CopyableHash
+                        variant="box"
+                        label="Refund tx:"
+                        value={liveSwap.refundTxId}
+                        valueClassName="text-[var(--hw-warning)]"
+                      />
+                    )}
+                    {purchaseMode === 'instant' && (
+                      <>
+                        <p className="text-sm leading-relaxed text-[var(--hw-ink-muted)]">
+                          Instant delivery failed at settlement. Manual delivery waits for any seller
+                          client to respond, with a refund after {manualRefundLabel} if they don't
+                          claim.
+                        </p>
+                        <div className="flex flex-wrap gap-2.5">
+                          <button
+                            type="button"
+                            onClick={() => onStartCheckout('manual')}
+                            className="inline-flex items-center gap-2 rounded-xl bg-[var(--hw-accent)] px-4 py-2.5 text-sm font-bold text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] cursor-pointer"
+                          >
+                            <Hourglass className="h-4 w-4" />
+                            Buy with Manual delivery
+                          </button>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                )}
+
+                {stage === 'unlocked' && (
+                  <div className="space-y-4 pt-1">
+                    <div className="flex items-center gap-2 text-sm font-semibold text-[var(--hw-verified)]">
+                      <KeyRound className="h-4 w-4 shrink-0" />
+                      {decryptProgress
+                        ? 'Order fulfilled — decrypting your archive locally…'
+                        : liveSwap?.decryptedBytes
+                          ? 'Order fulfilled — archive decrypted & verified locally'
+                          : 'Order fulfilled — preparing your local decryption…'}
+                    </div>
+                    <div className="rounded-xl bg-[var(--hw-bg)] border border-[var(--hw-border)] p-3.5 space-y-2">
+                      {liveSwap?.claimTxId && (
+                        <CopyableHash
+                          label="Claim tx:"
+                          value={liveSwap.claimTxId}
+                          valueClassName="text-[var(--hw-verified)]"
+                        />
+                      )}
+                      <CopyableHash
+                        label="Preimage t:"
+                        value={mockPreimage}
+                        valueClassName="text-[var(--hw-ink)]"
+                      />
+                      <div className="font-mono-code text-sm text-[var(--hw-ink-muted)]">
+                        <span className="text-[var(--hw-ink-faint)]">K_master: </span>
+                        Verified against h_master ✓
+                      </div>
+                    </div>
+                    {wasmError && (
+                      <div className="rounded-xl bg-[var(--hw-warning-soft)] border border-[var(--hw-warning)]/30 px-3.5 py-2.5 text-sm text-[var(--hw-warning)]">
+                        {wasmError}
+                      </div>
+                    )}
+                    {decryptProgress && (
+                      <CryptoProgressPanel
+                        phase="decrypt"
+                        processedBytes={decryptProgress.processedBytes}
+                        totalBytes={decryptProgress.totalBytes}
+                        label="Verifying and decrypting chunk-by-chunk"
+                      />
+                    )}
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <button
+                        onClick={onDownloadDecrypted}
+                        disabled={Boolean(decryptProgress) && !liveSwap?.decryptedBytes}
+                        className="inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-bold bg-[var(--hw-verified)] text-[#09090d] hover:opacity-90 disabled:opacity-60 transition-opacity cursor-pointer"
+                      >
+                        <Download className="h-4 w-4" />
+                        Download Decrypted File ({listing.fileSize})
+                      </button>
+                      <button
+                        onClick={() => onShowReportFormChange(!showReportForm)}
+                        className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2.5 text-sm font-medium text-[var(--hw-ink-muted)] border border-[var(--hw-border)] hover:text-[var(--hw-ink)] bg-[var(--hw-surface-subtle)] cursor-pointer"
+                      >
+                        <Flag className="h-3.5 w-3.5" />
+                        Report defect
+                      </button>
+                    </div>
+
+                    {showReportForm && (
+                      <form
+                        onSubmit={(e) => void onSubmitDefectReport(e)}
+                        className="rounded-xl border border-[var(--hw-border-strong)] bg-[var(--hw-bg)] p-4 space-y-3"
+                      >
+                        <div className="text-sm font-semibold text-[var(--hw-ink)]">
+                          Submit defect report
+                        </div>
+                        <div className="space-y-3">
+                          <div>
+                            <label className="block text-sm text-[var(--hw-ink-muted)] mb-1">
+                              Defect type
+                            </label>
+                            <select
+                              value={reportReason}
+                              onChange={(e) =>
+                                onReportReasonChange(
+                                  e.target.value as 'corrupted' | 'misrepresented' | 'empty' | 'other',
+                                )
+                              }
+                              className="w-full rounded-lg border border-[var(--hw-border)] bg-[var(--hw-surface)] px-3 py-2 text-sm text-[var(--hw-ink)]"
+                            >
+                              <option value="corrupted">Corrupted / unreadable file</option>
+                              <option value="misrepresented">Misrepresented contents</option>
+                              <option value="empty">Empty / junk payload</option>
+                              <option value="other">Other issue</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label className="block text-sm text-[var(--hw-ink-muted)] mb-1">
+                              Details for storefront moderators
+                            </label>
+                            <input
+                              type="text"
+                              value={reportDetails}
+                              onChange={(e) => onReportDetailsChange(e.target.value)}
+                              placeholder="Describe what was wrong with the decrypted archive…"
+                              className="w-full rounded-lg border border-[var(--hw-border)] bg-[var(--hw-surface)] px-3 py-2 text-sm text-[var(--hw-ink)]"
+                            />
+                          </div>
+                        </div>
+                        <div className="flex items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => onShowReportFormChange(false)}
+                            className="rounded-lg px-3 py-1.5 text-sm text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)] cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="submit"
+                            disabled={reportBusy}
+                            className="inline-flex items-center gap-1.5 rounded-lg px-4 py-1.5 text-sm font-bold bg-[var(--hw-warning)] text-[#09090d] hover:opacity-90 disabled:opacity-60 cursor-pointer"
+                          >
+                            <Flag className="h-3.5 w-3.5" />
+                            {reportBusy ? 'Signing & Submitting…' : 'Sign & Submit Report'}
+                          </button>
+                        </div>
+                      </form>
+                    )}
+                  </div>
+                )}
+              </div>
+  );
+};

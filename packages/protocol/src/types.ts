@@ -130,7 +130,7 @@ export interface IndexerInfo {
   maxUploadBytes: number;
 }
 
-/** Proof-of-Purchase gated negative defect report (anti-review-bombing). */
+/** Buyer-verified negative defect report (anti-review-bombing). */
 export interface ProofOfPurchaseReport {
   version: 1;
   listingId: string;

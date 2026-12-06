@@ -119,7 +119,7 @@ async function main() {
       dbPath: resolve(DATA_DIR, 'indexer.sqlite'),
       blobDir: resolve(DATA_DIR, 'indexer-blobs'),
       network: NETWORK,
-      name: NETWORK === 'mainnet' ? 'Hashwick Mainnet Flagship' : 'Hashwick Chipnet Flagship',
+      name: NETWORK === 'mainnet' ? 'Hashwick Mainnet' : 'Hashwick Chipnet',
       policy: 'fee',
       feeAddress: wallet.storefrontFeeAddress,
       minFeeSats: 2_000,
@@ -134,205 +134,21 @@ async function main() {
   // Seller's private local key vault (k_master + preimages NEVER leave this local SQLite DB!)
   const sellerStore = new DaemonStore(resolve(DATA_DIR, 'daemon.sqlite'));
 
-  // Seed two unified PQ-signed listings on first boot:
-  //   1) Amber Telemetry (served by outbound auto-worker -> Instant while online, Manual if toggled off)
-  //   2) Field Notes on Sovereign Protocols (kept manual by default to demo offline PQ-sealed approval)
-  const manualDemoIds = new Set<string>(['sovereign-protocols']);
-
-  if (indexer.store.listListings({ includePending: true }).length === 0) {
-    console.log(
-      'Seeding initial live Chipnet catalog (unified PQ-sealed mailbox · zero port forwarding)...',
-    );
-
-    // A. Amber Telemetry
-    const autoPayload = new TextEncoder().encode(
-      'HASHWICK — Amber Telemetry (Kestrel Tape Lab)\n' +
-        '24-bit / 48kHz Master Archive — Decrypted via blind PQ-sealed mailbox + BCH OP_SHA256 swap!\n',
-    );
-    const autoEnc = await pqCrypto.encryptArchive(autoPayload);
-    const autoCt = Buffer.from(autoEnc.ciphertext_hex, 'hex');
-    indexer.blobs.put(autoCt);
-    sellerStore.upsertCatalogItem({
-      listingId: 'amber-telemetry',
-      revision: 1,
-      priceSats: 5_000,
-      fulfillmentMode: 'instant',
-      refundTimeoutBlocks: 144,
-      kMasterHex: autoEnc.k_master_hex,
-      hMasterHex: autoEnc.h_master_hex,
-      ciphertextSha256: autoEnc.ciphertext_sha256,
-    });
-    const autoBody: ListingBody = {
-      version: 1,
-      listingId: 'amber-telemetry',
-      revision: 1,
-      status: 'active',
-      creatorId: wallet.creatorIdentity.creator_id,
-      creatorName: 'Kestrel Tape Lab',
-      verifiedDomain: 'kestrel.audio',
-      sellerBchPubkeyHex: sellerHot.publicKeyHex,
-      payoutAddress: wallet.sellerColdAddress,
-      title: 'Amber Telemetry',
-      subtitle: 'Nine analog synth & tape-loop studies recorded straight to 1/4-inch reel.',
-      description:
-        'Live BCH release using Hashwick’s blind PQ-sealed mailbox. Instant while the seller’s lightweight server is online; reverts to manual approval when offline.',
-      category: 'Music',
-      formatSummary: '24-bit FLAC + Manifest',
-      contents: ['01. Cold Filament (FLAC)', '02. Relay Switching (FLAC)', 'Liner Notes PDF'],
-      priceSats: 5_000,
-      fulfillment: {
-        mode: 'instant',
-        daemonEndpoint: null,
-        typicalWaitLabel: '~5 seconds',
-        refundTimeoutBlocks: 144,
-      },
-      masterKeyCommitment: autoEnc.h_master_hex,
-      archive: {
-        sha256: autoEnc.ciphertext_sha256,
-        sizeBytes: autoCt.length,
-        mimeType: 'application/octet-stream',
-        mirrors: [`${indexer.baseUrl}/blobs/${autoEnc.ciphertext_sha256}`],
-      },
-      cover: null,
-      previews: [],
-      publishedAt: new Date().toISOString(),
-    };
-    const { signature_hex: autoSig } = await pqCrypto.sign(
-      wallet.creatorIdentity.public_key_hex,
-      wallet.creatorIdentity.secret_key_hex,
-      canonicalListingBytes(autoBody),
-    );
-    const signedAuto: SignedListing = {
-      body: autoBody,
-      creatorPublicKeyHex: wallet.creatorIdentity.public_key_hex,
-      signatureHex: autoSig,
-    };
-    indexer.store.upsertListing({
-      listingId: autoBody.listingId,
-      creatorId: autoBody.creatorId,
-      revision: 1,
-      status: 'active',
-      approvalStatus: 'approved',
-      anchorTxId: '75d522b78183014f7e7e6594b92e035c492c15a2c856852e067c671d57eb2180',
-      feePaidSats: 2_000,
-      listingSha256: sha256Hex(canonicalJson(signedAuto)),
-      signedListing: signedAuto,
-    });
-
-    // B. Field Notes on Sovereign Protocols (manual approval demo — NO plaintext offers on indexer!)
-    const manPayload = new TextEncoder().encode(
-      'HASHWICK — Field Notes on Sovereign Protocols (Linnea Lindholm)\n' +
-        'DRM-Free Edition — Approved & sealed end-to-end with ML-KEM-768 via Seller Dashboard!\n',
-    );
-    const manEnc = await pqCrypto.encryptArchive(manPayload);
-    const manCt = Buffer.from(manEnc.ciphertext_hex, 'hex');
-    indexer.blobs.put(manCt);
-    sellerStore.upsertCatalogItem({
-      listingId: 'sovereign-protocols',
-      revision: 1,
-      priceSats: 6_000,
-      fulfillmentMode: 'instant',
-      refundTimeoutBlocks: 288,
-      kMasterHex: manEnc.k_master_hex,
-      hMasterHex: manEnc.h_master_hex,
-      ciphertextSha256: manEnc.ciphertext_sha256,
-    });
-    const manBody: ListingBody = {
-      version: 1,
-      listingId: 'sovereign-protocols',
-      revision: 1,
-      status: 'active',
-      creatorId: wallet.creatorIdentity.creator_id,
-      creatorName: 'Linnea Lindholm',
-      verifiedDomain: 'linnea.press',
-      sellerBchPubkeyHex: sellerHot.publicKeyHex,
-      payoutAddress: wallet.sellerColdAddress,
-      title: 'Field Notes on Sovereign Protocols',
-      subtitle: 'A practical handbook on peer-to-peer cryptography and post-quantum design.',
-      description:
-        'Manual-approval demo listing (seller server offline). Request purchase with zero BCH locked, approve & seal in Seller Dashboard, pay escrow, then claim to unlock.',
-      category: 'Books & Zines',
-      formatSummary: 'EPUB + PDF',
-      contents: ['Typeset PDF (264 pages)', 'DRM-free EPUB 3', 'Protocol test vectors'],
-      priceSats: 6_000,
-      fulfillment: {
-        mode: 'manual',
-        daemonEndpoint: null,
-        typicalWaitLabel: '~2 hours',
-        refundTimeoutBlocks: 288,
-      },
-      masterKeyCommitment: manEnc.h_master_hex,
-      archive: {
-        sha256: manEnc.ciphertext_sha256,
-        sizeBytes: manCt.length,
-        mimeType: 'application/octet-stream',
-        mirrors: [`${indexer.baseUrl}/blobs/${manEnc.ciphertext_sha256}`],
-      },
-      cover: null,
-      previews: [],
-      publishedAt: new Date().toISOString(),
-    };
-    const { signature_hex: manSig } = await pqCrypto.sign(
-      wallet.creatorIdentity.public_key_hex,
-      wallet.creatorIdentity.secret_key_hex,
-      canonicalListingBytes(manBody),
-    );
-    const signedMan: SignedListing = {
-      body: manBody,
-      creatorPublicKeyHex: wallet.creatorIdentity.public_key_hex,
-      signatureHex: manSig,
-    };
-    indexer.store.upsertListing({
-      listingId: manBody.listingId,
-      creatorId: manBody.creatorId,
-      revision: 1,
-      status: 'active',
-      approvalStatus: 'approved',
-      anchorTxId: '75d522b78183014f7e7e6594b92e035c492c15a2c856852e067c671d57eb2180',
-      feePaidSats: 2_000,
-      listingSha256: sha256Hex(canonicalJson(signedMan)),
-      signedListing: signedMan,
-    });
-    console.log('Seeded unified live Chipnet listings (zero plaintext offers on indexer).');
-  }
-
-  // Migrate any legacy seeded amber-telemetry blob mirror that pointed at old :4788 port
-  const existingAmber = indexer.store.getListing('amber-telemetry');
-  if (
-    existingAmber &&
-    existingAmber.signedListing.body.archive.mirrors[0]?.includes(':4788/')
-  ) {
-    const sha = existingAmber.signedListing.body.archive.sha256;
-    const legacyBlobPath = resolve(DATA_DIR, 'daemon-blobs', sha);
-    if (!indexer.blobs.get(sha) && existsSync(legacyBlobPath)) {
-      indexer.blobs.put(readFileSync(legacyBlobPath));
+  // Older dev databases were seeded with demo listings. Delist those fixtures in place so the
+  // storefront stays empty until a real seller adds something, while order history is preserved.
+  const LEGACY_SEED_FIXTURES: Record<string, string> = {
+    'amber-telemetry': 'Amber Telemetry',
+    'sovereign-protocols': 'Field Notes on Sovereign Protocols',
+  };
+  for (const [listingId, expectedTitle] of Object.entries(LEGACY_SEED_FIXTURES)) {
+    const listing = indexer.store.getListing(listingId);
+    if (
+      listing &&
+      listing.status !== 'delisted' &&
+      listing.signedListing.body.title === expectedTitle
+    ) {
+      indexer.store.upsertListing({ ...listing, status: 'delisted' });
     }
-    const updatedBody: ListingBody = {
-      ...existingAmber.signedListing.body,
-      fulfillment: {
-        ...existingAmber.signedListing.body.fulfillment,
-        daemonEndpoint: null,
-      },
-      archive: {
-        ...existingAmber.signedListing.body.archive,
-        mirrors: [`${indexer.baseUrl}/blobs/${sha}`],
-      },
-    };
-    const { signature_hex } = await pqCrypto.sign(
-      wallet.creatorIdentity.public_key_hex,
-      wallet.creatorIdentity.secret_key_hex,
-      canonicalListingBytes(updatedBody),
-    );
-    const resigned: SignedListing = {
-      body: updatedBody,
-      creatorPublicKeyHex: wallet.creatorIdentity.public_key_hex,
-      signatureHex: signature_hex,
-    };
-    indexer.store.upsertListing({
-      ...existingAmber,
-      listingSha256: sha256Hex(canonicalJson(resigned)),
-      signedListing: resigned,
-    });
   }
 
   // Lightweight Outbound-Only Seller Worker (ZERO inbound listening port!)
@@ -349,7 +165,6 @@ async function main() {
     sellerBchPublicKeyHex: sellerHot.publicKeyHex,
     payoutAddress: wallet.sellerColdAddress,
     defaultMode: 'instant',
-    autoListingFilter: (listingId) => !manualDemoIds.has(listingId),
   });
   await worker.start();
 

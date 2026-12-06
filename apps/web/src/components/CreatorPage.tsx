@@ -1,20 +1,19 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  ArrowLeft,
   CheckCircle2,
   Globe,
   Hourglass,
   Loader2,
   ShieldCheck,
-  Zap,
 } from 'lucide-react';
-import type { Listing } from '../data/listings';
+import type { Listing } from '../data/catalog';
 import {
   fetchCreatorDomainVerificationLive,
   type CreatorDomainVerification,
 } from '../lib/liveApi';
-import { CoverArt } from './CoverArt';
+import { BackButton } from './BackButton';
 import { CopyableHash } from './CopyableHash';
+import { ListingCard } from './ListingCard';
 
 interface CreatorPageProps {
   creatorId: string;
@@ -71,14 +70,7 @@ export const CreatorPage: React.FC<CreatorPageProps> = ({
   return (
     <div className="space-y-7">
       <div className="flex items-center justify-between gap-3">
-        <button
-          type="button"
-          onClick={onBack}
-          className="inline-flex items-center gap-2 rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface)] px-3.5 py-2 text-sm font-medium text-[var(--hw-ink)] transition-colors hover:border-[var(--hw-border-strong)] cursor-pointer"
-        >
-          <ArrowLeft className="h-4 w-4" />
-          Back
-        </button>
+        <BackButton onClick={onBack} />
       </div>
 
       <section className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-6 sm:p-8 space-y-5">
@@ -144,40 +136,12 @@ export const CreatorPage: React.FC<CreatorPageProps> = ({
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5 sm:gap-6">
           {creatorListings.map((listing) => (
-            <button
+            <ListingCard
               key={listing.id}
-              type="button"
-              onClick={() => onOpenListing(listing.id)}
-              className="group flex flex-col rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] text-left transition-all hover:-translate-y-1 hover:border-[var(--hw-accent)]/40 hover:shadow-[0_14px_32px_rgba(20,10,51,0.09)] cursor-pointer"
-            >
-              <div className="relative aspect-[16/10] overflow-hidden border-b border-[var(--hw-border)]">
-                <CoverArt
-                  variant={listing.coverVariant}
-                  imageUrl={listing.cover?.url ?? null}
-                  altText={`${listing.title} cover art`}
-                  className="w-full h-full transition-transform duration-500 group-hover:scale-[1.03]"
-                />
-              </div>
-              <div className="flex flex-1 flex-col gap-3 p-4">
-                <div className="space-y-1">
-                  <div className="text-sm font-bold leading-tight text-[var(--hw-ink)] group-hover:text-[var(--hw-accent)]">
-                    {listing.title}
-                  </div>
-                  <div className="text-sm leading-relaxed text-[var(--hw-ink-muted)]">
-                    {listing.subtitle}
-                  </div>
-                </div>
-                <div className="mt-auto flex items-center justify-between gap-2 text-sm">
-                  <span className="font-mono-code font-semibold text-[var(--hw-ink)]">
-                    {listing.priceBch} BCH
-                  </span>
-                  <span className="inline-flex items-center gap-1 text-[var(--hw-verified)]">
-                    {listing.fulfillment.kind === 'instant' && <Zap className="h-3.5 w-3.5" />}
-                    {listing.fulfillment.badgeLabel}
-                  </span>
-                </div>
-              </div>
-            </button>
+              listing={listing}
+              onOpenListing={onOpenListing}
+              showCreator={false}
+            />
           ))}
         </div>
       )}

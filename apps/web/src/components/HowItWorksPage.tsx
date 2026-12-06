@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import {
-  ArrowDown,
   ArrowLeft,
+  ArrowRight,
   CheckCircle2,
   Cpu,
   Download,
@@ -27,30 +27,27 @@ interface HowItWorksPageProps {
 type FlowMode = 'instant' | 'manual';
 type Actor = 'buyer' | 'seller' | 'indexer' | 'bch';
 
-const ACTOR_STYLES: Record<Actor, { label: string; badge: string; border: string }> = {
+const ACTOR_STYLES: Record<Actor, { label: string; badge: string }> = {
   buyer: {
-    label: 'Buyer Browser',
+    label: 'Buyer browser',
     badge: 'bg-[var(--hw-accent-soft)] text-[var(--hw-accent)]',
-    border: 'border-[var(--hw-accent)]/35',
   },
   seller: {
-    label: 'Seller Device',
+    label: 'Seller device',
     badge: 'bg-[var(--hw-warning-soft)] text-[var(--hw-warning)]',
-    border: 'border-[var(--hw-warning)]/35',
   },
   indexer: {
-    label: 'Storefront Relay',
+    label: 'Blind relay',
     badge: 'bg-[var(--hw-surface-subtle)] text-[var(--hw-ink-muted)]',
-    border: 'border-[var(--hw-border-strong)]',
   },
   bch: {
-    label: 'Bitcoin Cash L1',
+    label: 'Bitcoin Cash',
     badge: 'bg-[var(--hw-verified-soft)] text-[var(--hw-verified)]',
-    border: 'border-[var(--hw-verified)]/40',
   },
 };
 
-interface FlowNodeProps {
+interface FlowStepProps {
+  number: string;
   actor: Actor;
   icon: React.ComponentType<{ className?: string }>;
   title: string;
@@ -58,44 +55,54 @@ interface FlowNodeProps {
   formula?: string;
 }
 
-const FlowNode: React.FC<FlowNodeProps> = ({ actor, icon: Icon, title, body, formula }) => {
-  const style = ACTOR_STYLES[actor];
-  return (
-    <div
-      className={`rounded-2xl border ${style.border} bg-[var(--hw-surface)] p-5 space-y-2.5 shadow-sm`}
-    >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2.5">
-          <div className="h-8 w-8 rounded-xl bg-[var(--hw-surface-subtle)] border border-[var(--hw-border)] flex items-center justify-center shrink-0 text-[var(--hw-ink)]">
-            <Icon className="h-4 w-4" />
-          </div>
-          <h3 className="text-sm sm:text-base font-bold text-[var(--hw-ink)]">{title}</h3>
-        </div>
-        <span
-          className={`rounded-full px-2.5 py-0.5 font-mono-code text-sm font-semibold ${style.badge}`}
-        >
-          {style.label}
+const FlowStep: React.FC<FlowStepProps> = ({
+  number,
+  actor,
+  icon: Icon,
+  title,
+  body,
+  formula,
+}) => (
+  <article className="relative pl-12 sm:pl-16 pb-8 last:pb-0">
+    <div className="absolute left-5 sm:left-7 top-10 bottom-0 w-px bg-[var(--hw-border)]" />
+    <div className="absolute left-0 top-0 h-10 w-10 sm:h-14 sm:w-14 rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] flex items-center justify-center font-mono-code text-sm font-bold text-[var(--hw-accent)] shadow-sm">
+      {number}
+    </div>
+    <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-5 sm:p-6 shadow-sm">
+      <div className="flex flex-wrap items-center gap-3 mb-3">
+        <span className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--hw-surface-subtle)] text-[var(--hw-ink)]">
+          <Icon className="h-4 w-4" />
+        </span>
+        <h3 className="text-base sm:text-lg font-bold tracking-[-0.015em] text-[var(--hw-ink)]">
+          {title}
+        </h3>
+        <span className={`rounded-full px-2.5 py-1 text-sm font-medium ${ACTOR_STYLES[actor].badge}`}>
+          {ACTOR_STYLES[actor].label}
         </span>
       </div>
-      <p className="text-sm leading-relaxed text-[var(--hw-ink-muted)]">{body}</p>
+      <p className="text-sm sm:text-base leading-relaxed text-[var(--hw-ink-muted)]">{body}</p>
       {formula && (
-        <div className="rounded-xl bg-[var(--hw-bg)] border border-[var(--hw-border)] px-3 py-2 font-mono-code text-sm text-[var(--hw-ink)] overflow-x-auto">
+        <code className="mt-4 block overflow-x-auto rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-4 py-3 font-mono-code text-sm leading-relaxed text-[var(--hw-ink)]">
           {formula}
-        </div>
+        </code>
       )}
     </div>
-  );
-};
+  </article>
+);
 
-const FlowArrow: React.FC<{ label?: string }> = ({ label }) => (
-  <div className="flex flex-col items-center py-1.5 select-none">
-    <div className="h-5 w-px bg-[var(--hw-border-strong)]" />
-    {label && (
-      <span className="my-1 rounded-full border border-[var(--hw-border)] bg-[var(--hw-surface)] px-3 py-0.5 font-mono-code text-sm text-[var(--hw-ink-muted)]">
-        {label}
-      </span>
-    )}
-    <ArrowDown className="h-4 w-4 text-[var(--hw-ink-faint)] -mt-0.5" />
+const PhaseHeading: React.FC<{ eyebrow: string; title: string; description: string }> = ({
+  eyebrow,
+  title,
+  description,
+}) => (
+  <div className="mb-6 space-y-1.5">
+    <div className="font-mono-code text-sm font-semibold uppercase tracking-[0.1em] text-[var(--hw-accent)]">
+      {eyebrow}
+    </div>
+    <h2 className="text-xl sm:text-2xl font-bold tracking-[-0.025em] text-[var(--hw-ink)]">{title}</h2>
+    <p className="max-w-2xl text-sm sm:text-base leading-relaxed text-[var(--hw-ink-muted)]">
+      {description}
+    </p>
   </div>
 );
 
@@ -106,9 +113,8 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
   const [flowMode, setFlowMode] = useState<FlowMode>('instant');
 
   return (
-    <div className="max-w-4xl mx-auto space-y-10">
-      {/* Top Bar + Title */}
-      <div className="space-y-4 pb-6 border-b border-[var(--hw-border)]">
+    <div className="max-w-5xl mx-auto space-y-14">
+      <header className="space-y-7 pb-8 border-b border-[var(--hw-border)]">
         <div className="flex flex-wrap items-center gap-2">
           <button
             onClick={onBackToAbout}
@@ -124,330 +130,293 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
             Marketplace
           </button>
         </div>
-
-        <div className="space-y-2">
-          <h1 className="font-wordmark text-2xl sm:text-3xl font-bold tracking-[-0.03em] text-[var(--hw-ink)]">
-            How Hashwick Works Under the Hood
+        <div className="max-w-3xl space-y-4">
+          <div className="inline-flex items-center gap-2 font-mono-code text-sm font-semibold uppercase tracking-[0.12em] text-[var(--hw-accent)]">
+            <ShieldCheck className="h-4 w-4" />
+            Protocol guide
+          </div>
+          <h1 className="font-wordmark text-3xl sm:text-4xl font-bold leading-[1.15] tracking-[-0.035em] text-[var(--hw-ink)]">
+            How Hashwick works under the hood
           </h1>
-          <p className="text-sm sm:text-base text-[var(--hw-ink-muted)]">
-            Every listing uses one unified protocol. The storefront acts only as a blind relay—it
-            can never decrypt files or steal keys, even after a sale.
+          <p className="text-base sm:text-lg leading-relaxed text-[var(--hw-ink-muted)]">
+            A payment-for-decryption-key swap, settled on Bitcoin Cash. The storefront relays
+            ciphertext and signatures, but never holds your BCH or the keys to your files.
           </p>
         </div>
+      </header>
 
-        {/* Dynamic Presence Toggle */}
-        <div className="pt-2">
-          <div className="inline-flex rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-1">
+      {/* The entire protocol in one glance. */}
+      <section className="grid grid-cols-1 md:grid-cols-3 overflow-hidden rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)]">
+        {[
+          {
+            icon: FileLock2,
+            number: '01',
+            title: 'Encrypt privately',
+            body: 'The seller encrypts the file and signs the listing on their own device.',
+          },
+          {
+            icon: Cpu,
+            number: '02',
+            title: 'Verify before paying',
+            body: 'The buyer checks a sealed proof that the eventual on-chain secret unlocks the real file.',
+          },
+          {
+            icon: Lock,
+            number: '03',
+            title: 'Claim or refund',
+            body: 'The seller reveals the secret when claiming BCH. Otherwise, the buyer refunds after the timeout.',
+          },
+        ].map((item, index) => (
+          <div
+            key={item.number}
+            className={`p-5 sm:p-6 ${index > 0 ? 'border-t md:border-t-0 md:border-l border-[var(--hw-border)]' : ''}`}
+          >
+            <div className="flex items-center justify-between mb-5">
+              <item.icon className="h-5 w-5 text-[var(--hw-accent)]" />
+              <span className="font-mono-code text-sm text-[var(--hw-ink-faint)]">{item.number}</span>
+            </div>
+            <h2 className="text-base font-bold text-[var(--hw-ink)]">{item.title}</h2>
+            <p className="mt-2 text-sm leading-relaxed text-[var(--hw-ink-muted)]">{item.body}</p>
+          </div>
+        ))}
+      </section>
+
+      <section>
+        <PhaseHeading
+          eyebrow="Before checkout"
+          title="The listing never exposes its master key"
+          description="Publishing requires only a seller device and a BCH wallet. A storefront or mirror can host the encrypted archive without being able to read it."
+        />
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-5 sm:p-6">
+            <FileLock2 className="h-5 w-5 text-[var(--hw-warning)] mb-4" />
+            <h3 className="text-base font-bold text-[var(--hw-ink)]">Encrypt and sign locally</h3>
+            <p className="mt-2 text-sm leading-relaxed text-[var(--hw-ink-muted)]">
+              A random <code className="font-mono-code">K_master</code> encrypts the archive in
+              authenticated chunks. ML-DSA-65 signs the listing and its content hashes.
+            </p>
+            <code className="mt-4 block font-mono-code text-sm text-[var(--hw-ink)]">
+              h_master = SHA256(K_master)
+            </code>
+          </div>
+          <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-5 sm:p-6">
+            <ShieldCheck className="h-5 w-5 text-[var(--hw-verified)] mb-4" />
+            <h3 className="text-base font-bold text-[var(--hw-ink)]">Anchor the public commitment</h3>
+            <p className="mt-2 text-sm leading-relaxed text-[var(--hw-ink-muted)]">
+              Only ciphertext goes to storage. A small BCH transaction anchors the creator and
+              listing hash, making revisions and provenance independently verifiable.
+            </p>
+            <code className="mt-4 block overflow-x-auto font-mono-code text-sm text-[var(--hw-ink)]">
+              OP_RETURN “HWK1” &lt;creator&gt; &lt;listing_hash&gt;
+            </code>
+          </div>
+        </div>
+      </section>
+
+      <section>
+        <div className="flex flex-col lg:flex-row lg:items-end lg:justify-between gap-5 mb-7">
+          <div className="space-y-1.5">
+            <div className="font-mono-code text-sm font-semibold uppercase tracking-[0.1em] text-[var(--hw-accent)]">
+              During checkout
+            </div>
+            <h2 className="text-xl sm:text-2xl font-bold tracking-[-0.025em] text-[var(--hw-ink)]">
+              One protocol, two fulfilment speeds
+            </h2>
+            <p className="max-w-2xl text-sm leading-relaxed text-[var(--hw-ink-muted)]">
+              Availability changes how quickly the seller responds—not who controls the keys or escrow.
+            </p>
+          </div>
+          <div className="inline-flex self-start rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-1">
             <button
               onClick={() => setFlowMode('instant')}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-semibold transition-colors cursor-pointer ${
+              aria-pressed={flowMode === 'instant'}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-sm font-semibold transition-colors cursor-pointer ${
                 flowMode === 'instant'
                   ? 'bg-[var(--hw-ink)] text-[var(--hw-surface)]'
                   : 'text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)]'
               }`}
             >
-              <Zap className="h-3.5 w-3.5" />
-              Seller Client Online (Instant)
+              <Zap className="h-4 w-4" />
+              Instant
             </button>
             <button
               onClick={() => setFlowMode('manual')}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-semibold transition-colors cursor-pointer ${
+              aria-pressed={flowMode === 'manual'}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-sm font-semibold transition-colors cursor-pointer ${
                 flowMode === 'manual'
                   ? 'bg-[var(--hw-ink)] text-[var(--hw-surface)]'
                   : 'text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)]'
               }`}
             >
-              <UserCheck className="h-3.5 w-3.5" />
-              No Client Online (Manual)
+              <UserCheck className="h-4 w-4" />
+              Manual
             </button>
           </div>
         </div>
-      </div>
 
-      {/* PHASE 1: PUBLISH */}
-      <section className="space-y-4">
-        <div className="text-sm font-mono-code font-semibold uppercase tracking-[0.1em] text-[var(--hw-ink-faint)]">
-          Phase 1 · Add a Listing (No Server Required)
+        <div className="mb-7 rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface-subtle)]/55 p-4 sm:p-5 flex items-start gap-3">
+          {flowMode === 'instant' ? (
+            <Radio className="h-5 w-5 shrink-0 mt-0.5 text-[var(--hw-verified)]" />
+          ) : (
+            <Hourglass className="h-5 w-5 shrink-0 mt-0.5 text-[var(--hw-warning)]" />
+          )}
+          <p className="text-sm leading-relaxed text-[var(--hw-ink-muted)]">
+            <strong className="text-[var(--hw-ink)]">
+              {flowMode === 'instant' ? 'Seller client online.' : 'No seller client online.'}
+            </strong>{' '}
+            {flowMode === 'instant'
+              ? 'Fresh signed presence lets a browser dashboard, seller server, or custom client return a sealed offer within 30 seconds. The escrow uses a fixed 2-block refund timeout.'
+              : 'The encrypted request waits for any authenticated seller client. The buyer funds only after a valid offer arrives, using the longer refund timeout shown in the listing.'}
+          </p>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-11 gap-3 items-center">
-          <div className="md:col-span-5">
-            <FlowNode
-              actor="seller"
-              icon={FileLock2}
-              title="Encrypt Locally & Keep Key Private"
-              body="Seller encrypts the file with a random master key K_master, commits to its hash h_master, and signs the listing with ML-DSA-65. K_master never leaves the seller's device."
-              formula="C = AES-256-GCM(file, K_master)   ·   h_master = SHA256(K_master)"
-            />
-          </div>
-
-          <div className="md:col-span-1 flex justify-center">
-            <ArrowDown className="h-4 w-4 text-[var(--hw-ink-faint)] md:-rotate-90" />
-          </div>
-
-          <div className="md:col-span-5">
-            <FlowNode
-              actor="bch"
-              icon={ShieldCheck}
-              title="Upload Opaque Blob & Anchor on BCH"
-              body="Only the encrypted ciphertext C is uploaded to the storefront (or any HTTPS mirror). The listing hash is anchored on Bitcoin Cash so anyone can verify authenticity."
-              formula='OP_RETURN "HWK1" <creator_id_20B> <listing_sha256>'
-            />
-          </div>
-        </div>
-      </section>
-
-      <FlowArrow label="Same listing flips Instant ↔ Manual automatically via signed heartbeats" />
-
-      {/* PHASE 2: BLIND PQ-SEALED MAILBOX */}
-      <section className="space-y-4">
-        <div className="text-sm font-mono-code font-semibold uppercase tracking-[0.1em] text-[var(--hw-ink-faint)]">
-          Phase 2 · Blind Post-Quantum Sealed Offer (Before Payment)
-        </div>
-
-        <div className="max-w-2xl mx-auto">
-          <FlowNode
+        <div>
+          <FlowStep
+            number="1"
             actor="buyer"
             icon={Mail}
-            title="Send One-Time ML-KEM-768 Public Key (0 BCH Locked)"
-            body="Buyer's browser generates a fresh ephemeral ML-KEM-768 keypair and drops the public key into the storefront's blind mailbox. No BCH is locked yet."
-            formula="(buyer_pk, buyer_sk) = ML-KEM-768.KeyGen()   →   POST /api/requests"
+            title="Create a private purchase request"
+            body="The buyer generates a one-time ML-KEM-768 keypair. Only its public key goes into the storefront mailbox; no BCH has been locked and the seller never receives the buyer’s decryption secret."
+            formula="(buyer_pk, buyer_sk) = ML-KEM-768.KeyGen()"
           />
-
-          <FlowArrow
-            label={
-              flowMode === 'instant'
-                ? 'Live request + signed presence + a 30-second Instant offer deadline'
-                : 'Request waits in the blind mailbox for any seller client'
-            }
+          <FlowStep
+            number="2"
+            actor="seller"
+            icon={flowMode === 'instant' ? Radio : UserCheck}
+            title={flowMode === 'instant' ? 'Receive a sealed Instant offer' : 'Receive a sealed Manual offer'}
+            body="An authenticated seller client chooses a fresh secret t and proves that it wraps the listing’s real master key. The proof and wrapped key are sealed directly to the buyer’s one-time public key."
+            formula="envelope = ML-KEM-768.Seal(buyer_pk, { h_t, e, pi_wrap })"
           />
-
-          {flowMode === 'instant' ? (
-            <FlowNode
-              actor="seller"
-              icon={Radio}
-              title="Seller Client Seals an Instant Offer"
-              body="An authenticated seller client — this browser dashboard, the optional server, or a custom client — picks a fresh secret t, proves e wraps K_master with 128-bit PQ ZK (pi_wrap), and seals the offer strictly to buyer_pk. The offer commits to a 2-block refund term."
-              formula='envelope = ML-KEM-768.Seal(buyer_pk, { h_t, e, pi_wrap })'
-            />
-          ) : (
-            <FlowNode
-              actor="seller"
-              icon={UserCheck}
-              title="Seller Dashboard Seals Offer Automatically"
-              body="When the seller opens their dashboard, it picks a fresh secret t, generates pi_wrap, and seals (h_t, e, pi_wrap) strictly to buyer_pk before posting it to the mailbox — no approval click needed."
-              formula='envelope = ML-KEM-768.Seal(buyer_pk, { h_t, e, pi_wrap })'
-            />
-          )}
-
-          {/* Blind Indexer Callout */}
-          <div className="my-3 rounded-2xl border border-[var(--hw-border-strong)] bg-[var(--hw-surface-subtle)]/70 p-4 flex items-start gap-3">
-            <EyeOff className="h-5 w-5 text-[var(--hw-verified)] shrink-0 mt-0.5" />
-            <div className="space-y-1 text-sm">
-              <div className="font-bold text-[var(--hw-ink)]">
-                Why the storefront can never read your files
-              </div>
-              <p className="text-[var(--hw-ink-muted)] leading-relaxed">
-                The wrapped key <code className="font-mono-code text-[var(--hw-ink)]">e</code> only
-                travels inside the buyer&apos;s{' '}
-                <code className="font-mono-code text-[var(--hw-ink)]">ML-KEM-768</code> ciphertext.
-                Even after preimage{' '}
-                <code className="font-mono-code text-[var(--hw-ink)]">t</code> becomes public on
-                Bitcoin Cash, the storefront never saw{' '}
-                <code className="font-mono-code text-[var(--hw-ink)]">e</code>—so it can never
-                derive <code className="font-mono-code text-[var(--hw-ink)]">K_master</code>.
-              </p>
-            </div>
-          </div>
-
-          <FlowArrow label="Opaque sealed envelope + encrypted archive C downloaded before paying" />
-
-          <FlowNode
+          <FlowStep
+            number="3"
             actor="buyer"
             icon={Cpu}
-            title="Unseal & Verify ZK Proof Locally in WASM"
-            body="Buyer decrypts the envelope with buyer_sk, verifies the 128-bit PQ proof pi_wrap in ~180 ms, and downloads encrypted file C before sending a single satoshi."
-            formula="verify_kkw(h_t, h_master, e, pi_wrap) == true ✓"
+            title="Verify the exchange locally"
+            body="The buyer’s browser opens the envelope, checks the purchase mode and refund terms, and verifies the hash-based zero-knowledge proof in WASM. Payment cannot proceed on mismatched or invalid terms."
+            formula="verify_kkw(h_t, h_master, e, pi_wrap) = true"
           />
-        </div>
-      </section>
-
-      <FlowArrow label="Proof verified & encrypted file C held locally — safe to pay" />
-
-      {/* PHASE 3: LOCK ESCROW */}
-      <section className="space-y-4">
-        <div className="text-sm font-mono-code font-semibold uppercase tracking-[0.1em] text-[var(--hw-ink-faint)]">
-          Phase 3 · Lock BCH in Smart-Contract Escrow
-        </div>
-
-        <div className="max-w-2xl mx-auto">
-          <FlowNode
-            actor="buyer"
+          <FlowStep
+            number="4"
+            actor="bch"
             icon={Lock}
-            title="Fund P2SH32 HashLockEscrow"
-            body="Buyer derives a local ephemeral refund key in their browser vault and sends BCH from any wallet to the deterministic P2SH32 escrow address."
+            title="Fund the exact reviewed escrow"
+            body="The buyer reviews the unsigned transaction, then funds a deterministic P2SH32 HashLockEscrow from their own wallet. Their browser vault retains the independent refund key and recovery details."
             formula="HashLockEscrow(buyerPk, sellerPk, h_t, refundTimeoutBlocks)"
           />
         </div>
-      </section>
 
-      {/* VISUAL DECISION DIAMOND & SPLIT BRANCHES */}
-      <div className="flex flex-col items-center pt-1">
-        <div className="h-5 w-px bg-[var(--hw-border-strong)]" />
-        <div className="rounded-2xl border-2 border-[var(--hw-border-strong)] bg-[var(--hw-surface)] px-5 py-2.5 text-center shadow-sm">
-          <div className="font-mono-code text-sm font-bold uppercase tracking-wider text-[var(--hw-ink)]">
-            Two Enforced Outcomes
-          </div>
-          <div className="text-sm text-[var(--hw-ink-muted)] mt-0.5">
-            Bitcoin Cash enforces that exactly one path executes
-          </div>
-        </div>
-
-        {/* Visual Split Connector (Desktop) */}
-        <div className="hidden md:flex flex-col items-center w-full max-w-3xl">
-          <div className="h-5 w-px bg-[var(--hw-border-strong)]" />
-          <div className="w-1/2 h-px bg-[var(--hw-border-strong)]" />
-          <div className="w-1/2 flex justify-between">
-            <div className="flex flex-col items-center">
-              <div className="h-5 w-px bg-[var(--hw-verified)]" />
-              <ArrowDown className="h-4 w-4 text-[var(--hw-verified)] -mt-0.5" />
-            </div>
-            <div className="flex flex-col items-center">
-              <div className="h-5 w-px bg-[var(--hw-warning)]" />
-              <ArrowDown className="h-4 w-4 text-[var(--hw-warning)] -mt-0.5" />
-            </div>
-          </div>
-        </div>
-        <div className="md:hidden py-2">
-          <ArrowDown className="h-4 w-4 text-[var(--hw-ink-faint)]" />
-        </div>
-      </div>
-
-      {/* PHASE 4: SIDE-BY-SIDE BRANCHING OUTCOMES */}
-      <section className="grid grid-cols-1 md:grid-cols-2 gap-6 items-start">
-        {/* LEFT BRANCH: HAPPY PATH */}
-        <div className="rounded-2xl border border-[var(--hw-verified)]/40 bg-[var(--hw-verified-soft)]/25 p-5 space-y-2">
-          <div className="inline-flex items-center gap-2 text-sm font-mono-code font-bold uppercase tracking-wider text-[var(--hw-verified)] pb-1">
-            <CheckCircle2 className="h-4 w-4" />
-            Path A · Seller Claims Payment
-          </div>
-
-          {flowMode === 'instant' ? (
-            <FlowNode
-              actor="seller"
-              icon={Zap}
-              title="Automatic client claim (0-conf)"
-              body="The online seller client receives the funded event, waits for any BCH Double-Spend Proof, and confirms parent inputs are mined before claiming. (If unconfirmed change was spent, it waits 1 block automatically.)"
-            />
-          ) : (
-            <FlowNode
-              actor="seller"
-              icon={UserCheck}
-              title="Seller Claims in Dashboard"
-              body="Next time the seller opens Hashwick (or turns their lightweight server back on), the funded escrow is claimed directly to cold storage."
-            />
-          )}
-
-          <FlowArrow />
-
-          <FlowNode
-            actor="bch"
-            icon={KeyRound}
-            title="On-Chain claim(sellerSig, t)"
-            body="The contract checks SHA256(t) == h_t and pays BCH straight to the seller's cold wallet. Broadcasting this tx reveals secret t on the blockchain."
-            formula="require(sha256(preimage) == hashLock)"
-          />
-
-          <FlowArrow />
-
-          <FlowNode
-            actor="buyer"
-            icon={Download}
-            title="Extract t & Decrypt File"
-            body="Buyer's browser reads preimage t from the claim transaction, combines it with their private unwrapped e, verifies h_master, and decrypts file C locally."
-            formula='K_master = e XOR SHA256("wrap" || t)'
-          />
-        </div>
-
-        {/* RIGHT BRANCH: REFUND PATH */}
-        <div className="rounded-2xl border border-[var(--hw-warning)]/40 bg-[var(--hw-warning-soft)]/25 p-5 space-y-2">
-          <div className="inline-flex items-center gap-2 text-sm font-mono-code font-bold uppercase tracking-wider text-[var(--hw-warning)] pb-1">
-            <RotateCcw className="h-4 w-4" />
-            Path B · Seller Never Claims
-          </div>
-
-          <FlowNode
-            actor="bch"
-            icon={Hourglass}
-            title="Timelock Expires"
-            body={
-              flowMode === 'instant'
-                ? 'If the Instant seller never claims, the BCH block height advances past the signed 2-block timeout measured from funding confirmation.'
-                : 'If the seller never claims, the BCH block height advances past the agreed Manual timeout (e.g. 48h = 288 blocks).'
-            }
-            formula="require(this.age >= refundTimeoutBlocks)"
-          />
-
-          <FlowArrow />
-
-          <FlowNode
-            actor="buyer"
-            icon={Wallet}
-            title="Unilateral refund(buyerSig)"
-            body="Using the ephemeral key saved in the browser vault (or JSON backup), the buyer broadcasts the refund transaction with zero cooperation from the seller."
-            formula="100% of escrowed BCH → Buyer's refund address"
-          />
-
-          <div className="rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-4 text-sm text-[var(--hw-ink-muted)] leading-relaxed mt-3">
-            <strong className="text-[var(--hw-ink)]">Why nobody can cheat:</strong> The seller
-            cannot take BCH without revealing <code className="font-mono-code">t</code>,{' '}
-            <code className="font-mono-code">pi_wrap</code> guarantees{' '}
-            <code className="font-mono-code">t</code> unlocks the real file, and{' '}
-            <code className="font-mono-code">ML-KEM-768</code> ensures the storefront never sees{' '}
-            <code className="font-mono-code">e</code>.
+        <div className="mt-6 rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-5 flex items-start gap-3">
+          <EyeOff className="h-5 w-5 text-[var(--hw-verified)] shrink-0 mt-0.5" />
+          <div>
+            <h3 className="text-sm font-bold text-[var(--hw-ink)]">The relay stays blind throughout</h3>
+            <p className="mt-1 text-sm leading-relaxed text-[var(--hw-ink-muted)]">
+              The wrapped key travels only inside the buyer’s ML-KEM ciphertext. Even when the
+              secret later appears on-chain, the storefront cannot reconstruct the master key from
+              what it relayed.
+            </p>
           </div>
         </div>
       </section>
 
-      {/* Compact Cryptographic Primitives Reference */}
-      <section className="space-y-4 pt-4 border-t border-[var(--hw-border)]">
-        <h2 className="text-sm font-mono-code font-semibold uppercase tracking-[0.1em] text-[var(--hw-ink-faint)]">
-          Cryptographic Stack
-        </h2>
+      <section>
+        <PhaseHeading
+          eyebrow="Settlement"
+          title="Two outcomes, enforced by the contract"
+          description="The seller and buyer do not need to trust each other—or the storefront—to finish the exchange safely."
+        />
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+          <article className="rounded-2xl border border-[var(--hw-verified)]/35 bg-[var(--hw-verified-soft)]/30 p-5 sm:p-6">
+            <div className="flex items-center gap-2 text-[var(--hw-verified)]">
+              <CheckCircle2 className="h-5 w-5" />
+              <h3 className="text-base font-bold">Seller claims · buyer unlocks</h3>
+            </div>
+            <ol className="mt-6 space-y-6">
+              <li className="flex gap-3">
+                <KeyRound className="h-5 w-5 shrink-0 mt-0.5 text-[var(--hw-verified)]" />
+                <div>
+                  <h4 className="text-sm font-bold text-[var(--hw-ink)]">The claim reveals t on-chain</h4>
+                  <p className="mt-1 text-sm leading-relaxed text-[var(--hw-ink-muted)]">
+                    The escrow pays the seller only when the claim includes a valid signature and
+                    the preimage matching <code className="font-mono-code">h_t</code>.
+                  </p>
+                </div>
+              </li>
+              <li className="flex gap-3">
+                <Download className="h-5 w-5 shrink-0 mt-0.5 text-[var(--hw-verified)]" />
+                <div>
+                  <h4 className="text-sm font-bold text-[var(--hw-ink)]">The browser derives and decrypts</h4>
+                  <p className="mt-1 text-sm leading-relaxed text-[var(--hw-ink-muted)]">
+                    The buyer extracts t from the claim, verifies the recovered master key, then
+                    streams and authenticates the encrypted archive in 1 MiB chunks.
+                  </p>
+                </div>
+              </li>
+            </ol>
+            <code className="mt-6 block rounded-xl border border-[var(--hw-verified)]/20 bg-[var(--hw-surface)] px-4 py-3 font-mono-code text-sm text-[var(--hw-ink)]">
+              claim(sellerSig, t) → seller paid
+            </code>
+          </article>
+
+          <article className="rounded-2xl border border-[var(--hw-warning)]/35 bg-[var(--hw-warning-soft)]/25 p-5 sm:p-6">
+            <div className="flex items-center gap-2 text-[var(--hw-warning)]">
+              <RotateCcw className="h-5 w-5" />
+              <h3 className="text-base font-bold">Seller disappears · buyer refunds</h3>
+            </div>
+            <ol className="mt-6 space-y-6">
+              <li className="flex gap-3">
+                <Hourglass className="h-5 w-5 shrink-0 mt-0.5 text-[var(--hw-warning)]" />
+                <div>
+                  <h4 className="text-sm font-bold text-[var(--hw-ink)]">The agreed timeout expires</h4>
+                  <p className="mt-1 text-sm leading-relaxed text-[var(--hw-ink-muted)]">
+                    {flowMode === 'instant'
+                      ? 'Instant purchases use 2 blocks from funding confirmation, approximately 20 minutes.'
+                      : 'Manual purchases use the longer block timeout presented before payment, such as 48 hours.'}
+                  </p>
+                </div>
+              </li>
+              <li className="flex gap-3">
+                <Wallet className="h-5 w-5 shrink-0 mt-0.5 text-[var(--hw-warning)]" />
+                <div>
+                  <h4 className="text-sm font-bold text-[var(--hw-ink)]">The buyer refunds unilaterally</h4>
+                  <p className="mt-1 text-sm leading-relaxed text-[var(--hw-ink-muted)]">
+                    The refund key in the buyer vault signs the recovery transaction. Neither the
+                    seller nor Hashwick needs to approve it.
+                  </p>
+                </div>
+              </li>
+            </ol>
+            <code className="mt-6 block rounded-xl border border-[var(--hw-warning)]/20 bg-[var(--hw-surface)] px-4 py-3 font-mono-code text-sm text-[var(--hw-ink)]">
+              refund(buyerSig) after timeout
+            </code>
+          </article>
+        </div>
+      </section>
+
+      <section className="pt-2 border-t border-[var(--hw-border)]">
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 py-6">
+          <div>
+            <h2 className="text-lg font-bold text-[var(--hw-ink)]">Cryptographic stack</h2>
+            <p className="mt-1 text-sm text-[var(--hw-ink-muted)]">The standards and contract behind each step.</p>
+          </div>
+          <button
+            onClick={onBackToMarket}
+            className="inline-flex items-center gap-2 self-start text-sm font-semibold text-[var(--hw-accent)] hover:underline cursor-pointer"
+          >
+            Browse the marketplace
+            <ArrowRight className="h-4 w-4" />
+          </button>
+        </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           {[
-            {
-              name: 'ML-DSA-65',
-              tag: 'FIPS 204',
-              desc: 'Post-quantum lattice signatures for creator identities, listings, and live heartbeats.',
-            },
-            {
-              name: 'ML-KEM-768',
-              tag: 'FIPS 203',
-              desc: 'End-to-end post-quantum sealing so the storefront mailbox never sees wrapped keys.',
-            },
-            {
-              name: 'KKW ZK (pi_wrap)',
-              tag: '128-bit PQ',
-              desc: 'Hash-based MPC-in-the-Head proof with zero trusted setup, verified in WASM.',
-            },
-            {
-              name: 'CashScript + DSProof',
-              tag: 'BCH P2SH32',
-              desc: 'OP_SHA256 hash-lock escrow, BIP68 CSV refunds, and 0-conf double-spend alerts.',
-            },
-          ].map((item) => (
-            <div
-              key={item.name}
-              className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-4 space-y-1.5"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-sm font-bold text-[var(--hw-ink)]">{item.name}</span>
-                <span className="font-mono-code text-sm text-[var(--hw-accent)]">
-                  {item.tag}
-                </span>
-              </div>
-              <p className="text-sm leading-relaxed text-[var(--hw-ink-muted)]">{item.desc}</p>
+            ['ML-DSA-65', 'FIPS 204', 'Creator identities, signed listings, revisions, and presence.'],
+            ['ML-KEM-768', 'FIPS 203', 'Buyer-specific sealed offers that keep the relay blind.'],
+            ['KKW · pi_wrap', '128-bit PQ', 'Hash-based zero-knowledge proof with no trusted setup.'],
+            ['CashScript', 'BCH P2SH32', 'Hash-lock settlement, CSV refunds, and DSProof checks.'],
+          ].map(([name, tag, description]) => (
+            <div key={name} className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-5">
+              <div className="font-mono-code text-sm text-[var(--hw-accent)]">{tag}</div>
+              <h3 className="mt-2 text-sm font-bold text-[var(--hw-ink)]">{name}</h3>
+              <p className="mt-2 text-sm leading-relaxed text-[var(--hw-ink-muted)]">{description}</p>
             </div>
           ))}
         </div>

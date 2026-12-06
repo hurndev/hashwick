@@ -4,7 +4,8 @@ import {
   derivePubkeyHex,
   type BrowserBchNetwork,
 } from '@hashwick/contracts/browser';
-import type { CoverVariant, FreePreviewKind, Listing, SignedMediaSource } from '../data/listings';
+import type { CoverVariant, FreePreviewKind, Listing, SignedMediaSource } from '../data/catalog';
+import { estimateUsdFromBch, formatFileSize, formatRefundWindow, formatWaitBadge } from './format';
 import type { WasmSealedEnvelope } from './wasmCrypto';
 
 export const INDEXER_URL =
@@ -179,18 +180,6 @@ const COVER_CYCLE: CoverVariant[] = [
   'substation-nocturnes',
 ];
 
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function blocksToHoursLabel(blocks: number): string {
-  if (blocks === INSTANT_REFUND_TIMEOUT_BLOCKS) return '2 blocks (~20 min)';
-  const hours = Math.max(1, Math.round(blocks / 6));
-  return `${hours} hours`;
-}
-
 function remoteSourceToMedia(
   source: { sha256: string; sizeBytes: number; mimeType: string; mirrors: string[] },
 ): SignedMediaSource {
@@ -211,18 +200,18 @@ function previewKindFor(mimeType: string): FreePreviewKind {
 export function mapRemoteRowToListing(row: RemoteSignedListingRow, index: number): Listing {
   const b = row.signedListing.body;
   const priceBch = Number((b.priceSats / 1e8).toFixed(6));
-  const priceUsd = Number((priceBch * 400).toFixed(2));
+  const priceUsd = estimateUsdFromBch(priceBch);
   const mode = row.liveFulfillmentMode ?? (row.sellerOnline ? b.fulfillment.mode : 'manual');
   const refundTimeoutBlocks =
     mode === 'instant' ? INSTANT_REFUND_TIMEOUT_BLOCKS : b.fulfillment.refundTimeoutBlocks;
-  const refundAfterLabel = blocksToHoursLabel(refundTimeoutBlocks);
+  const refundAfterLabel = formatRefundWindow(refundTimeoutBlocks);
 
   const badgeLabel =
     mode === 'instant'
       ? 'Instant'
       : mode === 'next-block'
         ? '~10 min'
-        : `Manual · ${b.fulfillment.typicalWaitLabel.replace(' hours', 'h').replace(' hour', 'h')}`;
+        : `Manual · ${formatWaitBadge(b.fulfillment.typicalWaitLabel)}`;
 
   const headline =
     mode === 'instant'
@@ -254,10 +243,11 @@ export function mapRemoteRowToListing(row: RemoteSignedListingRow, index: number
       : 'Software') as Listing['category'],
     creatorName: b.creatorName,
     creatorId: b.creatorId,
+    payoutAddress: b.payoutAddress,
     verifiedDomain: b.verifiedDomain,
     priceBch,
     priceUsd,
-    fileSize: formatBytes(b.archive.sizeBytes),
+    fileSize: formatFileSize(b.archive.sizeBytes),
     formatSummary: b.formatSummary,
     fulfillment: {
       kind: mode,
@@ -509,6 +499,12 @@ export async function claimRefundLive(params: {
     });
     const bcastJson = (await bcastRes.json()) as { txid?: string; error?: string };
     if (!bcastRes.ok || !bcastJson.txid) {
+      const rawError = bcastJson.error ?? '';
+      if (/non-bip68-final|bip68/i.test(rawError)) {
+        throw new Error(
+          'The chain provider still treats this escrow as too young for its relative timelock, even though the confirmation counter shows enough blocks. No funds moved. This is a node/provider sync issue — retry shortly or point HASHWICK_ELECTRUM_HOST at a healthy Chipnet server.',
+        );
+      }
       throw new Error(
         bcastJson.error ??
           `Refund broadcast rejected (${bcastRes.status}) — check that CSV timeout blocks have elapsed.`,
@@ -660,6 +656,28 @@ export async function fetchLiveListings(): Promise<RemoteSignedListingRow[] | nu
     if (!res.ok) return null;
     const json = (await res.json()) as { listings: RemoteSignedListingRow[] };
     return json.listings;
+  } catch {
+    return null;
+  }
+}
+
+/** Fresh seller-presence check immediately before funding an Instant escrow. */
+export async function fetchListingAvailabilityLive(
+  listingId: string,
+): Promise<{ sellerOnline: boolean; mode: 'instant' | 'next-block' | 'manual' } | null> {
+  try {
+    const res = await fetch(`${INDEXER_URL}/api/listings`, {
+      signal: AbortSignal.timeout(5_000),
+    });
+    if (!res.ok) return null;
+    const json = (await res.json()) as { listings: RemoteSignedListingRow[] };
+    const row = json.listings.find((entry) => entry.listingId === listingId);
+    if (!row) return null;
+    const declaredMode = row.signedListing.body.fulfillment.mode;
+    return {
+      sellerOnline: Boolean(row.sellerOnline),
+      mode: row.liveFulfillmentMode ?? (row.sellerOnline ? declaredMode : 'manual'),
+    };
   } catch {
     return null;
   }

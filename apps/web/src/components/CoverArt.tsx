@@ -1,5 +1,5 @@
 import React from 'react';
-import { CoverVariant } from '../data/listings';
+import { CoverVariant } from '../data/catalog';
 
 interface CoverArtProps {
   variant: CoverVariant;
@@ -75,7 +75,7 @@ const GeneratedCoverArt: React.FC<{
             fontFamily="JetBrains Mono, monospace"
             letterSpacing="1.6"
           >
-            KESTREL · REEL 09 · 48KHZ
+            HASHWICK · 009 · 48KHZ
           </text>
         </svg>
       );

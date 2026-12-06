@@ -516,10 +516,8 @@ export async function prepareListingFromBrowserVault(params: {
     sellerBchPubkeyHex: params.vault.escrowClaimKey.publicKeyHex,
     payoutAddress: params.payoutAddress.trim(),
     title: params.title.trim(),
-    subtitle: params.subtitle.trim() || `DRM-free direct listing (${params.fileName})`,
-    description:
-      params.description.trim() ||
-      `Direct DRM-free digital listing anchored on Bitcoin Cash.`,
+    subtitle: params.subtitle.trim(),
+    description: params.description.trim(),
     category: params.category,
     formatSummary: params.fileName.split('.').pop()?.toUpperCase() || 'ARCHIVE',
     contents: [params.fileName],
@@ -589,6 +587,8 @@ export async function prepareListingRevisionFromBrowserVault(params: {
     title?: string;
     subtitle?: string;
     description?: string;
+    category?: string;
+    payoutAddress?: string;
     priceSats?: number;
     autoSpeed?: 'instant' | 'next-block';
     typicalWaitLabel?: string;
@@ -605,8 +605,10 @@ export async function prepareListingRevisionFromBrowserVault(params: {
     status: params.status ?? current.status,
     verifiedDomain: params.vault.verifiedDomain || null,
     title: params.updates?.title?.trim() || current.title,
-    subtitle: params.updates?.subtitle?.trim() || current.subtitle,
-    description: params.updates?.description?.trim() || current.description,
+    subtitle: params.updates?.subtitle?.trim() ?? current.subtitle,
+    description: params.updates?.description?.trim() ?? current.description,
+    category: params.updates?.category ?? current.category,
+    payoutAddress: params.updates?.payoutAddress?.trim() || current.payoutAddress,
     priceSats: params.updates?.priceSats ?? current.priceSats,
     fulfillment: {
       ...current.fulfillment,

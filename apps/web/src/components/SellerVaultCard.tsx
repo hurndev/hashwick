@@ -1,0 +1,322 @@
+import React from 'react';
+import {
+  ChevronDown,
+  ChevronUp,
+  Download,
+  KeyRound,
+  Loader2,
+  Settings,
+  ShieldCheck,
+  Upload,
+} from 'lucide-react';
+import type { ConnectedWalletState } from '../lib/walletConnector';
+import type { SellerVault } from '../lib/sellerVault';
+import { CopyableHash } from './CopyableHash';
+
+interface SellerVaultCardProps {
+  browserVault: SellerVault | null;
+  vaultSettingsOpen: boolean;
+  vaultInitBusy: boolean;
+  creatorNameDraft: string;
+  payoutDraft: string;
+  domainDraft: string;
+  domainBusy: boolean;
+  wellKnownJson: string | null;
+  connectedWallet: ConnectedWalletState | null;
+  onOpenWalletConnect?: () => void;
+  onToggleSettings: () => void;
+  onCreateVault: () => void;
+  onCreatorNameChange: (value: string) => void;
+  onPayoutChange: (value: string) => void;
+  onDomainChange: (value: string) => void;
+  onSaveProfile: (event: React.FormEvent) => void;
+  onGenerateDomainFile: () => void;
+  onDownloadKeyfile: () => void;
+  onImportVault: (file: File | null) => void;
+}
+
+export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
+  browserVault,
+  vaultSettingsOpen,
+  vaultInitBusy,
+  creatorNameDraft,
+  payoutDraft,
+  domainDraft,
+  domainBusy,
+  wellKnownJson,
+  connectedWallet,
+  onOpenWalletConnect,
+  onToggleSettings,
+  onCreateVault,
+  onCreatorNameChange,
+  onPayoutChange,
+  onDomainChange,
+  onSaveProfile,
+  onGenerateDomainFile,
+  onDownloadKeyfile,
+  onImportVault,
+}) => {
+  return (
+      <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] overflow-hidden">
+        <div className="px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          {browserVault ? (
+            <>
+              <div className="min-w-0 space-y-1">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <ShieldCheck className="h-4 w-4 text-[var(--hw-verified)] shrink-0" />
+                  <span className="text-base font-bold text-[var(--hw-ink)] truncate">
+                    {browserVault.creatorName}
+                  </span>
+                  <span className="rounded-full px-2.5 py-0.5 font-mono-code text-sm font-medium bg-[var(--hw-surface-subtle)] text-[var(--hw-ink-muted)]">
+                    {Object.keys(browserVault.catalog).length} listing
+                    {Object.keys(browserVault.catalog).length === 1 ? '' : 's'}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                  <CopyableHash
+                    label="ID:"
+                    value={browserVault.identity.creator_id}
+                    head={10}
+                    tail={6}
+                  />
+                  {browserVault.payoutAddress && (
+                    <CopyableHash
+                      label="Payout:"
+                      value={browserVault.payoutAddress}
+                      head={14}
+                      tail={6}
+                    />
+                  )}
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={onToggleSettings}
+                className={`inline-flex items-center justify-center gap-2 rounded-xl px-3.5 py-2 text-sm font-semibold border transition-colors shrink-0 cursor-pointer ${
+                  vaultSettingsOpen
+                    ? 'border-[var(--hw-accent)] bg-[var(--hw-accent-soft)] text-[var(--hw-accent)]'
+                    : 'border-[var(--hw-border)] bg-[var(--hw-bg)] text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)]'
+                }`}
+              >
+                <Settings className="h-3.5 w-3.5" />
+                Settings &amp; Backup
+                {vaultSettingsOpen ? (
+                  <ChevronUp className="h-3.5 w-3.5" />
+                ) : (
+                  <ChevronDown className="h-3.5 w-3.5" />
+                )}
+              </button>
+            </>
+          ) : (
+            <form
+              className="w-full flex flex-col lg:flex-row lg:items-end gap-4"
+              onSubmit={(event) => {
+                event.preventDefault();
+                onCreateVault();
+              }}
+            >
+              <div className="flex-1 space-y-3">
+                <div>
+                  <div className="text-sm font-bold text-[var(--hw-ink)]">
+                    Create your seller identity
+                  </div>
+                  <p className="mt-0.5 text-sm text-[var(--hw-ink-muted)]">
+                    Choose the public name buyers will see.
+                  </p>
+                </div>
+                <div className="max-w-md space-y-1.5">
+                  <label
+                    htmlFor="seller-name"
+                    className="block text-sm font-medium text-[var(--hw-ink-muted)]"
+                  >
+                    Seller name
+                  </label>
+                  <input
+                    id="seller-name"
+                    type="text"
+                    value={creatorNameDraft}
+                    onChange={(event) => onCreatorNameChange(event.target.value)}
+                    placeholder="Your name or studio"
+                    required
+                    maxLength={80}
+                    autoComplete="nickname"
+                    className="hw-input w-full rounded-xl px-3.5 py-2.5 text-sm"
+                  />
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="submit"
+                  disabled={vaultInitBusy || !creatorNameDraft.trim()}
+                  className="inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-60 cursor-pointer"
+                >
+                  {vaultInitBusy ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <KeyRound className="h-3.5 w-3.5" />
+                  )}
+                  Create identity
+                </button>
+                <label className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2.5 text-sm font-semibold border border-[var(--hw-border)] bg-[var(--hw-bg)] text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)] cursor-pointer">
+                  <Upload className="h-3.5 w-3.5" />
+                  Import backup
+                  <input
+                    type="file"
+                    accept="application/json,.json"
+                    className="hidden"
+                    onChange={(event) => {
+                      onImportVault(event.target.files?.[0] ?? null);
+                      event.target.value = '';
+                    }}
+                  />
+                </label>
+              </div>
+            </form>
+          )}
+        </div>
+
+        {browserVault && vaultSettingsOpen && (
+          <div className="border-t border-[var(--hw-border)] bg-[var(--hw-bg)]/50 px-5 py-5 space-y-5">
+            <form onSubmit={onSaveProfile} className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="space-y-1.5">
+                  <label className="block text-sm font-medium text-[var(--hw-ink-muted)]">
+                    Seller name
+                  </label>
+                  <input
+                    type="text"
+                    value={creatorNameDraft}
+                    onChange={(e) => onCreatorNameChange(e.target.value)}
+                    required
+                    maxLength={80}
+                    className="hw-input w-full rounded-xl px-3.5 py-2.5 text-sm"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="block text-sm font-medium text-[var(--hw-ink-muted)]">
+                      BCH Payout Address
+                    </label>
+                    {connectedWallet && payoutDraft !== connectedWallet.address && (
+                      <button
+                        type="button"
+                        onClick={() => onPayoutChange(connectedWallet.address)}
+                        className="text-sm text-[var(--hw-accent)] hover:underline cursor-pointer"
+                      >
+                        Use connected wallet
+                      </button>
+                    )}
+                    {!connectedWallet && onOpenWalletConnect && (
+                      <button
+                        type="button"
+                        onClick={onOpenWalletConnect}
+                        className="text-sm text-[var(--hw-accent)] hover:underline cursor-pointer"
+                      >
+                        Connect wallet
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="text"
+                    value={payoutDraft}
+                    onChange={(e) => onPayoutChange(e.target.value)}
+                    placeholder="bchtest:q... or bitcoincash:q..."
+                    className="w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface)] px-3.5 py-2.5 font-mono-code text-sm text-[var(--hw-ink)] focus:outline-none focus:border-[var(--hw-accent)]"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-sm font-medium text-[var(--hw-ink-muted)]">
+                  Verified domain (optional)
+                </label>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="text"
+                    value={domainDraft}
+                    onChange={(event) => onDomainChange(event.target.value)}
+                    placeholder="example.com"
+                    className="hw-input flex-1 rounded-xl px-3.5 py-2.5 font-mono-code text-sm"
+                  />
+                  <button
+                    type="button"
+                    onClick={onGenerateDomainFile}
+                    disabled={domainBusy || !domainDraft.trim()}
+                    className="inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--hw-accent)] px-4 py-2.5 text-sm font-bold text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-60 cursor-pointer shrink-0"
+                  >
+                    {domainBusy ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <ShieldCheck className="h-4 w-4" />
+                    )}
+                    Sign .well-known file
+                  </button>
+                </div>
+                <p className="text-sm text-[var(--hw-ink-faint)]">
+                  Serve the signed JSON at{' '}
+                  <code className="font-mono-code">/.well-known/hashwick.json</code>. New listings
+                  will claim this domain and creator pages verify it live.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[var(--hw-border)]">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={onDownloadKeyfile}
+                    className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-sm font-semibold border border-[var(--hw-border)] bg-[var(--hw-surface)] text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)] cursor-pointer"
+                    title="Download your seller keyfile for backup or running an Instant server"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    Export Keyfile
+                  </button>
+                  <label className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-sm font-semibold border border-[var(--hw-border)] bg-[var(--hw-surface)] text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)] cursor-pointer">
+                    <Upload className="h-3.5 w-3.5" />
+                    Import Keyfile
+                    <input
+                      type="file"
+                      accept="application/json,.json"
+                      className="hidden"
+                      onChange={(e) => {
+                        onImportVault(e.target.files?.[0] ?? null);
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+                </div>
+
+                <button
+                  type="submit"
+                  className="rounded-xl px-4 py-2 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] cursor-pointer"
+                >
+                  Save Changes
+                </button>
+              </div>
+            </form>
+
+            {wellKnownJson && (
+              <div className="space-y-2 border-t border-[var(--hw-border)] pt-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-sm font-semibold text-[var(--hw-ink)]">
+                    Upload this signed file
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void navigator.clipboard.writeText(wellKnownJson)}
+                    className="rounded-lg border border-[var(--hw-border)] bg-[var(--hw-bg)] px-2.5 py-1.5 text-sm font-semibold text-[var(--hw-ink)] hover:border-[var(--hw-accent)] cursor-pointer"
+                  >
+                    Copy JSON
+                  </button>
+                </div>
+                <pre className="max-h-64 overflow-auto rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] p-4 font-mono-code text-sm leading-relaxed text-[var(--hw-ink)]">
+                  <code>{wellKnownJson}</code>
+                </pre>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+  );
+};

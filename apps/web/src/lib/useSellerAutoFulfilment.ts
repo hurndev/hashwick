@@ -184,6 +184,13 @@ export function useSellerAutoFulfilment({
 
     for (const request of requests) {
       if (request.status === 'requested') {
+        // A buyer who let the Instant window close is not seller work.
+        const instantWindowClosed =
+          request.purchaseMode === 'instant' &&
+          Boolean(request.offerDeadlineAt) &&
+          Date.now() >= Date.parse(request.offerDeadlineAt!);
+        if (instantWindowClosed) continue;
+
         if (vault?.catalog[request.listingId]) {
           actions.push({ request, kind: 'offer-browser' });
         } else if (walletStatus) {
@@ -214,7 +221,7 @@ export function useSellerAutoFulfilment({
           blocked.push({
             request,
             action: 'claim-escrow',
-            message: `Preimage for request ${request.requestId.slice(0, 8)}… is not in this browser's Seller Vault. Import the keyfile that accepted this order.`,
+            message: `Preimage for a funded escrow is not in this browser's Seller Vault. Import the keyfile that accepted the order.`,
           });
         }
       }
@@ -332,6 +339,19 @@ export function useSellerAutoFulfilment({
         const fresh = await fetchPurchaseRequestLive(request.requestId);
         if (!mountedRef.current) return;
         if (fresh?.status === 'cancelled') {
+          removeEntry(key);
+          attemptsRef.current.delete(key);
+          continue;
+        }
+        // The buyer's Instant window closed before the seal landed. That is an expected race,
+        // not a seller failure, so stay silent instead of asking the seller to retry.
+        const expiredDuringSeal =
+          !isClaim &&
+          fresh?.status === 'requested' &&
+          fresh.purchaseMode === 'instant' &&
+          Boolean(fresh.offerDeadlineAt) &&
+          Date.now() >= Date.parse(fresh.offerDeadlineAt!);
+        if (expiredDuringSeal) {
           removeEntry(key);
           attemptsRef.current.delete(key);
           continue;

@@ -1,6 +1,5 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
-  ArrowLeft,
   ArrowUpRight,
   CheckCircle2,
   Clock,
@@ -26,10 +25,16 @@ import {
   type StoredBuyerSwap,
 } from '../lib/buyerVault';
 import {
+  cancelPurchaseRequestLive,
   claimRefundLive,
   fetchEscrowStatusLive,
+  fetchPurchaseRequestLive,
   type LiveEscrowStatus,
+  type LivePurchaseRequestStatus,
 } from '../lib/liveApi';
+import { isEscrowLockedSwap, isRequestOffered } from '../lib/requestStatus';
+import { downloadJsonFile } from '../lib/download';
+import { BackButton } from './BackButton';
 import { CopyableHash } from './CopyableHash';
 
 interface PurchasesPageProps {
@@ -55,6 +60,9 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
   );
   const [savedAddrFlash, setSavedAddrFlash] = useState(false);
   const [statusMap, setStatusMap] = useState<Record<string, LiveEscrowStatus>>({});
+  const [requestStatuses, setRequestStatuses] = useState<
+    Record<string, LivePurchaseRequestStatus>
+  >({});
   const [checkingId, setCheckingId] = useState<string | null>(null);
   const [refundBusyId, setRefundBusyId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -65,6 +73,70 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
     setVault(v);
     onVaultChange();
   };
+
+  // Sync unfunded requests with the indexer: surface offers that arrived, cancel expired
+  // Instant attempts, and drop older duplicate attempts for the same listing.
+  useEffect(() => {
+    let cancelled = false;
+    const current = loadBuyerVault();
+    const pending = current.swaps.filter(
+      (swap) => swap.status === 'requested' && swap.requestId,
+    );
+    if (pending.length === 0) return;
+
+    // Keep only the newest unfunded attempt per listing; earlier ones are duplicate noise.
+    const newestByListing = new Map<string, string>();
+    [...pending]
+      .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
+      .forEach((swap) => {
+        if (!newestByListing.has(swap.listingId)) newestByListing.set(swap.listingId, swap.id);
+      });
+
+    void (async () => {
+      let vaultChanged = false;
+      const statuses: Record<string, LivePurchaseRequestStatus> = {};
+      for (const swap of pending) {
+        const latest = await fetchPurchaseRequestLive(swap.requestId!);
+        if (cancelled) return;
+        if (latest) statuses[swap.id] = latest.status;
+
+        if (newestByListing.get(swap.listingId) !== swap.id) {
+          removeBuyerSwap(swap.id);
+          vaultChanged = true;
+          continue;
+        }
+        if (!latest) continue;
+        if (latest.status === 'cancelled' || latest.status === 'refunded') {
+          removeBuyerSwap(swap.id);
+          vaultChanged = true;
+          continue;
+        }
+        const instantExpired =
+          latest.status === 'requested' &&
+          latest.purchaseMode === 'instant' &&
+          Boolean(latest.offerDeadlineAt) &&
+          Date.now() >= Date.parse(latest.offerDeadlineAt!);
+        if (instantExpired) {
+          if (swap.cancelTokenHex) {
+            await cancelPurchaseRequestLive(swap.requestId!, swap.cancelTokenHex).catch(
+              () => undefined,
+            );
+          }
+          removeBuyerSwap(swap.id);
+          vaultChanged = true;
+        }
+      }
+      if (cancelled) return;
+      setRequestStatuses(statuses);
+      if (vaultChanged) {
+        setVault(loadBuyerVault());
+        onVaultChange();
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [onVaultChange]);
 
   const handleSaveRefundAddr = (e: React.FormEvent) => {
     e.preventDefault();
@@ -132,14 +204,10 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
   };
 
   const handleExport = (swap: StoredBuyerSwap) => {
-    const json = exportRecoveryReceiptJson(swap);
-    const blob = new Blob([json], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `hashwick-recovery-${swap.listingId}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadJsonFile(
+      `hashwick-recovery-${swap.listingId}.json`,
+      exportRecoveryReceiptJson(swap),
+    );
   };
 
   const handleImportFile = async (file: File | null) => {
@@ -162,14 +230,20 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
   };
 
   const unlockedCount = vault.swaps.filter((s) => s.status === 'unlocked').length;
-  const activeEscrowCount = vault.swaps.filter(
-    (s) => s.status === 'waiting_confirm' || s.status === 'settling',
-  ).length;
+  const activeEscrowCount = vault.swaps.filter(isEscrowLockedSwap).length;
 
-  const statusBadge = (status: StoredBuyerSwap['status']) => {
+  const statusBadge = (
+    status: StoredBuyerSwap['status'],
+    liveStatus?: LivePurchaseRequestStatus,
+  ) => {
     switch (status) {
       case 'requested':
-        return (
+        return isRequestOffered(liveStatus) ? (
+          <span className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-sm font-mono-code font-semibold bg-[var(--hw-verified-soft)] text-[var(--hw-verified)]">
+            <CheckCircle2 className="h-3 w-3" />
+            Offer ready
+          </span>
+        ) : (
           <span className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-sm font-mono-code font-semibold bg-[var(--hw-warning-soft)] text-[var(--hw-warning)]">
             <Hourglass className="h-3 w-3" />
             Awaiting Offer
@@ -217,13 +291,7 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
       {/* Page Top Header */}
       <div className="flex flex-wrap items-end justify-between gap-4 pb-6 border-b border-[var(--hw-border)]">
         <div className="space-y-3">
-          <button
-            onClick={onBack}
-            className="inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-sm font-medium border border-[var(--hw-border)] bg-[var(--hw-surface)] text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)] transition-colors cursor-pointer"
-          >
-            <ArrowLeft className="h-4 w-4" />
-            Back
-          </button>
+          <BackButton onClick={onBack} />
           <div>
             <h1 className="font-wordmark text-2xl sm:text-3xl font-bold tracking-[-0.025em] text-[var(--hw-ink)]">
               Purchases
@@ -353,9 +421,7 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
             <div className="space-y-4">
               {vault.swaps.map((swap) => {
                 const st = statusMap[swap.id];
-                const isRefundCandidate =
-                  (swap.status === 'settling' || swap.status === 'waiting_confirm') &&
-                  Boolean(swap.fundTxId);
+                const isRefundCandidate = isEscrowLockedSwap(swap) && Boolean(swap.fundTxId);
                 return (
                   <div
                     key={swap.id}
@@ -367,7 +433,7 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
                           <h3 className="text-base font-bold text-[var(--hw-ink)] truncate">
                             {swap.listingTitle}
                           </h3>
-                          {statusBadge(swap.status)}
+                          {statusBadge(swap.status, requestStatuses[swap.id])}
                         </div>
                         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-sm text-[var(--hw-ink-muted)]">
                           <span className="font-mono-code font-semibold text-[var(--hw-ink)]">
@@ -388,7 +454,11 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
                           onClick={() => onResumeSwap(swap)}
                           className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] cursor-pointer"
                         >
-                          {swap.status === 'unlocked' ? 'Open Download' : 'Open Swap'}
+                          {swap.status === 'unlocked'
+                            ? 'Open Download'
+                            : isRequestOffered(requestStatuses[swap.id])
+                              ? 'Review & Pay'
+                              : 'Open Swap'}
                           <ArrowUpRight className="h-3.5 w-3.5" />
                         </button>
                         <button
@@ -438,7 +508,7 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
                           {st.spent
                             ? 'Escrow spent on-chain'
                             : st.canRefund
-                              ? 'CSV timeout elapsed — refund ready'
+                              ? 'CSV timeout elapsed — network check on refund'
                               : `${st.blocksRemaining} blocks until refund`}
                         </span>
                       </div>
