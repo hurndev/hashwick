@@ -21,6 +21,8 @@ interface SellerVaultCardProps {
   creatorNameDraft: string;
   payoutDraft: string;
   domainDraft: string;
+  nostrNpubDraft: string;
+  creatorLinkUrlDraft: string;
   domainBusy: boolean;
   wellKnownJson: string | null;
   connectedWallet: ConnectedWalletState | null;
@@ -30,6 +32,8 @@ interface SellerVaultCardProps {
   onCreatorNameChange: (value: string) => void;
   onPayoutChange: (value: string) => void;
   onDomainChange: (value: string) => void;
+  onNostrNpubChange: (value: string) => void;
+  onCreatorLinkUrlChange: (value: string) => void;
   onSaveProfile: (event: React.FormEvent) => void;
   onGenerateDomainFile: () => void;
   onDownloadKeyfile: () => void;
@@ -43,6 +47,8 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
   creatorNameDraft,
   payoutDraft,
   domainDraft,
+  nostrNpubDraft,
+  creatorLinkUrlDraft,
   domainBusy,
   wellKnownJson,
   connectedWallet,
@@ -52,6 +58,8 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
   onCreatorNameChange,
   onPayoutChange,
   onDomainChange,
+  onNostrNpubChange,
+  onCreatorLinkUrlChange,
   onSaveProfile,
   onGenerateDomainFile,
   onDownloadKeyfile,
@@ -271,6 +279,40 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
                   <code className="font-mono-code">/.well-known/hashwick.json</code>. New listings
                   will claim this domain and creator pages verify it live.
                 </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="space-y-1.5">
+                  <label className="block text-sm font-medium text-[var(--hw-ink-muted)]">
+                    Nostr npub (optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={nostrNpubDraft}
+                    onChange={(event) => onNostrNpubChange(event.target.value)}
+                    placeholder="npub1..."
+                    className="hw-input w-full rounded-xl px-3.5 py-2.5 font-mono-code text-sm"
+                  />
+                  <p className="text-sm text-[var(--hw-ink-faint)]">
+                    Shown on your creator profile for Web-of-Trust discovery across Nostr clients.
+                  </p>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="block text-sm font-medium text-[var(--hw-ink-muted)]">
+                    External profile link (optional)
+                  </label>
+                  <input
+                    type="url"
+                    value={creatorLinkUrlDraft}
+                    onChange={(event) => onCreatorLinkUrlChange(event.target.value)}
+                    placeholder="https://github.com/yourhandle"
+                    className="hw-input w-full rounded-xl px-3.5 py-2.5 text-sm"
+                  />
+                  <p className="text-sm text-[var(--hw-ink-faint)]">
+                    Link your website, GitHub, Bandcamp, or Mastodon profile on new listings.
+                  </p>
+                </div>
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[var(--hw-border)]">

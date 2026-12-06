@@ -9,6 +9,7 @@ import type {
   PurchaseRequestStatus,
   SealedEnvelope,
   SignedListing,
+  SignedSellerReportReply,
 } from '@hashwick/protocol';
 
 export type ApprovalStatus = 'pending' | 'approved' | 'rejected';
@@ -115,6 +116,22 @@ export class IndexerStore {
         auth_token_hash TEXT NOT NULL,
         payload_json TEXT NOT NULL,
         updated_at TEXT NOT NULL
+      );
+
+      -- Creator ML-DSA-65 signed replies attached to buyer defect reports.
+      CREATE TABLE IF NOT EXISTS report_replies (
+        escrow_txid TEXT NOT NULL,
+        escrow_vout INTEGER NOT NULL,
+        listing_id TEXT NOT NULL,
+        reply_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (escrow_txid, escrow_vout)
+      );
+
+      -- Persistent indexer key/value metadata (e.g. storefront moderator ML-KEM-768 keypair).
+      CREATE TABLE IF NOT EXISTS indexer_state (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
       );
     `);
 
@@ -607,11 +624,84 @@ export class IndexerStore {
     const rows = (
       listingId
         ? this.db
-            .prepare(`SELECT report_json FROM defect_reports WHERE listing_id = ? ORDER BY id DESC`)
+            .prepare(
+              `SELECT d.report_json, r.reply_json
+               FROM defect_reports d
+               LEFT JOIN report_replies r
+                 ON d.escrow_txid = r.escrow_txid AND d.escrow_vout = r.escrow_vout
+               WHERE d.listing_id = ?
+               ORDER BY d.id DESC`,
+            )
             .all(listingId)
-        : this.db.prepare(`SELECT report_json FROM defect_reports ORDER BY id DESC`).all()
-    ) as Array<{ report_json: string }>;
-    return rows.map((r) => JSON.parse(r.report_json) as ProofOfPurchaseReport);
+        : this.db
+            .prepare(
+              `SELECT d.report_json, r.reply_json
+               FROM defect_reports d
+               LEFT JOIN report_replies r
+                 ON d.escrow_txid = r.escrow_txid AND d.escrow_vout = r.escrow_vout
+               ORDER BY d.id DESC`,
+            )
+            .all()
+    ) as Array<{ report_json: string; reply_json: string | null }>;
+    return rows.map((r) => {
+      const report = JSON.parse(r.report_json) as ProofOfPurchaseReport;
+      if (r.reply_json) {
+        report.sellerReply = JSON.parse(r.reply_json) as SignedSellerReportReply;
+      }
+      return report;
+    });
+  }
+
+  getDefectReport(escrowTxId: string, escrowVout: number): ProofOfPurchaseReport | null {
+    const row = this.db
+      .prepare(
+        `SELECT d.report_json, r.reply_json
+         FROM defect_reports d
+         LEFT JOIN report_replies r
+           ON d.escrow_txid = r.escrow_txid AND d.escrow_vout = r.escrow_vout
+         WHERE d.escrow_txid = ? AND d.escrow_vout = ?`,
+      )
+      .get(escrowTxId, escrowVout) as { report_json: string; reply_json: string | null } | undefined;
+    if (!row) return null;
+    const report = JSON.parse(row.report_json) as ProofOfPurchaseReport;
+    if (row.reply_json) {
+      report.sellerReply = JSON.parse(row.reply_json) as SignedSellerReportReply;
+    }
+    return report;
+  }
+
+  upsertReportReply(reply: SignedSellerReportReply): void {
+    this.db
+      .prepare(
+        `INSERT INTO report_replies (escrow_txid, escrow_vout, listing_id, reply_json, created_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(escrow_txid, escrow_vout) DO UPDATE SET
+           reply_json = excluded.reply_json,
+           created_at = excluded.created_at`,
+      )
+      .run(
+        reply.body.escrowTxId,
+        reply.body.escrowVout,
+        reply.body.listingId,
+        JSON.stringify(reply),
+        reply.body.createdAt,
+      );
+  }
+
+  getState(key: string): string | null {
+    const row = this.db
+      .prepare(`SELECT value FROM indexer_state WHERE key = ?`)
+      .get(key) as { value: string } | undefined;
+    return row ? String(row.value) : null;
+  }
+
+  setState(key: string, value: string): void {
+    this.db
+      .prepare(
+        `INSERT INTO indexer_state (key, value) VALUES (?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+      )
+      .run(key, value);
   }
 
   // --- Blind E2E-Encrypted Buyer Library Sync ---

@@ -71,6 +71,22 @@ export type ListingCategory =
 
 export type ListingStatus = 'active' | 'delisted';
 
+/** Signed Nostr NIP-01 event proving a Nostr `npub` controls a Hashwick `hwk1...` creator identity. */
+export interface NostrIdentityAttestation {
+  id: string; // 64-char lowercase hex SHA-256 of serialized [0, pubkey, created_at, kind, tags, content]
+  pubkey: string; // 64-char lowercase hex x-only secp256k1 pubkey matching npub
+  created_at: number;
+  kind: number;
+  tags: string[][];
+  content: string;
+  sig: string; // 128-char lowercase hex BIP-340 Schnorr signature
+}
+
+export interface CreatorExternalLink {
+  label: string;
+  url: string;
+}
+
 /** Unsigned canonical listing body signed by the creator's ML-DSA-65 identity key. */
 export interface ListingBody {
   version: 1;
@@ -80,6 +96,12 @@ export interface ListingBody {
   creatorId: string; // hwk1... Bech32m hash of ML-DSA-65 public key
   creatorName: string;
   verifiedDomain: string | null;
+  /** Optional creator Nostr npub (bech32 `npub1...`) for Web-of-Trust cross-verification. */
+  nostrNpub?: string | null;
+  /** Signed Nostr NIP-01 event mutually binding `nostrNpub` <-> `creatorId`. */
+  nostrAttestation?: NostrIdentityAttestation | null;
+  /** Optional creator external profile links (GitHub/Codeberg, Bandcamp, YouTube, etc.). */
+  creatorLinks?: CreatorExternalLink[];
   /**
    * Seller's ML-KEM-768 encapsulation key used by buyers to end-to-end encrypt funding notices
    * so storefront relays cannot link listings to on-chain BCH escrow transactions.
@@ -237,6 +259,32 @@ export interface IndexerInfo {
   approvalRequired: boolean;
   nonRefundableIfModerated: boolean;
   maxUploadBytes: number;
+  /** Optional storefront moderator ML-KEM-768 pubkey for opt-in private dispute inspection. */
+  moderatorKemPubkeyHex?: string | null;
+}
+
+/** Objective cryptographic proof that an unlocked listing's ciphertext failed GCM auth or plaintextSha256. */
+export interface ObjectiveFraudProof {
+  preimageTHex: string;
+  artifactId?: string;
+  failureKind: 'gcm_auth_failed' | 'plaintext_sha256_mismatch';
+}
+
+/** Signed creator response to a buyer ProofOfPurchaseReport. */
+export interface SellerReportReplyBody {
+  version: 1;
+  listingId: string;
+  escrowTxId: string;
+  escrowVout: number;
+  creatorId: string;
+  replyText: string;
+  createdAt: string;
+}
+
+export interface SignedSellerReportReply {
+  body: SellerReportReplyBody;
+  creatorPublicKeyHex: string;
+  signatureHex: string;
 }
 
 /** Buyer-verified negative defect report (anti-review-bombing). */
@@ -263,6 +311,14 @@ export interface ProofOfPurchaseReport {
    * DirectPaymentInvoice proving the direct txid paid at least the listing price.
    */
   signedInvoice?: SignedDirectPaymentInvoice;
+  /** Optional objective cryptographic fraud proof (verified deterministically by indexer/buyers). */
+  fraudProof?: ObjectiveFraudProof;
+  /** Server-verified flag set to true only after deterministic fraud proof verification passes. */
+  fraudProofVerified?: boolean;
+  /** Optional ML-KEM-768 envelope encrypting K_master strictly to storefront moderatorKemPubkeyHex. */
+  moderatorSealedKeyEnvelope?: SealedEnvelope;
+  /** Optional ML-DSA-65 signed creator reply to this report. */
+  sellerReply?: SignedSellerReportReply | null;
 }
 
 /** Plaintext funding details sealed inside `sealedFundingEnvelope` to the seller's ML-KEM-768 key. */

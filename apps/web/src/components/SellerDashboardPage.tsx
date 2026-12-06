@@ -92,6 +92,10 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
     () => loadSellerVault()?.creatorName || '',
   );
   const [domainDraft, setDomainDraft] = useState(() => loadSellerVault()?.verifiedDomain || '');
+  const [nostrNpubDraft, setNostrNpubDraft] = useState(() => loadSellerVault()?.nostrNpub || '');
+  const [creatorLinkUrlDraft, setCreatorLinkUrlDraft] = useState(
+    () => loadSellerVault()?.creatorLinks?.[0]?.url || '',
+  );
   const [wellKnownJson, setWellKnownJson] = useState<string | null>(null);
   const [domainBusy, setDomainBusy] = useState(false);
   const [busyDaemonToggle, setBusyDaemonToggle] = useState(false);
@@ -244,13 +248,30 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
   const handleSaveVaultProfile = (e: React.FormEvent) => {
     e.preventDefault();
     if (!browserVault) return;
+    const trimmedUrl = creatorLinkUrlDraft.trim();
+    const creatorLinks = trimmedUrl
+      ? [
+          {
+            label: (() => {
+              try {
+                return new URL(trimmedUrl).hostname.replace(/^www\./, '');
+              } catch {
+                return 'Website';
+              }
+            })(),
+            url: trimmedUrl,
+          },
+        ]
+      : [];
     const updated = updateSellerVaultProfile({
       creatorName: creatorNameDraft,
       payoutAddress: payoutDraft,
+      nostrNpub: nostrNpubDraft.trim(),
+      creatorLinks,
     });
     setBrowserVault(updated);
     setVaultSettingsOpen(false);
-    setStatusMessage('Seller profile & payout address saved.');
+    setStatusMessage('Seller profile & payout settings saved.');
   };
 
   const handleImportVault = async (file: File | null) => {
@@ -402,6 +423,8 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
         creatorNameDraft={creatorNameDraft}
         payoutDraft={payoutDraft}
         domainDraft={domainDraft}
+        nostrNpubDraft={nostrNpubDraft}
+        creatorLinkUrlDraft={creatorLinkUrlDraft}
         domainBusy={domainBusy}
         wellKnownJson={wellKnownJson}
         connectedWallet={connectedWallet}
@@ -411,6 +434,8 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
         onCreatorNameChange={setCreatorNameDraft}
         onPayoutChange={setPayoutDraft}
         onDomainChange={setDomainDraft}
+        onNostrNpubChange={setNostrNpubDraft}
+        onCreatorLinkUrlChange={setCreatorLinkUrlDraft}
         onSaveProfile={handleSaveVaultProfile}
         onGenerateDomainFile={() => void handleGenerateDomainFile()}
         onDownloadKeyfile={() =>

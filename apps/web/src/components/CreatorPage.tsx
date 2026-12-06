@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
+  ExternalLink,
   Globe,
   Hourglass,
   Loader2,
@@ -127,6 +128,47 @@ export const CreatorPage: React.FC<CreatorPageProps> = ({
             </div>
           </div>
         </div>
+
+        {(profile?.nostrNpub || (profile?.creatorLinks && profile.creatorLinks.length > 0)) && (
+          <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-bg)] p-5 space-y-3">
+            <div className="text-sm font-semibold text-[var(--hw-ink)]">
+              Web of Trust &amp; external creator links
+            </div>
+            {profile?.nostrNpub && (
+              <div className="flex flex-wrap items-center gap-2.5 text-sm">
+                <CopyableHash
+                  label="Nostr:"
+                  value={profile.nostrNpub}
+                  head={12}
+                  tail={8}
+                  valueClassName="text-[var(--hw-ink)]"
+                />
+                {profile.nostrVerified && (
+                  <span className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-sm font-semibold bg-[var(--hw-verified-soft)] text-[var(--hw-verified)]">
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    Cross-signed BIP-340 + ML-DSA-65
+                  </span>
+                )}
+              </div>
+            )}
+            {profile?.creatorLinks && profile.creatorLinks.length > 0 && (
+              <div className="flex flex-wrap gap-2">
+                {profile.creatorLinks.map((link) => (
+                  <a
+                    key={`${link.label}-${link.url}`}
+                    href={link.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--hw-border-strong)] bg-[var(--hw-surface)] px-3 py-1.5 text-sm font-medium text-[var(--hw-ink)] hover:border-[var(--hw-accent)]"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5 text-[var(--hw-accent)]" />
+                    {link.label}
+                  </a>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </section>
 
       {creatorListings.length === 0 ? (

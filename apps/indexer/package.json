@@ -10,8 +10,10 @@
     "test": "npm run build && node --test dist/**/*.test.js"
   },
   "dependencies": {
+    "@bitauth/libauth": "^2.7.0",
     "@hashwick/contracts": "0.1.0",
     "@hashwick/protocol": "0.1.0",
+    "@noble/curves": "^1.8.0",
     "cashscript": "^0.14.0"
   },
   "devDependencies": {

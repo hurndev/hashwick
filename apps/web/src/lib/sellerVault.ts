@@ -118,6 +118,8 @@ export interface SellerVault {
   version: 1;
   creatorName: string;
   verifiedDomain: string;
+  nostrNpub?: string;
+  creatorLinks?: Array<{ label: string; url: string }>;
   /** Fallback single BCH CashAddress (never published in v1.1+ listings). */
   payoutAddress: string;
   /** Recommended watch-only BIP32 xpub/tpub for deriving a fresh payout address per sale. */
@@ -154,6 +156,41 @@ export function sellerPayoutDisplayValue(vault: SellerVault | null): string {
 
 export function canonicalMailboxClaimSubmissionBytesBrowser(body: unknown): Uint8Array {
   return new TextEncoder().encode(`hashwick:mailbox-claim:v1\n${canonicalJson(body)}`);
+}
+
+export function canonicalReportReplyBytesBrowser(body: unknown): Uint8Array {
+  return new TextEncoder().encode(`hashwick:report-reply:v1\n${canonicalJson(body)}`);
+}
+
+/** Sign a creator ML-DSA-65 reply to a buyer ProofOfPurchaseReport. */
+export async function buildSignedSellerReportReply(
+  vault: SellerVault,
+  params: {
+    listingId: string;
+    escrowTxId: string;
+    escrowVout: number;
+    replyText: string;
+  },
+) {
+  const body = {
+    version: 1 as const,
+    listingId: params.listingId,
+    escrowTxId: params.escrowTxId,
+    escrowVout: params.escrowVout,
+    creatorId: vault.identity.creator_id,
+    replyText: params.replyText.trim(),
+    createdAt: new Date().toISOString(),
+  };
+  const { signature_hex } = await wasmCrypto.sign(
+    vault.identity.public_key_hex,
+    vault.identity.secret_key_hex,
+    canonicalReportReplyBytesBrowser(body),
+  );
+  return {
+    body,
+    creatorPublicKeyHex: vault.identity.public_key_hex,
+    signatureHex: signature_hex,
+  };
 }
 
 /** Deterministic canonical JSON matching @hashwick/protocol's `canonicalJson`. */
@@ -334,6 +371,8 @@ export function loadSellerVault(): SellerVault | null {
         version: 1,
         creatorName: parsed.creatorName ?? 'Independent Creator',
         verifiedDomain: parsed.verifiedDomain ?? '',
+        ...(parsed.nostrNpub ? { nostrNpub: parsed.nostrNpub } : {}),
+        ...(Array.isArray(parsed.creatorLinks) ? { creatorLinks: parsed.creatorLinks } : {}),
         payoutAddress: parsed.payoutAddress ?? '',
         ...(parsed.payoutXpub ? { payoutXpub: parsed.payoutXpub } : {}),
         ...(typeof parsed.nextPayoutIndex === 'number'
@@ -443,6 +482,8 @@ export async function ensureSellerVault(defaults?: {
 export function updateSellerVaultProfile(updates: {
   creatorName?: string;
   verifiedDomain?: string;
+  nostrNpub?: string;
+  creatorLinks?: Array<{ label: string; url: string }>;
   payoutAddress?: string;
   tipAddress?: string;
 }): SellerVault {
@@ -456,6 +497,8 @@ export function updateSellerVaultProfile(updates: {
     ...(updates.verifiedDomain !== undefined
       ? { verifiedDomain: updates.verifiedDomain.trim() }
       : {}),
+    ...(updates.nostrNpub !== undefined ? { nostrNpub: updates.nostrNpub.trim() } : {}),
+    ...(updates.creatorLinks !== undefined ? { creatorLinks: updates.creatorLinks } : {}),
     ...payoutPatch,
     ...(updates.tipAddress !== undefined ? { tipAddress: updates.tipAddress.trim() } : {}),
   });
@@ -523,6 +566,8 @@ export function importSellerVaultJson(rawText: string): SellerVault {
       ? { nextPayoutIndex: candidate.nextPayoutIndex }
       : {}),
     ...(candidate.tipAddress ? { tipAddress: candidate.tipAddress } : {}),
+    ...(candidate.nostrNpub ? { nostrNpub: candidate.nostrNpub } : {}),
+    ...(candidate.creatorLinks?.length ? { creatorLinks: candidate.creatorLinks } : {}),
     identity: candidate.identity,
     ...(candidate.kemKey?.encapsKeyHex && candidate.kemKey?.decapsKeyHex
       ? { kemKey: candidate.kemKey }
@@ -549,6 +594,8 @@ export interface BrowserListingBody {
   creatorId: string;
   creatorName: string;
   verifiedDomain: string | null;
+  nostrNpub?: string | null;
+  creatorLinks?: Array<{ label: string; url: string }>;
   sellerKemPubkeyHex?: string;
   tipAddress?: string | null;
   sellerBchPubkeyHex?: string;
@@ -768,6 +815,8 @@ export async function prepareListingFromBrowserVault(params: {
     creatorId: vaultWithKem.identity.creator_id,
     creatorName: params.creatorName.trim() || vaultWithKem.creatorName,
     verifiedDomain: vaultWithKem.verifiedDomain || null,
+    ...(vaultWithKem.nostrNpub ? { nostrNpub: vaultWithKem.nostrNpub } : {}),
+    ...(vaultWithKem.creatorLinks?.length ? { creatorLinks: vaultWithKem.creatorLinks } : {}),
     sellerKemPubkeyHex: vaultWithKem.kemKey!.encapsKeyHex,
     ...(cleanTip ? { tipAddress: cleanTip } : {}),
     title: params.title.trim(),
@@ -868,6 +917,8 @@ export async function prepareListingRevisionFromBrowserVault(params: {
     revision: current.revision + 1,
     status: params.status ?? current.status,
     verifiedDomain: vaultWithKem.verifiedDomain || null,
+    ...(vaultWithKem.nostrNpub ? { nostrNpub: vaultWithKem.nostrNpub } : {}),
+    ...(vaultWithKem.creatorLinks?.length ? { creatorLinks: vaultWithKem.creatorLinks } : {}),
     sellerKemPubkeyHex: vaultWithKem.kemKey!.encapsKeyHex,
     ...(nextTip ? { tipAddress: nextTip } : {}),
     title: params.updates?.title?.trim() || current.title,

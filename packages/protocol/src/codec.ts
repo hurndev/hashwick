@@ -6,6 +6,7 @@ import type {
   MailboxClaimSubmissionBody,
   MailboxOfferSubmissionBody,
   SellerHeartbeatBody,
+  SellerReportReplyBody,
   WrappedOfferBody,
 } from './types.js';
 
@@ -54,6 +55,10 @@ export function canonicalMailboxClaimSubmissionBytes(
   body: MailboxClaimSubmissionBody,
 ): Uint8Array {
   return new TextEncoder().encode(`hashwick:mailbox-claim:v1\n${canonicalJson(body)}`);
+}
+
+export function canonicalReportReplyBytes(body: SellerReportReplyBody): Uint8Array {
+  return new TextEncoder().encode(`hashwick:report-reply:v1\n${canonicalJson(body)}`);
 }
 
 export function sha256Hex(data: Uint8Array | string): string {

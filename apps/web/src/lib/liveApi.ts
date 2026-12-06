@@ -89,6 +89,7 @@ export interface LiveIndexerInfo {
   minFeeSats: number;
   salesCutPercent: number;
   approvalRequired: boolean;
+  moderatorKemPubkeyHex?: string | null;
 }
 
 export interface LiveEscrowStatus {
@@ -98,6 +99,20 @@ export interface LiveEscrowStatus {
   canRefund: boolean;
   spent: boolean;
   utxos: Array<{ txid: string; vout: number; satoshis: number }>;
+}
+
+export interface LiveSignedSellerReportReply {
+  body: {
+    version: 1;
+    listingId: string;
+    escrowTxId: string;
+    escrowVout: number;
+    creatorId: string;
+    replyText: string;
+    createdAt: string;
+  };
+  creatorPublicKeyHex: string;
+  signatureHex: string;
 }
 
 export interface LiveDefectReport {
@@ -113,6 +128,14 @@ export interface LiveDefectReport {
   createdAt: string;
   signedOffer?: LiveSignedWrappedOffer;
   signedInvoice?: LiveSignedDirectInvoice;
+  fraudProof?: {
+    preimageTHex: string;
+    artifactId?: string;
+    failureKind: 'gcm_auth_failed' | 'plaintext_sha256_mismatch';
+  };
+  fraudProofVerified?: boolean;
+  moderatorSealedKeyEnvelope?: WasmSealedEnvelope;
+  sellerReply?: LiveSignedSellerReportReply | null;
 }
 
 export interface RemoteSignedListingRow {
@@ -135,6 +158,9 @@ export interface RemoteSignedListingRow {
       creatorId: string;
       creatorName: string;
       verifiedDomain: string | null;
+      nostrNpub?: string | null;
+      nostrAttestation?: { id: string; pubkey: string; sig: string } | null;
+      creatorLinks?: Array<{ label: string; url: string }>;
       sellerKemPubkeyHex?: string;
       tipAddress?: string | null;
       sellerBchPubkeyHex?: string;
@@ -280,6 +306,9 @@ export function mapRemoteRowToListing(row: RemoteSignedListingRow, index: number
     tipAddress: b.tipAddress ?? null,
     payoutAddress: b.payoutAddress,
     verifiedDomain: b.verifiedDomain,
+    nostrNpub: b.nostrNpub ?? null,
+    nostrVerified: Boolean(b.nostrNpub && b.nostrAttestation?.sig),
+    creatorLinks: b.creatorLinks ?? [],
     priceBch,
     priceUsd,
     fileSize: formatFileSize(
@@ -632,6 +661,21 @@ export async function submitDefectReportLive(report: LiveDefectReport): Promise<
   const json = (await res.json()) as { error?: string };
   if (!res.ok) {
     throw new Error(json.error ?? `Report submission failed (${res.status})`);
+  }
+}
+
+export async function submitSellerReportReplyLive(
+  reply: LiveSignedSellerReportReply,
+): Promise<void> {
+  const res = await fetch(`${INDEXER_URL}/api/reports/reply`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(reply),
+    signal: AbortSignal.timeout(10_000),
+  });
+  const json = (await res.json()) as { error?: string };
+  if (!res.ok) {
+    throw new Error(json.error ?? `Failed to submit signed seller reply (${res.status})`);
   }
 }
 

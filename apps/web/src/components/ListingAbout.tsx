@@ -1,16 +1,25 @@
 import React, { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Download,
+  Flag,
   Loader2,
   Lock,
+  MessageSquareReply,
   Pause,
   Play,
   ShieldCheck,
 } from 'lucide-react';
 import type { Listing, ProvableSampleItem } from '../data/catalog';
+import {
+  fetchDefectReportsLive,
+  submitSellerReportReplyLive,
+  type LiveDefectReport,
+} from '../lib/liveApi';
+import { buildSignedSellerReportReply, loadSellerVault } from '../lib/sellerVault';
 import { wasmCrypto } from '../lib/wasmCrypto';
 import { CopyableHash } from './CopyableHash';
 
@@ -24,6 +33,10 @@ export const ListingAbout: React.FC<{ listing: Listing }> = ({ listing }) => {
   const [showProofs, setShowProofs] = useState(false);
   const [playingTrack, setPlayingTrack] = useState<number | null>(null);
   const [trackProgress, setTrackProgress] = useState(0);
+  const [reports, setReports] = useState<LiveDefectReport[]>([]);
+  const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
+  const [replyBusyKey, setReplyBusyKey] = useState<string | null>(null);
+  const [replyError, setReplyError] = useState<string | null>(null);
   const [sampleState, setSampleState] = useState<
     Record<
       string,
@@ -36,6 +49,44 @@ export const ListingAbout: React.FC<{ listing: Listing }> = ({ listing }) => {
       }
     >
   >({});
+
+  useEffect(() => {
+    let active = true;
+    void fetchDefectReportsLive(listing.id).then((list) => {
+      if (active) setReports(list);
+    });
+    return () => {
+      active = false;
+    };
+  }, [listing.id, listing.defectReportCount]);
+
+  const sellerVault = loadSellerVault();
+  const isListingCreator = sellerVault?.identity.creator_id === listing.creatorId;
+
+  const handleSubmitReply = async (report: LiveDefectReport) => {
+    if (!sellerVault || !isListingCreator) return;
+    const key = `${report.escrowTxId}:${report.escrowVout}`;
+    const text = replyDrafts[key]?.trim();
+    if (!text) return;
+    setReplyBusyKey(key);
+    setReplyError(null);
+    try {
+      const signedReply = await buildSignedSellerReportReply(sellerVault, {
+        listingId: listing.id,
+        escrowTxId: report.escrowTxId,
+        escrowVout: report.escrowVout,
+        replyText: text,
+      });
+      await submitSellerReportReplyLive(signedReply);
+      setReplyDrafts((prev) => ({ ...prev, [key]: '' }));
+      const refreshed = await fetchDefectReportsLive(listing.id);
+      setReports(refreshed);
+    } catch (err) {
+      setReplyError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setReplyBusyKey(null);
+    }
+  };
 
   useEffect(() => {
     return () => {
@@ -376,6 +427,99 @@ export const ListingAbout: React.FC<{ listing: Listing }> = ({ listing }) => {
               </div>
             )}
           </div>
+
+          {/* Buyer-verified defect reports & signed creator replies */}
+          {reports.length > 0 && (
+            <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-6 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="inline-flex items-center gap-2 text-sm font-semibold uppercase tracking-[0.08em] text-[var(--hw-ink-faint)]">
+                  <Flag className="h-4 w-4 text-[var(--hw-warning)]" />
+                  Buyer reports ({reports.length})
+                </h3>
+                <span className="text-sm text-[var(--hw-ink-faint)]">
+                  Verified proof-of-purchase only · published {listing.publishedAt}
+                </span>
+              </div>
+              {replyError && (
+                <div className="rounded-xl bg-[var(--hw-warning-soft)] border border-[var(--hw-warning)]/30 px-3.5 py-2 text-sm text-[var(--hw-warning)]">
+                  {replyError}
+                </div>
+              )}
+              <div className="space-y-3">
+                {reports.map((report) => {
+                  const key = `${report.escrowTxId}:${report.escrowVout}`;
+                  return (
+                    <div
+                      key={key}
+                      className="rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] p-4 space-y-2.5"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="rounded-full px-2.5 py-0.5 text-sm font-semibold bg-[var(--hw-warning-soft)] text-[var(--hw-warning)]">
+                            {report.reason.replace('_', ' ')}
+                          </span>
+                          {report.fraudProofVerified && (
+                            <span className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-sm font-bold bg-[var(--hw-warning)] text-[#09090d]">
+                              <AlertTriangle className="h-3.5 w-3.5" />
+                              Mathematically Verified Fraud Proof
+                            </span>
+                          )}
+                        </div>
+                        <span className="font-mono-code text-sm text-[var(--hw-ink-faint)]">
+                          {new Date(report.createdAt).toLocaleDateString()}
+                        </span>
+                      </div>
+                      <p className="text-sm text-[var(--hw-ink)] leading-relaxed">{report.details}</p>
+
+                      {report.sellerReply && (
+                        <div className="rounded-xl border border-[var(--hw-verified)]/25 bg-[var(--hw-verified-soft)]/20 p-3 space-y-1">
+                          <div className="flex items-center justify-between gap-2 text-sm font-semibold text-[var(--hw-verified)]">
+                            <span className="inline-flex items-center gap-1.5">
+                              <MessageSquareReply className="h-3.5 w-3.5" />
+                              Signed creator reply (ML-DSA-65)
+                            </span>
+                            <span className="font-mono-code font-normal text-[var(--hw-ink-faint)]">
+                              {new Date(report.sellerReply.body.createdAt).toLocaleDateString()}
+                            </span>
+                          </div>
+                          <p className="text-sm text-[var(--hw-ink)]">
+                            {report.sellerReply.body.replyText}
+                          </p>
+                        </div>
+                      )}
+
+                      {isListingCreator && !report.sellerReply && (
+                        <div className="flex flex-col sm:flex-row gap-2 pt-1">
+                          <input
+                            type="text"
+                            value={replyDrafts[key] ?? ''}
+                            onChange={(e) =>
+                              setReplyDrafts((prev) => ({ ...prev, [key]: e.target.value }))
+                            }
+                            placeholder="Write an ML-DSA-65 signed creator reply…"
+                            className="flex-1 rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface)] px-3 py-2 text-sm text-[var(--hw-ink)] focus:outline-none focus:border-[var(--hw-accent)]"
+                          />
+                          <button
+                            type="button"
+                            disabled={replyBusyKey === key || !(replyDrafts[key] ?? '').trim()}
+                            onClick={() => void handleSubmitReply(report)}
+                            className="inline-flex items-center justify-center gap-1.5 rounded-xl px-3.5 py-2 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-50 cursor-pointer shrink-0"
+                          >
+                            {replyBusyKey === key ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <MessageSquareReply className="h-3.5 w-3.5" />
+                            )}
+                            Post signed reply
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {/* Expandable Cryptographic Verification Drawer */}
           <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] overflow-hidden">

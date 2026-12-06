@@ -11,6 +11,7 @@ import {
   canonicalMailboxClaimSubmissionBytes,
   canonicalMailboxOfferSubmissionBytes,
   canonicalOfferBytes,
+  canonicalReportReplyBytes,
   INSTANT_OFFER_TIMEOUT_MS,
   INSTANT_REFUND_TIMEOUT_BLOCKS,
   pqCrypto,
@@ -26,6 +27,7 @@ import {
   type SignedMailboxClaimSubmission,
   type SignedMailboxOfferSubmission,
   type SignedSellerHeartbeat,
+  type SignedSellerReportReply,
 } from '@hashwick/protocol';
 import {
   createHashLockEscrow,
@@ -36,6 +38,7 @@ import {
 import { deriveHashLockEscrowAddress } from '@hashwick/contracts/browser';
 import type { ElectrumNetworkProvider, NetworkProvider } from 'cashscript';
 import { BlobStore } from './blobs.js';
+import { verifyMutualNostrAttestation } from './nostr.js';
 import { clientKey, FixedWindowRateLimiter } from './rateLimit.js';
 import { IndexerStore, type ApprovalStatus, type StoredListingRow } from './store.js';
 
@@ -251,6 +254,20 @@ export async function startIndexerServer(
     };
   };
 
+  // Load or generate persistent storefront moderator ML-KEM-768 keypair for opt-in dispute inspection.
+  let moderatorKem: { encaps_key_hex: string; decaps_key_hex: string } | null = null;
+  const savedModKem = store.getState('moderator_kem');
+  if (savedModKem) {
+    moderatorKem = JSON.parse(savedModKem) as { encaps_key_hex: string; decaps_key_hex: string };
+  } else {
+    try {
+      moderatorKem = await pqCrypto.generateKem();
+      store.setState('moderator_kem', JSON.stringify(moderatorKem));
+    } catch {
+      moderatorKem = null;
+    }
+  }
+
   const info: IndexerInfo = {
     name: opts.name,
     network: opts.network,
@@ -261,6 +278,7 @@ export async function startIndexerServer(
     approvalRequired: opts.approvalRequired,
     nonRefundableIfModerated: true,
     maxUploadBytes,
+    moderatorKemPubkeyHex: moderatorKem?.encaps_key_hex ?? null,
   };
 
   const server = createServer(async (req, res) => {
@@ -507,6 +525,25 @@ export async function startIndexerServer(
         if (sigCheck.creator_id !== signedListing.body.creatorId) {
           sendJson(res, 400, { error: 'creatorId does not match ML-DSA-65 public key' });
           return;
+        }
+
+        // Verify mutual Nostr npub <-> hwk1... BIP-340 attestation if attached
+        if (signedListing.body.nostrAttestation) {
+          if (!signedListing.body.nostrNpub) {
+            sendJson(res, 400, { error: 'nostrAttestation requires nostrNpub' });
+            return;
+          }
+          const nostrCheck = verifyMutualNostrAttestation(
+            signedListing.body.creatorId,
+            signedListing.body.nostrNpub,
+            signedListing.body.nostrAttestation,
+          );
+          if (!nostrCheck.valid) {
+            sendJson(res, 400, {
+              error: `Invalid mutual Nostr attestation: ${nostrCheck.reason}`,
+            });
+            return;
+          }
         }
 
         const existing = store.getListing(signedListing.body.listingId);
@@ -1373,6 +1410,91 @@ export async function startIndexerServer(
             return;
           }
         }
+
+        // Objective cryptographic fraud proof verification (AES-GCM auth failure or plaintextSha256 mismatch)
+        report.fraudProofVerified = false;
+        if (report.fraudProof) {
+          if (!report.signedOffer) {
+            sendJson(res, 400, {
+              error: 'Objective fraudProof requires attaching the creator-signed offer (signedOffer)',
+            });
+            return;
+          }
+          const { preimageTHex, artifactId } = report.fraudProof;
+          if (!/^[0-9a-f]{64}$/i.test(preimageTHex)) {
+            sendJson(res, 400, { error: 'Invalid preimageTHex in fraudProof' });
+            return;
+          }
+          const preimageHash = createHash('sha256')
+            .update(Buffer.from(preimageTHex, 'hex'))
+            .digest('hex');
+          if (preimageHash !== report.signedOffer.body.hashLockHex.toLowerCase()) {
+            sendJson(res, 400, {
+              error: 'fraudProof preimageTHex does not match signedOffer hashLockHex',
+            });
+            return;
+          }
+          let kMasterHex: string;
+          try {
+            kMasterHex = await pqCrypto.unwrapKey(
+              report.signedOffer.body.wrappedKeyHex,
+              preimageTHex,
+              listing.signedListing.body.masterKeyCommitment,
+            );
+          } catch {
+            sendJson(res, 400, {
+              error: 'fraudProof preimageTHex failed to unwrap masterKeyCommitment',
+            });
+            return;
+          }
+
+          const targetArtifact = artifactId
+            ? listing.signedListing.body.artifacts?.find((a) => a.id === artifactId)
+            : listing.signedListing.body.artifacts?.[0];
+          const targetSha256 = targetArtifact
+            ? targetArtifact.source.sha256
+            : listing.signedListing.body.archive.sha256;
+          const ciphertext = blobs.get(targetSha256);
+          if (!ciphertext) {
+            sendJson(res, 400, {
+              error: 'Cannot verify objective fraudProof: listing ciphertext blob is not hosted on this storefront',
+            });
+            return;
+          }
+          const decryptKeyHex = targetArtifact
+            ? (
+                await pqCrypto.deriveItemKey(
+                  kMasterHex,
+                  targetArtifact.id,
+                  targetArtifact.keySaltHex,
+                )
+              ).k_item_hex
+            : kMasterHex;
+
+          let objectiveDefectConfirmed = false;
+          try {
+            const decrypted = await pqCrypto.decryptArchive(ciphertext, decryptKeyHex);
+            if (
+              targetArtifact &&
+              decrypted.sha256.toLowerCase() !== targetArtifact.plaintextSha256.toLowerCase()
+            ) {
+              objectiveDefectConfirmed = true;
+              report.fraudProof.failureKind = 'plaintext_sha256_mismatch';
+            }
+          } catch {
+            objectiveDefectConfirmed = true;
+            report.fraudProof.failureKind = 'gcm_auth_failed';
+          }
+
+          if (!objectiveDefectConfirmed) {
+            sendJson(res, 400, {
+              error:
+                'Objective fraudProof rejected: committed archive decrypted cleanly and matched plaintextSha256.',
+            });
+            return;
+          }
+          report.fraudProofVerified = true;
+        }
         try {
           store.addDefectReport(report);
         } catch (err) {
@@ -1386,6 +1508,76 @@ export async function startIndexerServer(
           throw err;
         }
         sendJson(res, 201, { status: 'recorded', report });
+        return;
+      }
+
+      // 9b. Creator ML-DSA-65 signed reply on a buyer defect report
+      if (req.method === 'POST' && path === '/api/reports/reply') {
+        const raw = await readBody(req, 128 * 1024);
+        const reply = JSON.parse(raw.toString('utf8')) as SignedSellerReportReply;
+        if (
+          !reply?.body ||
+          !reply.creatorPublicKeyHex ||
+          !reply.signatureHex ||
+          !reply.body.replyText?.trim()
+        ) {
+          sendJson(res, 400, { error: 'Incomplete signed seller reply' });
+          return;
+        }
+        const listing = store.getListing(reply.body.listingId);
+        if (!listing) {
+          sendJson(res, 404, { error: 'Listing not found' });
+          return;
+        }
+        const existingReport = store.getDefectReport(
+          reply.body.escrowTxId,
+          reply.body.escrowVout,
+        );
+        if (!existingReport || existingReport.listingId !== reply.body.listingId) {
+          sendJson(res, 404, { error: 'Defect report not found' });
+          return;
+        }
+        const sigCheck = await pqCrypto.verifySignature(
+          reply.creatorPublicKeyHex,
+          canonicalReportReplyBytes(reply.body),
+          reply.signatureHex,
+        );
+        if (!sigCheck.valid || sigCheck.creator_id !== listing.creatorId) {
+          sendJson(res, 403, { error: 'Only the listing creator may sign a reply to this report' });
+          return;
+        }
+        store.upsertReportReply(reply);
+        sendJson(res, 200, { ok: true, reply });
+        return;
+      }
+
+      // 9c. Opt-in moderator inspection: admin decrypts buyer-attached K_master sealed to moderatorKem
+      if (req.method === 'POST' && path === '/api/admin/reports/decrypt-key') {
+        if (req.headers['x-admin-token'] !== opts.adminToken) {
+          sendJson(res, 401, { error: 'Unauthorized' });
+          return;
+        }
+        if (!moderatorKem) {
+          sendJson(res, 503, { error: 'Moderator KEM key is not configured on this storefront' });
+          return;
+        }
+        const raw = await readBody(req, 64 * 1024);
+        const { escrowTxId, escrowVout } = JSON.parse(raw.toString('utf8')) as {
+          escrowTxId: string;
+          escrowVout: number;
+        };
+        const report = store.getDefectReport(escrowTxId, escrowVout ?? 0);
+        if (!report?.moderatorSealedKeyEnvelope) {
+          sendJson(res, 404, {
+            error: 'No moderator-encrypted inspection key attached to this report',
+          });
+          return;
+        }
+        const opened = await pqCrypto.openEnvelope(
+          moderatorKem.decaps_key_hex,
+          report.moderatorSealedKeyEnvelope,
+        );
+        sendJson(res, 200, { inspection: JSON.parse(Buffer.from(opened).toString('utf8')) });
         return;
       }
 

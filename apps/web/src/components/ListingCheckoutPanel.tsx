@@ -71,6 +71,7 @@ export interface ListingCheckoutPanelProps {
   showReportForm: boolean;
   reportReason: 'corrupted' | 'misrepresented' | 'empty' | 'other';
   reportDetails: string;
+  shareKeyWithModerator?: boolean;
   reportBusy: boolean;
   notifyPermission: NotificationPermission;
   mockPreimage: string;
@@ -99,6 +100,7 @@ export interface ListingCheckoutPanelProps {
     reason: 'corrupted' | 'misrepresented' | 'empty' | 'other',
   ) => void;
   onReportDetailsChange: (details: string) => void;
+  onShareKeyWithModeratorChange?: (share: boolean) => void;
 }
 
 export const ListingCheckoutPanel: React.FC<ListingCheckoutPanelProps> = (props) => {
@@ -132,6 +134,7 @@ export const ListingCheckoutPanel: React.FC<ListingCheckoutPanelProps> = (props)
     showReportForm,
     reportReason,
     reportDetails,
+    shareKeyWithModerator = false,
     reportBusy,
     notifyPermission,
     mockPreimage,
@@ -158,6 +161,7 @@ export const ListingCheckoutPanel: React.FC<ListingCheckoutPanelProps> = (props)
     onShowReportFormChange,
     onReportReasonChange,
     onReportDetailsChange,
+    onShareKeyWithModeratorChange,
   } = props;
 
   if (stage === 'browse') return null;
@@ -824,6 +828,21 @@ export const ListingCheckoutPanel: React.FC<ListingCheckoutPanelProps> = (props)
                               className="w-full rounded-lg border border-[var(--hw-border)] bg-[var(--hw-surface)] px-3 py-2 text-sm text-[var(--hw-ink)]"
                             />
                           </div>
+                          {onShareKeyWithModeratorChange && (
+                            <label className="flex items-start gap-2 text-sm text-[var(--hw-ink-muted)] cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={shareKeyWithModerator}
+                                onChange={(e) => onShareKeyWithModeratorChange(e.target.checked)}
+                                className="mt-1 rounded border-[var(--hw-border-strong)] accent-[var(--hw-accent)]"
+                              />
+                              <span>
+                                Optionally attach <code className="font-mono-code">K_master</code>{' '}
+                                encrypted to the storefront moderator&apos;s ML-KEM key for private
+                                scam/malware inspection (never exposed publicly).
+                              </span>
+                            </label>
+                          )}
                         </div>
                         <div className="flex items-center justify-end gap-2">
                           <button

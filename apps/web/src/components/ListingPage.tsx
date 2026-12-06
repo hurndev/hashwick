@@ -36,6 +36,7 @@ import {
   extractPreimageLive,
   fetchEscrowStatusLive,
   fetchEscrowUtxosLive,
+  fetchIndexerInfoLive,
   fetchListingAvailabilityLive,
   fetchPurchaseRequestLive,
   markRequestFundedLive,
@@ -139,6 +140,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     'corrupted' | 'misrepresented' | 'empty' | 'other'
   >('corrupted');
   const [reportDetails, setReportDetails] = useState('');
+  const [shareKeyWithModerator, setShareKeyWithModerator] = useState(false);
   const [reportBusy, setReportBusy] = useState(false);
   const [reportNote, setReportNote] = useState<string | null>(null);
   const [notifyPermission, setNotifyPermission] = useState<NotificationPermission>(() =>
@@ -1365,6 +1367,32 @@ export const ListingPage: React.FC<ListingPageProps> = ({
       const createdAt = new Date().toISOString();
       const canonicalPayload = `${listing.id}|${liveSwap.fundTxId}|${liveSwap.fundVout ?? 0}|${reportReason}|${reportDetails.trim()}|${createdAt}`;
       const sigHex = await signProofOfPurchaseMessage(liveSwap.buyerPrivkeyHex, canonicalPayload);
+
+      let moderatorSealedKeyEnvelope:
+        | { kem_ciphertext_hex: string; nonce_hex: string; ciphertext_hex: string }
+        | undefined;
+      if (shareKeyWithModerator && (liveSwap.kMasterHex || liveSwap.preimageTHex)) {
+        const info = await fetchIndexerInfoLive();
+        if (info?.moderatorKemPubkeyHex) {
+          const kMasterHex =
+            liveSwap.kMasterHex ??
+            (await wasmCrypto.unwrapKey(liveSwap.eHex, liveSwap.preimageTHex!, liveSwap.hMasterHex));
+          moderatorSealedKeyEnvelope = await wasmCrypto.sealEnvelope(
+            info.moderatorKemPubkeyHex,
+            new TextEncoder().encode(
+              JSON.stringify({
+                listingId: listing.id,
+                escrowTxId: liveSwap.fundTxId,
+                kMasterHex,
+              }),
+            ),
+          );
+        }
+      }
+
+      const attachFraudProof =
+        reportReason === 'corrupted' && Boolean(liveSwap.preimageTHex && liveSwap.signedOffer);
+
       await submitDefectReportLive({
         version: 1,
         listingId: listing.id,
@@ -1376,12 +1404,24 @@ export const ListingPage: React.FC<ListingPageProps> = ({
         buyerSignatureHex: sigHex,
         createdAt,
         ...(liveSwap.signedOffer ? { signedOffer: liveSwap.signedOffer } : {}),
+        ...(attachFraudProof
+          ? {
+              fraudProof: {
+                preimageTHex: liveSwap.preimageTHex!,
+                failureKind: 'gcm_auth_failed' as const,
+              },
+            }
+          : {}),
+        ...(moderatorSealedKeyEnvelope ? { moderatorSealedKeyEnvelope } : {}),
       });
       setReportNote(
-        'Defect report signed with your buyer key and recorded on the storefront.',
+        moderatorSealedKeyEnvelope
+          ? 'Defect report signed and recorded with an encrypted key attached for private moderator review.'
+          : 'Defect report signed with your buyer key and recorded on the storefront.',
       );
       setShowReportForm(false);
       setReportDetails('');
+      setShareKeyWithModerator(false);
       if (onRefreshLive) void onRefreshLive();
     } catch (err) {
       setWasmError(err instanceof Error ? err.message : String(err));
@@ -1555,6 +1595,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
             showReportForm={showReportForm}
             reportReason={reportReason}
             reportDetails={reportDetails}
+            shareKeyWithModerator={shareKeyWithModerator}
             reportBusy={reportBusy}
             notifyPermission={notifyPermission}
             mockPreimage={mockPreimage}
@@ -1581,6 +1622,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
             onShowReportFormChange={setShowReportForm}
             onReportReasonChange={setReportReason}
             onReportDetailsChange={setReportDetails}
+            onShareKeyWithModeratorChange={setShareKeyWithModerator}
           />
 
           {reportNote && (
