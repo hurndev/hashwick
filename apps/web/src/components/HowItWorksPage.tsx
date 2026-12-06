@@ -139,8 +139,9 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
             How Hashwick works under the hood
           </h1>
           <p className="text-base sm:text-lg leading-relaxed text-[var(--hw-ink-muted)]">
-            A payment-for-decryption-key swap, settled on Bitcoin Cash. The storefront relays
-            ciphertext and signatures, but never holds your BCH or the keys to your files.
+            Hashwick swaps Bitcoin Cash directly for a file&apos;s decryption key on-chain.
+            Storefronts relay encrypted data and signatures, but never hold funds or see plaintext
+            keys.
           </p>
         </div>
       </header>
@@ -151,20 +152,20 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
           {
             icon: FileLock2,
             number: '01',
-            title: 'Encrypt privately',
-            body: 'The seller encrypts the file and signs the listing on their own device.',
+            title: 'Encrypt locally',
+            body: 'The seller encrypts the file on their own device and signs the listing metadata and file hashes.',
           },
           {
             icon: Cpu,
             number: '02',
             title: 'Verify before paying',
-            body: 'The buyer checks a sealed proof that the eventual on-chain secret unlocks the real file.',
+            body: 'Before locking any BCH, the buyer verifies a zero-knowledge proof tying the seller’s hash-lock to the file’s real key.',
           },
           {
             icon: Lock,
             number: '03',
             title: 'Claim or refund',
-            body: 'The seller reveals the secret when claiming BCH. Otherwise, the buyer refunds after the timeout.',
+            body: 'Claiming the BCH forces the seller to publish the secret on-chain, decrypting the file. If they don’t claim in time, the buyer reclaims their BCH.',
           },
         ].map((item, index) => (
           <div
@@ -184,16 +185,19 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
       <section>
         <PhaseHeading
           eyebrow="Before checkout"
-          title="The listing never exposes its master key"
-          description="Publishing requires only a seller device and a BCH wallet. A storefront or mirror can host the encrypted archive without being able to read it."
+          title="The master key never leaves the seller’s device"
+          description="Publishing only requires a seller device and a BCH wallet. Any storefront or mirror can host the encrypted file without being able to read it."
         />
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-5 sm:p-6">
             <FileLock2 className="h-5 w-5 text-[var(--hw-warning)] mb-4" />
             <h3 className="text-base font-bold text-[var(--hw-ink)]">Encrypt and sign locally</h3>
             <p className="mt-2 text-sm leading-relaxed text-[var(--hw-ink-muted)]">
-              A random <code className="font-mono-code">K_master</code> encrypts the archive in
-              authenticated chunks. ML-DSA-65 signs the listing and its content hashes.
+              The seller&apos;s device generates a random 256-bit{' '}
+              <code className="font-mono-code">K_master</code> and encrypts the file in 1 MiB
+              AES-256-GCM chunks. It then signs the listing, file hash, and{' '}
+              <code className="font-mono-code">h_master</code> using the creator&apos;s ML-DSA-65
+              identity key.
             </p>
             <code className="mt-4 block font-mono-code text-sm text-[var(--hw-ink)]">
               h_master = SHA256(K_master)
@@ -201,13 +205,15 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
           </div>
           <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-5 sm:p-6">
             <ShieldCheck className="h-5 w-5 text-[var(--hw-verified)] mb-4" />
-            <h3 className="text-base font-bold text-[var(--hw-ink)]">Anchor the public commitment</h3>
+            <h3 className="text-base font-bold text-[var(--hw-ink)]">Anchor the listing on-chain</h3>
             <p className="mt-2 text-sm leading-relaxed text-[var(--hw-ink-muted)]">
-              Only ciphertext goes to storage. A small BCH transaction anchors the creator and
-              listing hash, making revisions and provenance independently verifiable.
+              Only encrypted bytes are uploaded to storage. A small BCH transaction writes the
+              creator ID and listing hash to <code className="font-mono-code">OP_RETURN</code>, so
+              anyone can verify the listing and later metadata updates directly against the
+              blockchain.
             </p>
             <code className="mt-4 block overflow-x-auto font-mono-code text-sm text-[var(--hw-ink)]">
-              OP_RETURN “HWK1” &lt;creator&gt; &lt;listing_hash&gt;
+              OP_RETURN &quot;HWK1&quot; &lt;creator&gt; &lt;listing_hash&gt;
             </code>
           </div>
         </div>
@@ -220,10 +226,12 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
               During checkout
             </div>
             <h2 className="text-xl sm:text-2xl font-bold tracking-[-0.025em] text-[var(--hw-ink)]">
-              One protocol, two fulfilment speeds
+              Same atomic swap, online or offline
             </h2>
             <p className="max-w-2xl text-sm leading-relaxed text-[var(--hw-ink-muted)]">
-              Availability changes how quickly the seller responds—not who controls the keys or escrow.
+              Online sellers reply automatically within seconds; offline sellers reply whenever they
+              next open their dashboard. The escrow rules and key custody stay identical in both
+              modes.
             </p>
           </div>
           <div className="inline-flex self-start rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-1">
@@ -262,11 +270,11 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
           )}
           <p className="text-sm leading-relaxed text-[var(--hw-ink-muted)]">
             <strong className="text-[var(--hw-ink)]">
-              {flowMode === 'instant' ? 'Seller client online.' : 'No seller client online.'}
+              {flowMode === 'instant' ? 'Seller is online.' : 'Seller is offline.'}
             </strong>{' '}
             {flowMode === 'instant'
-              ? 'Fresh signed presence lets a browser dashboard, seller server, or custom client return a sealed offer within 30 seconds. The escrow uses a fixed 2-block refund timeout.'
-              : 'The encrypted request waits for any authenticated seller client. The buyer funds only after a valid offer arrives, using the longer refund timeout shown in the listing.'}
+              ? 'When a seller’s dashboard tab or server is broadcasting a signed online heartbeat, it replies with a sealed offer within 30 seconds. Instant escrows use a fixed 2-block refund timeout.'
+              : 'The purchase request sits in the relay until the seller opens their dashboard or server and signs an offer. No BCH is locked until that offer arrives and passes verification, and the escrow uses the longer refund timeout set on the listing.'}
           </p>
         </div>
 
@@ -275,32 +283,32 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
             number="1"
             actor="buyer"
             icon={Mail}
-            title="Create a private purchase request"
-            body="The buyer generates a one-time ML-KEM-768 keypair. Only its public key goes into the storefront mailbox; no BCH has been locked and the seller never receives the buyer’s decryption secret."
+            title="Send a one-time public key"
+            body="The buyer’s browser generates a fresh ML-KEM-768 keypair and sends only the public key to the relay. No BCH is locked yet; this keypair simply gives the seller a private channel that only this buyer can decrypt."
             formula="(buyer_pk, buyer_sk) = ML-KEM-768.KeyGen()"
           />
           <FlowStep
             number="2"
             actor="seller"
             icon={flowMode === 'instant' ? Radio : UserCheck}
-            title={flowMode === 'instant' ? 'Receive a sealed Instant offer' : 'Receive a sealed Manual offer'}
-            body="An authenticated seller client chooses a fresh secret t and proves that it wraps the listing’s real master key. The proof and wrapped key are sealed directly to the buyer’s one-time public key."
+            title={flowMode === 'instant' ? 'Seller returns a sealed Instant offer' : 'Seller returns a sealed Manual offer'}
+            body="The seller picks a random 256-bit secret t, derives h_t = SHA256(t) and the wrapped key e = K_master XOR SHA256('hashwick:wrap:v1' || t), and generates a zero-knowledge proof (pi_wrap) proving that t unwraps e into the listing’s real K_master. The offer is encrypted directly to buyer_pk."
             formula="envelope = ML-KEM-768.Seal(buyer_pk, { h_t, e, pi_wrap })"
           />
           <FlowStep
             number="3"
             actor="buyer"
             icon={Cpu}
-            title="Verify the exchange locally"
-            body="The buyer’s browser opens the envelope, checks the purchase mode and refund terms, and verifies the hash-based zero-knowledge proof in WASM. Payment cannot proceed on mismatched or invalid terms."
-            formula="verify_kkw(h_t, h_master, e, pi_wrap) = true"
+            title="Verify the proof before paying"
+            body="The buyer’s browser opens the envelope, checks that the price and refund timeout match the listing, and verifies pi_wrap locally in WASM. If the proof or terms do not match h_master, checkout stops before any wallet prompt appears."
+            formula="verify_kkw(h_t, h_master, e, pi_wrap) == true"
           />
           <FlowStep
             number="4"
             actor="bch"
             icon={Lock}
-            title="Fund the exact reviewed escrow"
-            body="The buyer reviews the unsigned transaction, then funds a deterministic P2SH32 HashLockEscrow from their own wallet. Their browser vault retains the independent refund key and recovery details."
+            title="Lock BCH in the escrow contract"
+            body="The buyer sends the listed amount from their BCH wallet (via QR code or connected wallet) to the deterministic P2SH32 HashLockEscrow address. The buyer’s local vault keeps the ephemeral refund keypair for this swap."
             formula="HashLockEscrow(buyerPk, sellerPk, h_t, refundTimeoutBlocks)"
           />
         </div>
@@ -308,11 +316,14 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
         <div className="mt-6 rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-5 flex items-start gap-3">
           <EyeOff className="h-5 w-5 text-[var(--hw-verified)] shrink-0 mt-0.5" />
           <div>
-            <h3 className="text-sm font-bold text-[var(--hw-ink)]">The relay stays blind throughout</h3>
+            <h3 className="text-sm font-bold text-[var(--hw-ink)]">Why the relay stays blind</h3>
             <p className="mt-1 text-sm leading-relaxed text-[var(--hw-ink-muted)]">
-              The wrapped key travels only inside the buyer’s ML-KEM ciphertext. Even when the
-              secret later appears on-chain, the storefront cannot reconstruct the master key from
-              what it relayed.
+              Because <code className="font-mono-code">e</code> only travels inside the buyer&apos;s
+              ML-KEM-768 ciphertext, the storefront never sees it. Even after{' '}
+              <code className="font-mono-code">t</code> appears on-chain during the claim,{' '}
+              <code className="font-mono-code">t</code> alone reveals nothing about{' '}
+              <code className="font-mono-code">K_master</code> without{' '}
+              <code className="font-mono-code">e</code>.
             </p>
           </div>
         </div>
@@ -321,8 +332,8 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
       <section>
         <PhaseHeading
           eyebrow="Settlement"
-          title="Two outcomes, enforced by the contract"
-          description="The seller and buyer do not need to trust each other—or the storefront—to finish the exchange safely."
+          title="Two outcomes, enforced by Bitcoin Cash"
+          description="Once BCH is locked in the contract, finishing the trade depends only on the script rules, not on the seller or storefront cooperating."
         />
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
           <article className="rounded-2xl border border-[var(--hw-verified)]/35 bg-[var(--hw-verified-soft)]/30 p-5 sm:p-6">
@@ -334,20 +345,26 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
               <li className="flex gap-3">
                 <KeyRound className="h-5 w-5 shrink-0 mt-0.5 text-[var(--hw-verified)]" />
                 <div>
-                  <h4 className="text-sm font-bold text-[var(--hw-ink)]">The claim reveals t on-chain</h4>
+                  <h4 className="text-sm font-bold text-[var(--hw-ink)]">The claim publishes t on-chain</h4>
                   <p className="mt-1 text-sm leading-relaxed text-[var(--hw-ink-muted)]">
-                    The escrow pays the seller only when the claim includes a valid signature and
-                    the preimage matching <code className="font-mono-code">h_t</code>.
+                    To spend the escrow, the seller&apos;s claim transaction must include a valid{' '}
+                    <code className="font-mono-code">sellerSig</code> and the preimage{' '}
+                    <code className="font-mono-code">t</code> satisfying{' '}
+                    <code className="font-mono-code">SHA256(t) == h_t</code>.
                   </p>
                 </div>
               </li>
               <li className="flex gap-3">
                 <Download className="h-5 w-5 shrink-0 mt-0.5 text-[var(--hw-verified)]" />
                 <div>
-                  <h4 className="text-sm font-bold text-[var(--hw-ink)]">The browser derives and decrypts</h4>
+                  <h4 className="text-sm font-bold text-[var(--hw-ink)]">Derive K_master and decrypt locally</h4>
                   <p className="mt-1 text-sm leading-relaxed text-[var(--hw-ink-muted)]">
-                    The buyer extracts t from the claim, verifies the recovered master key, then
-                    streams and authenticates the encrypted archive in 1 MiB chunks.
+                    The buyer&apos;s browser reads <code className="font-mono-code">t</code> from
+                    the claim transaction, recovers{' '}
+                    <code className="font-mono-code">K_master</code> from{' '}
+                    <code className="font-mono-code">e</code>, checks it against{' '}
+                    <code className="font-mono-code">h_master</code>, and decrypts the file in
+                    authenticated 1 MiB chunks.
                   </p>
                 </div>
               </li>
@@ -366,21 +383,22 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
               <li className="flex gap-3">
                 <Hourglass className="h-5 w-5 shrink-0 mt-0.5 text-[var(--hw-warning)]" />
                 <div>
-                  <h4 className="text-sm font-bold text-[var(--hw-ink)]">The agreed timeout expires</h4>
+                  <h4 className="text-sm font-bold text-[var(--hw-ink)]">The timeout expires</h4>
                   <p className="mt-1 text-sm leading-relaxed text-[var(--hw-ink-muted)]">
                     {flowMode === 'instant'
-                      ? 'Instant purchases use 2 blocks from funding confirmation, approximately 20 minutes.'
-                      : 'Manual purchases use the longer block timeout presented before payment, such as 48 hours.'}
+                      ? 'Instant purchases lock for 2 blocks after funding confirms (roughly 20 minutes).'
+                      : 'Manual purchases use the longer block timeout shown before payment (for example, 1 to 7 days).'}
                   </p>
                 </div>
               </li>
               <li className="flex gap-3">
                 <Wallet className="h-5 w-5 shrink-0 mt-0.5 text-[var(--hw-warning)]" />
                 <div>
-                  <h4 className="text-sm font-bold text-[var(--hw-ink)]">The buyer refunds unilaterally</h4>
+                  <h4 className="text-sm font-bold text-[var(--hw-ink)]">Reclaim 100% of your BCH</h4>
                   <p className="mt-1 text-sm leading-relaxed text-[var(--hw-ink-muted)]">
-                    The refund key in the buyer vault signs the recovery transaction. Neither the
-                    seller nor Hashwick needs to approve it.
+                    Once the BIP68 relative timelock expires, the refund key in your browser vault
+                    signs and broadcasts the refund transaction directly. No approval from the
+                    seller or storefront is required.
                   </p>
                 </div>
               </li>
@@ -396,7 +414,7 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 py-6">
           <div>
             <h2 className="text-lg font-bold text-[var(--hw-ink)]">Cryptographic stack</h2>
-            <p className="mt-1 text-sm text-[var(--hw-ink-muted)]">The standards and contract behind each step.</p>
+            <p className="mt-1 text-sm text-[var(--hw-ink-muted)]">The primitives behind each step.</p>
           </div>
           <button
             onClick={onBackToMarket}
@@ -408,10 +426,10 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           {[
-            ['ML-DSA-65', 'FIPS 204', 'Creator identities, signed listings, revisions, and presence.'],
-            ['ML-KEM-768', 'FIPS 203', 'Buyer-specific sealed offers that keep the relay blind.'],
-            ['KKW · pi_wrap', '128-bit PQ', 'Hash-based zero-knowledge proof with no trusted setup.'],
-            ['CashScript', 'BCH P2SH32', 'Hash-lock settlement, CSV refunds, and DSProof checks.'],
+            ['ML-DSA-65', 'FIPS 204', 'Post-quantum signatures for creator IDs, listings, revisions, and online heartbeats.'],
+            ['ML-KEM-768', 'FIPS 203', 'Post-quantum key encapsulation sealing each offer exclusively to one buyer.'],
+            ['KKW · pi_wrap', '128-bit PQ', 'Hash-based MPC-in-the-Head proof tying t and e to h_master with no trusted setup.'],
+            ['CashScript', 'BCH P2SH32', 'On-chain SHA-256 hash-lock claims, BIP68 CSV refunds, and 0-conf DSProof checks.'],
           ].map(([name, tag, description]) => (
             <div key={name} className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-5">
               <div className="font-mono-code text-sm text-[var(--hw-accent)]">{tag}</div>

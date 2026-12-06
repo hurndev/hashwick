@@ -79,11 +79,13 @@ A dedicated protocol primitive separate from immutable listings, enabling 0%-cut
 * **Back-catalog key chains (optional):** Using a reverse SHA-256 chain (`K_{n-1} = SHA256("hashwick:prev:v1" || K_n)`), buying Month `n` automatically unlocks Month `n` plus the entire past archive (`K_1..K_n`), while keeping Month `n+1` locked until renewal.
 
 ### 2.2 Opt-In BCH Block-Hash Random Sampling
-Non-interactive cut-and-choose built directly on top of `K_item` + `pi_sample` for media packs, comics, albums, and datasets:
+Non-interactive cut-and-choose built directly on top of `K_item` + `pi_sample` for ebooks, comics, albums, media packs, and datasets:
 
 * Seller commits segmented encrypted items on-chain before confirmation.
-* The confirmed BCH anchor block hash deterministically picks `k` random segments (~3–5% of the package), and the seller publishes only those `k` derived segment keys + `pi_sample` proofs.
-* Prevents Sybil scraping (fixed public sample) while exposing mostly-fake uploads before anyone buys. Opt-in only (not suited to compiled binaries or spoiler-sensitive fiction).
+* The confirmed BCH anchor block hash deterministically picks `k` random segments (~3–5% of the package), sampled by byte offset / uniform slice size (so a scammer cannot cheat by packing many tiny real slices next to one huge garbage slice), and the seller publishes only those `k` derived segment keys + `pi_sample` proofs.
+* **Client-side `.epub` & `.cbz` page slicing:** For `.epub` ebooks, the browser unzips the archive locally, splits `.xhtml` chapters at `</p>` boundaries into ~2–4 KB page-sized slices (encrypting each under `K_i`), lets buyers read the randomly sampled pages directly in-browser before paying, and stitches/re-zips all decrypted slices back into a standard `.epub` on download. The same pattern applies to `.cbz` comics and multi-track albums.
+* **Spoiler control:** Optional, transparently labeled sampling window (e.g., `"Sampled from first 85%"`) so fiction authors can prove authenticity without spoiling endings.
+* Prevents Sybil scraping (fixed public sample) while exposing mostly-fake uploads before anyone buys. Opt-in only (not suited to compiled binaries).
 
 ### 2.3 MUSD (`CashToken`) Pricing & Atomic Cauldron Swaps
 Eliminate BCH price volatility—especially valuable for slow/manual escrows:
