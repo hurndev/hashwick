@@ -99,14 +99,16 @@ export const OrderFulfillmentFields: React.FC<OrderFulfillmentFieldsProps> = ({
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div className="space-y-1.5">
             <label className="block text-sm font-medium text-[var(--hw-ink-muted)]">
-              Expected reply time
+              Expected reply time <span className="font-normal text-[var(--hw-ink-faint)]">(required)</span>
             </label>
             <select
+              required
               value={manualTypicalWait}
               onChange={(event) => onManualTypicalWaitChange(event.target.value)}
               className="hw-input w-full rounded-xl px-3.5 py-2.5 text-sm"
             >
-              {!MANUAL_WAIT_OPTIONS.some((opt) => opt.value === manualTypicalWait) && (
+              <option value="" disabled>Select your usual reply time</option>
+              {manualTypicalWait && !MANUAL_WAIT_OPTIONS.some((opt) => opt.value === manualTypicalWait) && (
                 <option value={manualTypicalWait}>Usually {manualTypicalWait}</option>
               )}
               {MANUAL_WAIT_OPTIONS.map((opt) => (

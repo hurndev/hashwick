@@ -84,7 +84,7 @@ function loadPublishDraft(): PublishDraft | null {
       category: draft.category as Exclude<Category, 'All'>,
       autoSpeed: draft.autoSpeed === 'next-block' ? 'next-block' : 'instant',
       manualTypicalWait:
-        typeof draft.manualTypicalWait === 'string' ? draft.manualTypicalWait : '~6 hours',
+        typeof draft.manualTypicalWait === 'string' ? draft.manualTypicalWait : '',
       maxRefundHours:
         typeof draft.maxRefundHours === 'string' ? draft.maxRefundHours : '48',
       ...(typeof draft.fileName === 'string' ? { fileName: draft.fileName } : {}),
@@ -173,7 +173,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
       : (initialDraft?.autoSpeed ?? 'instant'),
   );
   const [manualTypicalWait, setManualTypicalWait] = useState(
-    editBody?.fulfillment.typicalWaitLabel ?? initialDraft?.manualTypicalWait ?? '~6 hours',
+    editBody?.fulfillment.typicalWaitLabel ?? initialDraft?.manualTypicalWait ?? '',
   );
   const [maxRefundHours, setMaxRefundHours] = useState(() =>
     editBody
@@ -316,6 +316,12 @@ export const PublishPage: React.FC<PublishPageProps> = ({
         }
       }
       if (!cleanTitle) throw new Error('Enter a title for your listing.');
+      if (!isFreeRelease && !payoutAddress.trim()) {
+        throw new Error('Enter the BCH xpub, tpub, or address where you want to receive sales.');
+      }
+      if (!isFreeRelease && !manualTypicalWait.trim()) {
+        throw new Error('Choose an expected reply time for Manual delivery.');
+      }
 
       const extraMirrors = extraMirrorsText
         .split(/\r?\n/)
@@ -618,7 +624,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
     setExtraMirrorsText('');
     setCategory('Music');
     setAutoSpeed('instant');
-    setManualTypicalWait('~6 hours');
+    setManualTypicalWait('');
     setMaxRefundHours('48');
     setSelectedFiles([]);
     setRandomSamplingEnabled(false);
@@ -676,7 +682,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-12 gap-4">
                 <div className="sm:col-span-8">
                   <label className="block text-sm font-medium text-[var(--hw-ink-muted)] mb-1.5">
-                    Title
+                    Title <span className="font-normal text-[var(--hw-ink-faint)]">(required)</span>
                   </label>
                   <input
                     type="text"
@@ -741,10 +747,11 @@ export const PublishPage: React.FC<PublishPageProps> = ({
 
               <div>
                 <label className="block text-sm font-medium text-[var(--hw-ink-muted)] mb-1.5">
-                  Your BCH payout <span className="font-normal text-[var(--hw-ink-faint)]">(xpub, tpub, or address)</span>
+                  Your BCH payout <span className="font-normal text-[var(--hw-ink-faint)]">(xpub, tpub, or address{pricingMode !== 'free' ? '; required' : ''})</span>
                 </label>
                 <input
                   type="text"
+                  required={pricingMode !== 'free'}
                   value={payoutAddress}
                   onChange={(e) => setPayoutAddress(e.target.value)}
                   placeholder={
@@ -793,7 +800,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                   {pricingMode === 'bch' && (
                     <div>
                       <label className="block text-sm font-medium text-[var(--hw-ink-muted)] mb-1.5">
-                        {allowPayWhatYouWant ? 'Minimum price (BCH)' : 'Price (BCH)'}
+                        {allowPayWhatYouWant ? 'Minimum price (BCH)' : 'Price (BCH)'} <span className="font-normal text-[var(--hw-ink-faint)]">(required)</span>
                       </label>
                       <input
                         type="text"
@@ -810,7 +817,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                   {pricingMode === 'fiat' && (
                     <div className="space-y-1.5">
                       <label className="block text-sm font-medium text-[var(--hw-ink-muted)]">
-                        {allowPayWhatYouWant ? 'Minimum price' : 'Price'}
+                        {allowPayWhatYouWant ? 'Minimum price' : 'Price'} <span className="font-normal text-[var(--hw-ink-faint)]">(required)</span>
                       </label>
                       <div className="grid grid-cols-[6rem_minmax(0,1fr)] gap-2">
                         <select
@@ -876,7 +883,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
             {!isEditing && (
               <section className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-5 sm:p-6 space-y-5">
                 <div className="space-y-1">
-                  <h2 className="text-base font-semibold text-[var(--hw-ink)]">Files buyers receive</h2>
+                  <h2 className="text-base font-semibold text-[var(--hw-ink)]">Files buyers receive <span className="text-sm font-normal text-[var(--hw-ink-faint)]">(required)</span></h2>
                   <p className="text-sm text-[var(--hw-ink-muted)]">
                     Add one file or several formats. Files cannot be changed after publishing.
                   </p>
@@ -974,21 +981,26 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                         key={`${entry.file.name}-${idx}`}
                         className="flex flex-col sm:flex-row sm:items-center gap-2.5 rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-3"
                       >
-                        <input
-                          type="text"
-                          value={entry.label}
-                          onChange={(e) => {
-                            const nextLabel = e.target.value;
-                            setSelectedFiles((prev) =>
-                              prev.map((item, i) =>
-                                i === idx ? { ...item, label: nextLabel } : item,
-                              ),
-                            );
-                          }}
-                          placeholder="Label (e.g. FLAC, MP3, Linux)"
-                          maxLength={48}
-                          className="sm:w-44 rounded-lg border border-[var(--hw-border)] bg-[var(--hw-bg)] px-3 py-1.5 text-sm font-medium text-[var(--hw-ink)] focus:outline-none focus:border-[var(--hw-accent)]"
-                        />
+                        <label className="block sm:w-48 shrink-0">
+                          <span className="mb-1 block text-sm font-medium text-[var(--hw-ink-muted)]">
+                            Label shown to buyers
+                          </span>
+                          <input
+                            type="text"
+                            value={entry.label}
+                            onChange={(e) => {
+                              const nextLabel = e.target.value;
+                              setSelectedFiles((prev) =>
+                                prev.map((item, i) =>
+                                  i === idx ? { ...item, label: nextLabel } : item,
+                                ),
+                              );
+                            }}
+                            placeholder="e.g. FLAC or Windows"
+                            maxLength={48}
+                            className="w-full rounded-lg border border-[var(--hw-border)] bg-[var(--hw-bg)] px-3 py-1.5 text-sm font-medium text-[var(--hw-ink)] focus:outline-none focus:border-[var(--hw-accent)]"
+                          />
+                        </label>
                         <div className="min-w-0 flex-1 flex items-center justify-between gap-2">
                           <span className="truncate font-mono-code text-sm text-[var(--hw-ink-muted)]">
                             {entry.file.name}

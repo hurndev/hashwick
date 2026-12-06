@@ -86,7 +86,7 @@ export const PublishSummary: React.FC<PublishSummaryProps> = ({
         <span>
           {isEditing
             ? 'Revisions are free apart from the standard BCH network fee. Your files stay unchanged.'
-            : 'Paid once from your BCH wallet. Your encryption keys never leave this browser.'}
+            : 'One-time anti-spam fee paid in the BCH anchor transaction.'}
         </span>
       </p>
 
