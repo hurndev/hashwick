@@ -224,9 +224,9 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
         <div className="flex items-start gap-3 mb-5">
           <Shuffle className="mt-0.5 h-5 w-5 shrink-0 text-[var(--hw-verified)]" />
           <div className="space-y-1.5">
-            <h2 className="text-xl font-bold tracking-[-0.02em] text-[var(--hw-ink)]">Optional random previews for EPUB and CBZ</h2>
+            <h2 className="text-xl font-bold tracking-[-0.02em] text-[var(--hw-ink)]">Random samples from the work itself</h2>
             <p className="max-w-3xl text-sm leading-relaxed text-[var(--hw-ink-muted)]">
-              A confirmed BCH block—not the seller—chooses which excerpts or comic pages buyers can sample.
+              A confirmed BCH block—not the seller—chooses samples such as book pages, comic panels, or a short segment of a song.
             </p>
           </div>
         </div>
@@ -234,7 +234,7 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
           <div className="rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-4">
             <h3 className="text-sm font-bold text-[var(--hw-ink)]">Selection cannot be cherry-picked</h3>
             <p className="mt-1.5 text-sm leading-relaxed text-[var(--hw-ink-muted)]">
-              The listing commits to every encrypted slice before its anchor block is known. That block&apos;s hash deterministically selects byte-weighted samples inside the seller&apos;s chosen spoiler window.
+              The listing commits to the work before its anchor block is known. That block&apos;s hash then selects the samples, preventing the seller from cherry-picking a misleading preview.
             </p>
           </div>
           <div className="rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-4">

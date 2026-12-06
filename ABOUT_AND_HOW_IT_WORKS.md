@@ -70,21 +70,19 @@ A small BCH transaction writes the creator ID and listing hash to `OP_RETURN`. A
 OP_RETURN "HWK1" <creator> <listing_hash>
 ```
 
-## Optional random previews for EPUB and CBZ
+## Know what you're buying before you pay
 
-Random sampling lets buyers inspect excerpts or comic pages without trusting the seller to present a representative preview.
+Hashwick can randomly sample the actual work for sale: a few pages of a book, panels from a comic, or 20 seconds of a song. This gives buyers a more representative preview with less need to trust the seller.
 
 ### Selection cannot be cherry-picked
 
-For EPUB books and CBZ comics, sellers can opt into random sampling. The listing commits to every encrypted slice before its anchor block is known. Once the listing confirms on Bitcoin Cash, that block's hash deterministically selects byte-weighted samples inside the seller's chosen spoiler window.
+The listing commits to the work before its BCH anchor block is known. Once that block confirms, its hash selects the samples. The seller therefore cannot know the selection in advance or showcase only the best parts.
 
-Because the seller cannot know the selecting block hash when committing to the package, they cannot choose only the best parts to show buyers.
+### Samples belong to the purchase
 
-### Previews belong to the purchase
+The seller reveals the selected samples with `pi_sample` proofs. The buyer's browser independently checks the block-hash selection, proofs, and file hashes locally. Each sample is cryptographically tied to the exact package for sale, without requiring trust in the storefront.
 
-The seller reveals only the selected slice keys together with `pi_sample` proofs. The buyer's browser independently recomputes the block-hash selection and verifies every proof and file hash locally. Each preview is therefore cryptographically tied to the exact package the buyer would purchase, without requiring trust in the storefront.
-
-This reduces the trust needed in the seller, but samples can only verify the parts they reveal. They cannot judge the quality of the remaining work, so creator reputation and reviews still matter.
+Samples verify the parts they reveal; they cannot judge the quality of the remaining work.
 
 ## During checkout: the same atomic swap, online or offline
 
@@ -172,7 +170,7 @@ Hashwick also supports:
 - Fiat-pegged prices, fixed BCH prices, pay-what-you-want pricing, and free releases.
 - Additional HTTPS and Arweave hosting mirrors with automatic fallback and resumable downloads.
 - Hand-selected previews cryptographically proven to belong to the committed package.
-- Optional BCH block-hash random previews for EPUB and CBZ releases.
+- Optional BCH block-hash random samples from the work for sale.
 - Portable encrypted purchase backups protected by a 12-word recovery phrase, plus individual receipt files.
 - Additional-copy purchases without repeating the original escrow after the buyer already owns the master key.
 
@@ -186,7 +184,7 @@ With a direct crypto payment, every buyer has to trust that the seller stays onl
 
 ### Does Hashwick guarantee the file contains what is advertised?
 
-No cryptographic swap can judge artistic quality or inspect arbitrary contents before decryption. Buyers should still look to creator reputation, verified domains, previews, and signed buyer defect reports for the file itself. Random sampling can further reduce preview cherry-picking for supported EPUB and CBZ listings.
+No cryptographic swap can judge artistic quality or inspect arbitrary contents before decryption. Buyers should still look to creator reputation, verified domains, previews, and signed buyer defect reports for the file itself. Random sampling can further reduce preview cherry-picking for supported listings.
 
 Hashwick guarantees that every buyer receives the exact same key to the exact same committed file. A seller cannot selectively scam individual buyers, serve a tampered copy to one person, or take payment without delivering.
 

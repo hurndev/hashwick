@@ -141,17 +141,14 @@ export const AboutPage: React.FC<AboutPageProps> = ({
         <div className="flex items-start gap-3">
           <Shuffle className="mt-0.5 h-5 w-5 shrink-0 text-[var(--hw-verified)]" />
           <div className="space-y-1.5">
-            <h2 className="text-lg font-bold text-[var(--hw-ink)]">Random previews, not cherry-picked ones</h2>
+            <h2 className="text-lg font-bold text-[var(--hw-ink)]">Know what you&apos;re buying before you pay</h2>
             <p className="text-sm leading-relaxed text-[var(--hw-ink-muted)]">
-              For EPUB books and CBZ comics, sellers can opt into random sampling. Once the listing confirms on Bitcoin Cash, that block&apos;s hash selects excerpts or pages from the committed file. The seller cannot choose only the best parts to show you.
+              Hashwick can randomly sample the actual work for sale: a few pages of a book, panels from a comic, or 20 seconds of a song. A confirmed Bitcoin Cash block hash makes the selection, so the seller cannot showcase only the best parts.
             </p>
           </div>
         </div>
         <p className="text-sm leading-relaxed text-[var(--hw-ink-muted)]">
-          Your browser checks the selection and cryptographic proofs locally, confirming that each preview belongs to the exact package you would buy. This reduces the trust needed in the seller; creator reputation and reviews still matter for everything outside the samples.
-        </p>
-        <p className="border-t border-[var(--hw-verified)]/20 pt-3 text-sm leading-relaxed text-[var(--hw-ink-muted)]">
-          Also included: multiple files and formats, fiat-pegged and pay-what-you-want pricing, free releases, hosting mirrors, and encrypted purchase backups protected by a 12-word recovery phrase.
+          Your browser verifies that every sample belongs to the exact package for sale. You get a more representative preview with less need to trust the seller.
         </p>
       </section>
 
