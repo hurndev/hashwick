@@ -122,7 +122,8 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     useState<InstantFailureReason>(null);
   const [showSupportPanel, setShowSupportPanel] = useState(false);
   const [showExtraCopiesPanel, setShowExtraCopiesPanel] = useState(false);
-  const [purchaseQuantity, setPurchaseQuantity] = useState(1);
+  // Buyers purchase one copy first; extra copies are bought retroactively from the receipt.
+  const purchaseQuantity = 1;
   const [pwywBchInput, setPwywBchInput] = useState('');
   const [liveQuotedUnitSats, setLiveQuotedUnitSats] = useState<number | null>(null);
   const [freeDownloadBusy, setFreeDownloadBusy] = useState(false);
@@ -1693,8 +1694,6 @@ export const ListingPage: React.FC<ListingPageProps> = ({
       stage={stage}
       isOwnListing={isOwnListing}
       ownedSwapId={ownedSwap?.id ?? null}
-      purchaseQuantity={purchaseQuantity}
-      onPurchaseQuantityChange={setPurchaseQuantity}
       liveQuotedUnitBch={liveQuotedUnitBch}
       pwywBchInput={pwywBchInput}
       onPwywBchInputChange={setPwywBchInput}
@@ -1716,7 +1715,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
       onOpenCreator={onOpenCreator}
       onBack={onBack}
     >
-          {stage === 'browse' && showExtraCopiesPanel && ownedSwap && (
+          {showExtraCopiesPanel && ownedSwap && (
             <DirectExtraCopiesPanel
               listing={listing}
               ownedSwap={ownedSwap}

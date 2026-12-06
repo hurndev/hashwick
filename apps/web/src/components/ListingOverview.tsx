@@ -26,8 +26,6 @@ interface ListingOverviewProps {
   stage: CheckoutStage;
   isOwnListing: boolean;
   ownedSwapId: string | null;
-  purchaseQuantity: number;
-  onPurchaseQuantityChange: (qty: number) => void;
   liveQuotedUnitBch?: number | null;
   pwywBchInput?: string;
   onPwywBchInputChange?: (value: string) => void;
@@ -51,8 +49,6 @@ export const ListingOverview: React.FC<ListingOverviewProps> = ({
   stage,
   isOwnListing,
   ownedSwapId,
-  purchaseQuantity,
-  onPurchaseQuantityChange,
   liveQuotedUnitBch = null,
   pwywBchInput = '',
   onPwywBchInputChange,
@@ -72,7 +68,7 @@ export const ListingOverview: React.FC<ListingOverviewProps> = ({
   const fulfillment = listing.fulfillment;
   const isFree = Boolean(listing.isFreeRelease || listing.priceBch === 0);
   const displayUnitBch = liveQuotedUnitBch ?? listing.priceBch;
-  const minTotalBch = Number((displayUnitBch * purchaseQuantity).toFixed(6));
+  const minTotalBch = Number(displayUnitBch.toFixed(6));
 
   return (
     <div className="space-y-7">
@@ -296,31 +292,6 @@ export const ListingOverview: React.FC<ListingOverviewProps> = ({
                     </div>
                   ) : (
                     <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
-                      <div
-                        className="inline-flex items-center rounded-xl border border-[var(--hw-border-strong)] bg-[var(--hw-surface)]"
-                        aria-label="Quantity"
-                      >
-                        <button
-                          type="button"
-                          onClick={() => onPurchaseQuantityChange(Math.max(1, purchaseQuantity - 1))}
-                          disabled={purchaseQuantity <= 1}
-                          className="px-3 py-3 text-sm font-bold text-[var(--hw-ink)] hover:text-[var(--hw-accent)] disabled:opacity-40 cursor-pointer"
-                          aria-label="Decrease quantity"
-                        >
-                          -
-                        </button>
-                        <span className="px-2.5 py-3 font-mono-code text-sm font-bold text-[var(--hw-ink)]">
-                          {purchaseQuantity}×
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => onPurchaseQuantityChange(Math.min(99, purchaseQuantity + 1))}
-                          className="px-3 py-3 text-sm font-bold text-[var(--hw-ink)] hover:text-[var(--hw-accent)] cursor-pointer"
-                          aria-label="Increase quantity"
-                        >
-                          +
-                        </button>
-                      </div>
                       <button
                         onClick={() =>
                           onStartCheckout(
@@ -337,16 +308,10 @@ export const ListingOverview: React.FC<ListingOverviewProps> = ({
                           <Lock className="h-4 w-4" />
                         )}
                         {fulfillment.kind === 'instant'
-                          ? purchaseQuantity > 1
-                            ? `Buy ${purchaseQuantity}× instantly`
-                            : 'Buy instantly'
+                          ? 'Buy instantly'
                           : fulfillment.kind === 'next-block'
-                            ? purchaseQuantity > 1
-                              ? `Buy ${purchaseQuantity}× now`
-                              : 'Buy now'
-                            : purchaseQuantity > 1
-                              ? `Request ${purchaseQuantity} copies`
-                              : 'Request purchase'}
+                            ? 'Buy now'
+                            : 'Request purchase'}
                       </button>
                     </div>
                   ))}
@@ -384,7 +349,7 @@ export const ListingOverview: React.FC<ListingOverviewProps> = ({
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-4 py-3">
                     <div className="text-sm text-[var(--hw-ink-muted)]">
                       <span className="font-semibold text-[var(--hw-ink)]">Pay what you want</span>{' '}
-                      (min {minTotalBch} BCH for {purchaseQuantity}×)
+                      (min {minTotalBch} BCH)
                     </div>
                     <div className="flex items-center gap-2">
                       <input
