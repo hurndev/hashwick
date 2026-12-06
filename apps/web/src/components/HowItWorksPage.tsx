@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import {
   ArrowLeft,
-  ArrowRight,
   CheckCircle2,
   Cpu,
   Download,
@@ -22,7 +21,6 @@ import {
 
 interface HowItWorksPageProps {
   onBackToAbout: () => void;
-  onBackToMarket: () => void;
 }
 
 type FlowMode = 'instant' | 'manual';
@@ -109,7 +107,6 @@ const PhaseHeading: React.FC<{ eyebrow: string; title: string; description: stri
 
 export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
   onBackToAbout,
-  onBackToMarket,
 }) => {
   const [flowMode, setFlowMode] = useState<FlowMode>('instant');
 
@@ -123,12 +120,6 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
           >
             <ArrowLeft className="h-4 w-4" />
             About
-          </button>
-          <button
-            onClick={onBackToMarket}
-            className="rounded-xl px-3.5 py-2 text-sm font-medium text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)] transition-colors cursor-pointer"
-          >
-            Marketplace
           </button>
         </div>
         <div className="max-w-3xl space-y-4">
@@ -447,18 +438,9 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
       </section>
 
       <section className="pt-2 border-t border-[var(--hw-border)]">
-        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 py-6">
-          <div>
-            <h2 className="text-lg font-bold text-[var(--hw-ink)]">Cryptographic stack</h2>
-            <p className="mt-1 text-sm text-[var(--hw-ink-muted)]">The primitives behind each step.</p>
-          </div>
-          <button
-            onClick={onBackToMarket}
-            className="inline-flex items-center gap-2 self-start text-sm font-semibold text-[var(--hw-accent)] hover:underline cursor-pointer"
-          >
-            Browse the marketplace
-            <ArrowRight className="h-4 w-4" />
-          </button>
+        <div className="py-6">
+          <h2 className="text-lg font-bold text-[var(--hw-ink)]">Cryptographic stack</h2>
+          <p className="mt-1 text-sm text-[var(--hw-ink-muted)]">The primitives behind each step.</p>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           {[

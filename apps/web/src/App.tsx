@@ -605,7 +605,6 @@ export const App: React.FC = () => {
         {route.page === 'about' && (
           <AboutPage
             onOpenHowItWorks={() => navigate({ page: 'how-it-works' })}
-            onOpenPublish={() => navigate({ page: 'publish' })}
             onBack={() => navigate({ page: 'catalog' })}
           />
         )}
@@ -613,7 +612,6 @@ export const App: React.FC = () => {
         {route.page === 'how-it-works' && (
           <HowItWorksPage
             onBackToAbout={() => navigate({ page: 'about' })}
-            onBackToMarket={() => navigate({ page: 'catalog' })}
           />
         )}
 

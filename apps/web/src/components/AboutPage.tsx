@@ -17,13 +17,11 @@ import { BackButton } from './BackButton';
 
 interface AboutPageProps {
   onOpenHowItWorks: () => void;
-  onOpenPublish: () => void;
   onBack: () => void;
 }
 
 export const AboutPage: React.FC<AboutPageProps> = ({
   onOpenHowItWorks,
-  onOpenPublish,
   onBack,
 }) => {
   return (
@@ -270,22 +268,6 @@ export const AboutPage: React.FC<AboutPageProps> = ({
           <ArrowRight className="h-4 w-4" />
         </button>
       </section>
-
-      {/* Simple bottom actions */}
-      <div className="flex flex-wrap items-center gap-3 pt-2">
-        <button
-          onClick={onBack}
-          className="rounded-xl px-5 py-2.5 text-sm font-semibold border border-[var(--hw-border)] bg-[var(--hw-surface)] text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)] transition-colors cursor-pointer"
-        >
-          Browse Marketplace
-        </button>
-        <button
-          onClick={onOpenPublish}
-          className="rounded-xl px-5 py-2.5 text-sm font-semibold text-[var(--hw-accent)] hover:underline cursor-pointer"
-        >
-          Add listing →
-        </button>
-      </div>
     </div>
   );
 };
