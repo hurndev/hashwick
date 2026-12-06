@@ -470,6 +470,14 @@ export const PublishPage: React.FC<PublishPageProps> = ({
           randomSampling: randomSamplingSpec,
           sourceFiles: randomSamplingSourceFiles,
           onEncryptionProgress: setEncryptionProgress,
+          onUploadRetry: (retry) => {
+            const seconds = Math.max(1, Math.ceil(retry.delayMs / 1000));
+            setWorkingLabel(
+              retry.status === 429
+                ? `Storefront is limiting uploads — retrying in ${seconds}s…`
+                : `Upload interrupted — retrying in ${seconds}s…`,
+            );
+          },
           cover: coverFile
             ? {
                 bytes: new Uint8Array(await coverFile.arrayBuffer()),

@@ -16,7 +16,9 @@ import {
   fetchFiatRatesLive,
   INDEXER_URL,
   INSTANT_REFUND_TIMEOUT_BLOCKS,
+  uploadBlobWithRetry,
   type LivePurchaseRequest,
+  type LiveBlobUploadRetry,
 } from './liveApi';
 
 const SELLER_VAULT_STORAGE_KEY = 'hashwick.seller.vault.v1';
@@ -880,6 +882,8 @@ export async function prepareListingFromBrowserVault(params: {
     processedBytes: number;
     totalBytes: number;
   }) => void;
+  /** Called when a blob upload is retried (rate limit or transient failure). */
+  onUploadRetry?: (retry: LiveBlobUploadRetry) => void;
   cover?: { bytes: Uint8Array; mimeType: string } | null;
   previews?: Array<{ title: string; bytes: Uint8Array; mimeType: string }>;
   payoutAddress: string;
@@ -968,17 +972,9 @@ export async function prepareListingFromBrowserVault(params: {
         totalBytes: totalInputBytes,
       });
 
-      const blobRes = await fetch(`${INDEXER_URL}/api/blobs`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/octet-stream' },
-        body: entry.file,
+      const storedBlob = await uploadBlobWithRetry(entry.file, {
+        onRetry: (retry) => params.onUploadRetry?.(retry),
       });
-      const storedBlob = (await blobRes.json().catch(() => null)) as
-        | { sha256?: string; sizeBytes?: number; error?: string }
-        | null;
-      if (!blobRes.ok || !storedBlob?.sha256) {
-        throw new Error(storedBlob?.error ?? `Free release blob upload failed (${blobRes.status})`);
-      }
 
       artifacts.push({
         id: itemId,
@@ -1011,17 +1007,13 @@ export async function prepareListingFromBrowserVault(params: {
     );
     completedBytes += entry.file.size;
 
-    const blobRes = await fetch(`${INDEXER_URL}/api/blobs`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/octet-stream' },
-      body: enc.archive.blob,
-    });
-    const storedBlob = (await blobRes.json().catch(() => null)) as
-      | { sha256?: string; sizeBytes?: number; error?: string }
-      | null;
-    await enc.archive.dispose();
-    if (!blobRes.ok || !storedBlob?.sha256) {
-      throw new Error(storedBlob?.error ?? `Encrypted blob upload failed (${blobRes.status})`);
+    let storedBlob: { sha256: string; sizeBytes: number };
+    try {
+      storedBlob = await uploadBlobWithRetry(enc.archive.blob, {
+        onRetry: (retry) => params.onUploadRetry?.(retry),
+      });
+    } finally {
+      await enc.archive.dispose();
     }
 
     artifacts.push({
@@ -1033,7 +1025,7 @@ export async function prepareListingFromBrowserVault(params: {
       plaintextSizeBytes: entry.file.size,
       source: {
         sha256: storedBlob.sha256,
-        sizeBytes: storedBlob.sizeBytes ?? enc.archive.blob.size,
+        sizeBytes: storedBlob.sizeBytes,
         mimeType: 'application/octet-stream',
         mirrors: [`${INDEXER_URL}/blobs/${storedBlob.sha256}`, ...cleanExtraMirrors],
       },

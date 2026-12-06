@@ -301,17 +301,88 @@ export async function fetchRandomSamplesLive(listingId: string): Promise<LiveRan
   return data;
 }
 
+export interface LiveBlobUploadRetry {
+  attempt: number;
+  delayMs: number;
+  status: number;
+  message: string;
+}
+
+export interface LiveBlobUploadOptions {
+  maxAttempts?: number;
+  /** First backoff delay in ms (default 1000); doubles each attempt. */
+  initialDelayMs?: number;
+  /** Called before each retry so the UI can show why the upload is waiting. */
+  onRetry?: (retry: LiveBlobUploadRetry) => void;
+}
+
+function parseRetryAfterMs(value: string | null): number | null {
+  if (!value) return null;
+  const seconds = Number(value);
+  if (Number.isFinite(seconds) && seconds >= 0) return seconds * 1000;
+  const date = Date.parse(value);
+  if (!Number.isNaN(date)) return Math.max(0, date - Date.now());
+  return null;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Upload an opaque blob, transparently retrying rate limits (429) and transient 5xx/network
+ * failures with backoff. Sliced EPUB/CBZ/bundle listings upload hundreds of small blobs, so a
+ * fixed-window storefront limit is expected and must not fail the whole publish.
+ */
+export async function uploadBlobWithRetry(
+  bytes: Blob,
+  options?: LiveBlobUploadOptions,
+): Promise<{ sha256: string; sizeBytes: number }> {
+  const maxAttempts = Math.max(1, options?.maxAttempts ?? 6);
+  let delayMs = Math.max(1, options?.initialDelayMs ?? 1_000);
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    let res: Response | null = null;
+    let networkMessage = '';
+    try {
+      res = await fetch(`${INDEXER_URL}/api/blobs`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/octet-stream' },
+        body: bytes,
+      });
+    } catch (error) {
+      networkMessage = error instanceof Error ? error.message : 'Network error';
+    }
+
+    if (res) {
+      const data = (await res.json().catch(() => null)) as
+        | { sha256?: string; sizeBytes?: number; error?: string }
+        | null;
+      if (res.ok && data?.sha256) {
+        return { sha256: data.sha256, sizeBytes: data.sizeBytes ?? bytes.size };
+      }
+      const message = data?.error ?? `Blob upload failed (${res.status})`;
+      const retryable = res.status === 429 || res.status >= 500;
+      if (!retryable || attempt === maxAttempts) throw new Error(message);
+      const waitMs = Math.min(parseRetryAfterMs(res.headers.get('retry-after')) ?? delayMs, 120_000);
+      options?.onRetry?.({ attempt, delayMs: waitMs, status: res.status, message });
+      await sleep(waitMs);
+    } else {
+      if (attempt === maxAttempts) {
+        throw new Error(networkMessage || 'Blob upload failed (network error).');
+      }
+      options?.onRetry?.({ attempt, delayMs, status: 0, message: networkMessage });
+      await sleep(delayMs);
+    }
+
+    delayMs = Math.min(delayMs * 2, 30_000);
+  }
+
+  throw new Error('Blob upload failed after retries.');
+}
+
 export async function uploadOpaqueBlobLive(bytes: Blob): Promise<{ sha256: string; sizeBytes: number }> {
-  const res = await fetch(`${INDEXER_URL}/api/blobs`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/octet-stream' },
-    body: bytes,
-  });
-  const data = (await res.json().catch(() => null)) as
-    | { sha256?: string; sizeBytes?: number; error?: string }
-    | null;
-  if (!res.ok || !data?.sha256) throw new Error(data?.error ?? `Blob upload failed (${res.status})`);
-  return { sha256: data.sha256, sizeBytes: data.sizeBytes ?? bytes.size };
+  return uploadBlobWithRetry(bytes);
 }
 
 export async function publishRandomSamplesLive(sampleSet: LiveSignedRandomSampleSet): Promise<void> {

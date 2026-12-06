@@ -16,6 +16,12 @@ const adminToken = process.env.HASHWICK_ADMIN_TOKEN ?? 'dev-admin-token';
 const maxUploadBytes = Number(
   process.env.HASHWICK_MAX_UPLOAD_BYTES ?? 2 * 1024 * 1024 * 1024,
 );
+const requestRatePerMinute = Number(
+  process.env.HASHWICK_REQUEST_RATE_PER_MINUTE ?? 30,
+);
+const blobUploadRatePerMinute = Number(
+  process.env.HASHWICK_BLOB_UPLOAD_RATE_PER_MINUTE ?? 1200,
+);
 
 const running = await startIndexerServer(
   {
@@ -33,6 +39,12 @@ const running = await startIndexerServer(
     provider,
     host,
     ...(Number.isFinite(maxUploadBytes) && maxUploadBytes > 0 ? { maxUploadBytes } : {}),
+    ...(Number.isFinite(requestRatePerMinute) && requestRatePerMinute > 0
+      ? { requestRatePerMinute }
+      : {}),
+    ...(Number.isFinite(blobUploadRatePerMinute) && blobUploadRatePerMinute > 0
+      ? { blobUploadRatePerMinute }
+      : {}),
   },
   port,
 );

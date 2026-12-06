@@ -71,7 +71,7 @@ export interface IndexerServerOptions {
   allowPrivateDomainVerification?: boolean;
   /** Max purchase requests per client IP per minute (default 30). */
   requestRatePerMinute?: number;
-  /** Max blob uploads per client IP per minute (default 240 to support sliced EPUB/CBZ uploads). */
+  /** Max blob uploads per client IP per minute (default 1200 to support large sliced listings). */
   blobUploadRatePerMinute?: number;
   /** Cancel unfunded requested/offered requests older than this (default 7 days). */
   staleRequestTtlMs?: number;
@@ -92,13 +92,19 @@ export interface RunningIndexer {
   close(): Promise<void>;
 }
 
-function sendJson(res: ServerResponse, status: number, body: unknown): void {
+function sendJson(
+  res: ServerResponse,
+  status: number,
+  body: unknown,
+  extraHeaders?: Record<string, string>,
+): void {
   const payload = JSON.stringify(body);
   res.writeHead(status, {
     'content-type': 'application/json; charset=utf-8',
     'access-control-allow-origin': '*',
     'access-control-allow-methods': 'GET, HEAD, POST, PUT, OPTIONS',
     'access-control-allow-headers': 'content-type, x-admin-token, range',
+    ...extraHeaders,
   });
   res.end(payload);
 }
@@ -220,7 +226,7 @@ export async function startIndexerServer(
   const store = new IndexerStore(opts.dbPath);
   const blobs = new BlobStore(opts.blobDir, maxUploadBytes);
   const requestLimiter = new FixedWindowRateLimiter(opts.requestRatePerMinute ?? 30, 60_000);
-  const blobLimiter = new FixedWindowRateLimiter(opts.blobUploadRatePerMinute ?? 240, 60_000);
+  const blobLimiter = new FixedWindowRateLimiter(opts.blobUploadRatePerMinute ?? 1_200, 60_000);
   const staleRequestTtlMs = opts.staleRequestTtlMs ?? 7 * 24 * 60 * 60 * 1000;
 
   // Live SSE subscriber registries (outbound-only seller servers + waiting buyers)
@@ -651,7 +657,12 @@ export async function startIndexerServer(
       // 2. Content-addressed encrypted blob upload & download (opaque AES-256-GCM ciphertext only)
       if (req.method === 'POST' && path === '/api/blobs') {
         if (!blobLimiter.consume(clientKey(req)).allowed) {
-          sendJson(res, 429, { error: 'Blob upload rate limit exceeded; retry in a minute' });
+          sendJson(
+            res,
+            429,
+            { error: 'Blob upload rate limit exceeded; retry in a minute' },
+            { 'retry-after': '60' },
+          );
           return;
         }
         const stored = await blobs.putStream(req, maxUploadBytes);
