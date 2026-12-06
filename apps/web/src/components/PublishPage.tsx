@@ -981,26 +981,6 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                         key={`${entry.file.name}-${idx}`}
                         className="flex flex-col sm:flex-row sm:items-center gap-2.5 rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-3"
                       >
-                        <label className="block sm:w-48 shrink-0">
-                          <span className="mb-1 block text-sm font-medium text-[var(--hw-ink-muted)]">
-                            Label shown to buyers
-                          </span>
-                          <input
-                            type="text"
-                            value={entry.label}
-                            onChange={(e) => {
-                              const nextLabel = e.target.value;
-                              setSelectedFiles((prev) =>
-                                prev.map((item, i) =>
-                                  i === idx ? { ...item, label: nextLabel } : item,
-                                ),
-                              );
-                            }}
-                            placeholder="e.g. FLAC or Windows"
-                            maxLength={48}
-                            className="w-full rounded-lg border border-[var(--hw-border)] bg-[var(--hw-bg)] px-3 py-1.5 text-sm font-medium text-[var(--hw-ink)] focus:outline-none focus:border-[var(--hw-accent)]"
-                          />
-                        </label>
                         <div className="min-w-0 flex-1 flex items-center justify-between gap-2">
                           <span className="truncate font-mono-code text-sm text-[var(--hw-ink-muted)]">
                             {entry.file.name}
