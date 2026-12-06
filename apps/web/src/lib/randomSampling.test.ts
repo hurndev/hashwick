@@ -140,7 +140,7 @@ describe('Phase 2.2 client-side ZIP, EPUB/CBZ slicing, reassembly & block-hash s
       (_, i) => `Line ${i + 1}: verifiable prose spanning multiple readable text lines.`,
     ).join('\n');
     const image = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4, 5, 6, 7]);
-    const binary = new Uint8Array(200_000);
+    const binary = new Uint8Array(2_500_000);
     for (let i = 0; i < binary.length; i++) binary[i] = i % 251;
 
     const sliced = await sliceFilesForRandomSampling([
@@ -154,8 +154,8 @@ describe('Phase 2.2 client-side ZIP, EPUB/CBZ slicing, reassembly & block-hash s
     // Text splits into multiple readable slices; image is a single whole-file slice.
     expect(sliced.slices.some((s) => s.id.startsWith('f0-text-'))).toBe(true);
     expect(sliced.slices.filter((s) => s.id === 'f1-image-001').length).toBe(1);
-    // 200 KB / 64 KB chunks → 4 binary slices.
-    expect(sliced.slices.filter((s) => s.id.startsWith('f2-bin-')).length).toBe(4);
+    // 2.5 MB binary → 1 MiB chunks → 3 slices.
+    expect(sliced.slices.filter((s) => s.id.startsWith('f2-bin-')).length).toBe(3);
 
     const sliceMap = new Map(sliced.slices.map((s) => [s.id, s.bytes]));
     const rebuilt = await reassembleRandomSampling(sliced.containerShell.bytes, sliceMap);

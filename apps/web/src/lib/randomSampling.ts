@@ -218,8 +218,16 @@ export interface SlicedRandomSamplingPackage {
 }
 
 const naturalCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
-const TEXT_SLICE_TARGET_BYTES = 3_200;
-const BINARY_CHUNK_BYTES = 64 * 1024;
+const TEXT_SLICE_TARGET_BYTES = 8_192;
+/** Minimum binary chunk; larger files grow the chunk so a file never exceeds MAX_SLICES_PER_FILE. */
+const MIN_BINARY_CHUNK_BYTES = 1024 * 1024;
+/** Upper bound on slices per origin file, keeping large uploads to a manageable blob count. */
+const MAX_SLICES_PER_FILE = 512;
+
+function boundedSliceTarget(totalBytes: number, minBytes: number): number {
+  const evenSplit = Math.ceil(totalBytes / MAX_SLICES_PER_FILE);
+  return Math.max(minBytes, Math.ceil(evenSplit / 1024) * 1024);
+}
 
 function guessImageMimeType(path: string): string | null {
   const lower = path.toLowerCase();
@@ -734,7 +742,8 @@ export async function sliceFilesForRandomSampling(
     if (isTextFile(input.filename, input.mimeType)) {
       const decoder = new TextDecoder('utf-8');
       const text = decoder.decode(input.bytes);
-      const parts = splitTextIntoSlices(text);
+      const textTarget = boundedSliceTarget(input.bytes.byteLength, TEXT_SLICE_TARGET_BYTES);
+      const parts = splitTextIntoSlices(text, textTarget);
       const sliceIds: string[] = [];
       parts.forEach((part, i) => {
         const id = `${entryId}-text-${String(i + 1).padStart(3, '0')}`;
@@ -758,11 +767,12 @@ export async function sliceFilesForRandomSampling(
     }
 
     // Arbitrary binary file: fixed-size byte chunks, losslessly concatenated on reassembly.
+    const binaryChunkBytes = boundedSliceTarget(input.bytes.byteLength, MIN_BINARY_CHUNK_BYTES);
     const sliceIds: string[] = [];
     let offset = 0;
     let chunk = 1;
     while (offset < input.bytes.byteLength || (input.bytes.byteLength === 0 && chunk === 1)) {
-      const end = Math.min(input.bytes.byteLength, offset + BINARY_CHUNK_BYTES);
+      const end = Math.min(input.bytes.byteLength, offset + binaryChunkBytes);
       const id = `${entryId}-bin-${String(chunk).padStart(3, '0')}`;
       sliceIds.push(id);
       slices.push({

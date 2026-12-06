@@ -71,7 +71,7 @@ export interface IndexerServerOptions {
   allowPrivateDomainVerification?: boolean;
   /** Max purchase requests per client IP per minute (default 30). */
   requestRatePerMinute?: number;
-  /** Max blob uploads per client IP per minute (default 1200 to support large sliced listings). */
+  /** Max blob uploads per client IP per minute (default 2400 to support large sliced listings). */
   blobUploadRatePerMinute?: number;
   /** Cancel unfunded requested/offered requests older than this (default 7 days). */
   staleRequestTtlMs?: number;
@@ -104,6 +104,7 @@ function sendJson(
     'access-control-allow-origin': '*',
     'access-control-allow-methods': 'GET, HEAD, POST, PUT, OPTIONS',
     'access-control-allow-headers': 'content-type, x-admin-token, range',
+    'access-control-expose-headers': 'retry-after',
     ...extraHeaders,
   });
   res.end(payload);
@@ -226,7 +227,7 @@ export async function startIndexerServer(
   const store = new IndexerStore(opts.dbPath);
   const blobs = new BlobStore(opts.blobDir, maxUploadBytes);
   const requestLimiter = new FixedWindowRateLimiter(opts.requestRatePerMinute ?? 30, 60_000);
-  const blobLimiter = new FixedWindowRateLimiter(opts.blobUploadRatePerMinute ?? 1_200, 60_000);
+  const blobLimiter = new FixedWindowRateLimiter(opts.blobUploadRatePerMinute ?? 2_400, 60_000);
   const staleRequestTtlMs = opts.staleRequestTtlMs ?? 7 * 24 * 60 * 60 * 1000;
 
   // Live SSE subscriber registries (outbound-only seller servers + waiting buyers)

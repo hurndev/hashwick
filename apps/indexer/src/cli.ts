@@ -20,7 +20,7 @@ const requestRatePerMinute = Number(
   process.env.HASHWICK_REQUEST_RATE_PER_MINUTE ?? 30,
 );
 const blobUploadRatePerMinute = Number(
-  process.env.HASHWICK_BLOB_UPLOAD_RATE_PER_MINUTE ?? 1200,
+  process.env.HASHWICK_BLOB_UPLOAD_RATE_PER_MINUTE ?? 2400,
 );
 
 const running = await startIndexerServer(

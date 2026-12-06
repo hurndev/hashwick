@@ -338,7 +338,7 @@ export async function uploadBlobWithRetry(
   bytes: Blob,
   options?: LiveBlobUploadOptions,
 ): Promise<{ sha256: string; sizeBytes: number }> {
-  const maxAttempts = Math.max(1, options?.maxAttempts ?? 6);
+  const maxAttempts = Math.max(1, options?.maxAttempts ?? 12);
   let delayMs = Math.max(1, options?.initialDelayMs ?? 1_000);
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
@@ -364,7 +364,14 @@ export async function uploadBlobWithRetry(
       const message = data?.error ?? `Blob upload failed (${res.status})`;
       const retryable = res.status === 429 || res.status >= 500;
       if (!retryable || attempt === maxAttempts) throw new Error(message);
-      const waitMs = Math.min(parseRetryAfterMs(res.headers.get('retry-after')) ?? delayMs, 120_000);
+      // `Retry-After` is not a CORS-safelisted header, so browsers/proxies may hide it. A 429 is
+      // our per-minute window, so fall back to waiting a full minute rather than a short backoff
+      // that keeps landing inside the same window.
+      const serverWait = parseRetryAfterMs(res.headers.get('retry-after'));
+      const waitMs =
+        res.status === 429
+          ? Math.min(serverWait ?? 60_000, 120_000)
+          : Math.min(delayMs, 30_000);
       options?.onRetry?.({ attempt, delayMs: waitMs, status: res.status, message });
       await sleep(waitMs);
     } else {
