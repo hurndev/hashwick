@@ -277,6 +277,10 @@ export const PublishPage: React.FC<PublishPageProps> = ({
     pricingMode !== 'free' &&
     Boolean(selectedFile && /\.(epub|cbz)$/i.test(selectedFile.name));
 
+  useEffect(() => {
+    if (!randomSamplingSupported) setRandomSamplingEnabled(false);
+  }, [randomSamplingSupported]);
+
   const previewKindFor = (file: File) =>
     file.type.startsWith('audio/')
       ? 'audio'
@@ -638,8 +642,8 @@ export const PublishPage: React.FC<PublishPageProps> = ({
           </h1>
           <p className="mt-1 text-sm sm:text-base text-[var(--hw-ink-muted)]">
             {isEditing && editingListing
-              ? `Update details, price, or fulfillment settings and anchor revision #${editingListing.revision + 1} on Bitcoin Cash.`
-              : 'Encrypt locally, sign with your creator key, and anchor on Bitcoin Cash.'}
+              ? `Update the details, price, or delivery settings for revision #${editingListing.revision + 1}.`
+              : 'Describe your work, choose what buyers receive, and set your price. Files are encrypted in your browser before publishing.'}
           </p>
         </div>
       </div>
@@ -663,8 +667,11 @@ export const PublishPage: React.FC<PublishPageProps> = ({
         >
           {/* Left Form Column */}
           <div className="lg:col-span-7 space-y-6">
-            <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-6 space-y-5">
-              <h2 className="text-sm font-semibold text-[var(--hw-ink)]">Listing Details</h2>
+            <section className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-5 sm:p-6 space-y-5">
+              <div className="space-y-1">
+                <h2 className="text-base font-semibold text-[var(--hw-ink)]">Listing details</h2>
+                <p className="text-sm text-[var(--hw-ink-muted)]">The public information buyers will see.</p>
+              </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-12 gap-4">
                 <div className="sm:col-span-8">
@@ -724,9 +731,17 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                 />
               </div>
 
+            </section>
+
+            <section className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-5 sm:p-6 space-y-5">
+              <div className="space-y-1">
+                <h2 className="text-base font-semibold text-[var(--hw-ink)]">Price &amp; payout</h2>
+                <p className="text-sm text-[var(--hw-ink-muted)]">Buyers pay you directly in Bitcoin Cash.</p>
+              </div>
+
               <div>
                 <label className="block text-sm font-medium text-[var(--hw-ink-muted)] mb-1.5">
-                  Private BCH Payout (xpub or Address)
+                  Your BCH payout <span className="font-normal text-[var(--hw-ink-faint)]">(xpub, tpub, or address)</span>
                 </label>
                 <input
                   type="text"
@@ -740,8 +755,8 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                 />
                 <p className="mt-1.5 text-sm text-[var(--hw-ink-faint)]">
                   {isValidHdXpub(payoutAddress)
-                    ? 'Watch-only HD xpub active: every sale derives a fresh payout address (CashFusion-ready) and stays hidden from the public listing.'
-                    : 'Stays private in your Seller Vault — never published on the listing. Paste a watch-only xpub/tpub for a fresh address per sale.'}
+                    ? 'A fresh payout address will be used for every sale. This is never shown publicly.'
+                    : 'Use an xpub or tpub for a fresh address per sale, or paste a BCH address. Never shown publicly.'}
                 </p>
               </div>
 
@@ -750,7 +765,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                   <label className="block text-sm font-medium text-[var(--hw-ink-muted)]">
                     Pricing model
                   </label>
-                  <div className="inline-flex flex-wrap rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] p-1 gap-1">
+                  <div className={`grid gap-1 rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] p-1 ${isEditing ? 'grid-cols-1 min-[420px]:grid-cols-2' : 'grid-cols-1 min-[420px]:grid-cols-3'}`}>
                     {(
                       [
                         ['bch', 'Fixed BCH'],
@@ -774,7 +789,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                   </div>
                 </div>
 
-                <div className={`grid grid-cols-1 ${isEditing ? '' : 'sm:grid-cols-2'} gap-4`}>
+                <div className="min-w-0">
                   {pricingMode === 'bch' && (
                     <div>
                       <label className="block text-sm font-medium text-[var(--hw-ink-muted)] mb-1.5">
@@ -795,15 +810,15 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                   {pricingMode === 'fiat' && (
                     <div className="space-y-1.5">
                       <label className="block text-sm font-medium text-[var(--hw-ink-muted)]">
-                        {allowPayWhatYouWant ? 'Minimum fiat price' : 'Fiat-pegged unit price'}
+                        {allowPayWhatYouWant ? 'Minimum price' : 'Price'}
                       </label>
-                      <div className="flex gap-2">
+                      <div className="grid grid-cols-[6rem_minmax(0,1fr)] gap-2">
                         <select
                           value={fiatCurrency}
                           onChange={(e) =>
                             setFiatCurrency(e.target.value as 'USD' | 'EUR' | 'GBP')
                           }
-                          className="w-24 rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-3 py-2.5 text-sm font-semibold text-[var(--hw-ink)] focus:outline-none focus:border-[var(--hw-accent)]"
+                          className="min-w-0 w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-3 py-2.5 text-sm font-semibold text-[var(--hw-ink)] focus:outline-none focus:border-[var(--hw-accent)]"
                         >
                           <option value="USD">USD</option>
                           <option value="EUR">EUR</option>
@@ -816,7 +831,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                           onChange={(e) => setFiatAmount(e.target.value)}
                           placeholder="e.g. 12.00"
                           inputMode="decimal"
-                          className="flex-1 rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-4 py-2.5 font-mono-code text-sm text-[var(--hw-ink)] focus:outline-none focus:border-[var(--hw-accent)]"
+                          className="min-w-0 w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-4 py-2.5 font-mono-code text-sm text-[var(--hw-ink)] focus:outline-none focus:border-[var(--hw-accent)]"
                         />
                       </div>
                       {fiatRates && Number(fiatAmount) > 0 && (
@@ -829,7 +844,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                               fiatRates,
                             ) / 1e8
                           ).toFixed(6)}{' '}
-                          BCH (locked at offer time, no revision needed)
+                          BCH at the current rate
                         </p>
                       )}
                     </div>
@@ -837,47 +852,10 @@ export const PublishPage: React.FC<PublishPageProps> = ({
 
                   {pricingMode === 'free' && (
                     <div className="rounded-xl border border-[var(--hw-verified)]/30 bg-[var(--hw-verified-soft)] px-4 py-3 text-sm text-[var(--hw-verified)]">
-                      Unencrypted $0 release. Buyers download directly with SHA-256 verification and
-                      can optionally send you a BCH tip.
+                      Anyone can download this release for free and optionally send you a BCH tip.
                     </div>
                   )}
 
-                  {!isEditing && (
-                    <div>
-                      <label className="block text-sm font-medium text-[var(--hw-ink-muted)] mb-1.5">
-                        {selectedFiles.length > 1 ? `Files (${selectedFiles.length})` : 'File'}
-                      </label>
-                      <label className="flex items-center gap-2.5 rounded-xl border border-dashed border-[var(--hw-border-strong)] bg-[var(--hw-surface-subtle)]/60 px-4 py-2.5 text-sm text-[var(--hw-ink-muted)] cursor-pointer hover:border-[var(--hw-accent)]">
-                        <FileArchive className="h-4 w-4 text-[var(--hw-accent)] shrink-0" />
-                        <span className="truncate">
-                          {selectedFile
-                            ? selectedFiles.length > 1
-                              ? `${selectedFile.name} + ${selectedFiles.length - 1} more`
-                              : selectedFile.name
-                            : initialDraft?.fileName
-                              ? `Reselect ${initialDraft.fileName}…`
-                              : 'Choose file…'}
-                        </span>
-                        <input
-                          type="file"
-                          required={selectedFiles.length === 0}
-                          className="hidden"
-                          onChange={(e) => {
-                            const picked = e.target.files?.[0] ?? null;
-                            if (!picked) return;
-                            setSelectedFiles((prev) => {
-                              const nextEntry = {
-                                file: picked,
-                                label: suggestArtifactLabel(picked.name),
-                                provableSample: false,
-                              };
-                              return prev.length > 1 ? [nextEntry, ...prev.slice(1)] : [nextEntry];
-                            });
-                          }}
-                        />
-                      </label>
-                    </div>
-                  )}
                 </div>
 
                 {pricingMode !== 'free' && (
@@ -888,39 +866,87 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                       onChange={(e) => setAllowPayWhatYouWant(e.target.checked)}
                       className="rounded border-[var(--hw-border-strong)] accent-[var(--hw-accent)]"
                     />
-                    Allow Pay-What-You-Want (buyers can pay above the minimum in one atomic escrow)
+                    Let buyers pay more than the minimum
                   </label>
                 )}
 
-                {!isEditing && (
-                  <div className="space-y-1.5">
-                    <label className="block text-sm font-medium text-[var(--hw-ink-muted)]">
-                      Additional HTTPS / Arweave mirrors (optional)
-                    </label>
+              </div>
+            </section>
+
+            {!isEditing && (
+              <section className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-5 sm:p-6 space-y-5">
+                <div className="space-y-1">
+                  <h2 className="text-base font-semibold text-[var(--hw-ink)]">Files buyers receive</h2>
+                  <p className="text-sm text-[var(--hw-ink-muted)]">
+                    Add one file or several formats. Files cannot be changed after publishing.
+                  </p>
+                </div>
+
+                <label className="group flex min-h-36 w-full flex-col items-center justify-center gap-3 rounded-2xl border-2 border-dashed border-[var(--hw-border-strong)] bg-[var(--hw-accent-soft)]/35 px-5 py-7 text-center cursor-pointer transition-colors hover:border-[var(--hw-accent)] hover:bg-[var(--hw-accent-soft)]/60">
+                  <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-[var(--hw-accent-soft)] text-[var(--hw-accent)]">
+                    <FileArchive className="h-6 w-6" />
+                  </span>
+                  <span className="space-y-1">
+                    <span className="block text-base font-semibold text-[var(--hw-ink)]">
+                      {selectedFiles.length > 0 ? 'Replace the first file' : 'Choose your digital file'}
+                    </span>
+                    <span className="block max-w-md text-sm text-[var(--hw-ink-muted)]">
+                      {selectedFiles.length > 0
+                        ? 'Or use “Add files” below to include another format.'
+                        : initialDraft?.fileName
+                          ? `Your draft remembers ${initialDraft.fileName}. Choose it again to continue.`
+                          : 'Music, books, comics, software, artwork, and more'}
+                    </span>
+                  </span>
+                  <span className="rounded-lg bg-[var(--hw-accent)] px-4 py-2 text-sm font-semibold text-[var(--hw-accent-fg)]">
+                    Browse files
+                  </span>
+                  <input
+                    type="file"
+                    className="hidden"
+                    onChange={(e) => {
+                      const picked = e.target.files?.[0] ?? null;
+                      if (!picked) return;
+                      setSelectedFiles((prev) => {
+                        const nextEntry = {
+                          file: picked,
+                          label: suggestArtifactLabel(picked.name),
+                          provableSample: false,
+                        };
+                        return prev.length > 1 ? [nextEntry, ...prev.slice(1)] : [nextEntry];
+                      });
+                    }}
+                  />
+                </label>
+
+                <details className="rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-4 py-3">
+                  <summary className="cursor-pointer text-sm font-medium text-[var(--hw-ink-muted)]">
+                    Add hosting mirrors <span className="font-normal text-[var(--hw-ink-faint)]">(optional)</span>
+                  </summary>
+                  <div className="space-y-2 pt-3">
                     <textarea
                       rows={2}
                       value={extraMirrorsText}
                       onChange={(e) => setExtraMirrorsText(e.target.value)}
-                      placeholder="https://arweave.net/<txid> (one mirror URL per line)"
-                      className="w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-3.5 py-2 font-mono-code text-sm text-[var(--hw-ink)] placeholder:text-[var(--hw-ink-faint)] focus:outline-none focus:border-[var(--hw-accent)] resize-y"
+                      placeholder={'https://your-site.com/file\nhttps://arweave.net/<txid>'}
+                      aria-label="Hosting mirror URLs"
+                      className="w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface)] px-3.5 py-2 font-mono-code text-sm text-[var(--hw-ink)] placeholder:text-[var(--hw-ink-faint)] focus:outline-none focus:border-[var(--hw-accent)] resize-y"
                     />
                     <p className="text-sm text-[var(--hw-ink-faint)]">
-                      Added to <code className="font-mono-code">mirrors[]</code> alongside the
-                      storefront blob. Buyers fall back automatically and resume via HTTP Range.
+                      One HTTPS or Arweave URL per line.
                     </p>
                   </div>
-                )}
-              </div>
+                </details>
 
               {!isEditing && selectedFiles.length > 0 && (
                 <div className="rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] p-4 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-sm font-semibold text-[var(--hw-ink)]">
-                      Committed release files ({selectedFiles.length})
+                      Selected files ({selectedFiles.length})
                     </span>
                     <label className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--hw-border-strong)] bg-[var(--hw-surface)] px-3 py-1.5 text-sm font-semibold text-[var(--hw-ink)] hover:border-[var(--hw-accent)] cursor-pointer">
                       <Plus className="h-3.5 w-3.5 text-[var(--hw-accent)]" />
-                      Add another file / format
+                      Add files
                       <input
                         type="file"
                         multiple
@@ -974,7 +1000,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                         {selectedFiles.length > 1 && pricingMode !== 'free' && (
                           <label
                             className="inline-flex items-center gap-1.5 text-sm font-medium text-[var(--hw-ink-muted)] cursor-pointer shrink-0"
-                            title="Generate a 2-block pi_sample ZK proof so buyers can verify and decrypt this file straight from the committed package before paying"
+                            title="Let buyers verify and open this file as a free preview before paying"
                           >
                             <input
                               type="checkbox"
@@ -989,33 +1015,31 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                               }}
                               className="rounded border-[var(--hw-border-strong)] accent-[var(--hw-accent)]"
                             />
-                            Free provable sample
+                            Free verified preview
                           </label>
                         )}
-                        {selectedFiles.length > 1 && pricingMode !== 'free' && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setSelectedFiles((prev) => prev.filter((_, i) => i !== idx))
-                            }
-                            className="self-end sm:self-center text-[var(--hw-ink-faint)] hover:text-[var(--hw-warning)] cursor-pointer"
-                            aria-label={`Remove ${entry.file.name}`}
-                          >
-                            <X className="h-4 w-4" />
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSelectedFiles((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                          className="self-end sm:self-center text-[var(--hw-ink-faint)] hover:text-[var(--hw-warning)] cursor-pointer"
+                          aria-label={`Remove ${entry.file.name}`}
+                        >
+                          <X className="h-4 w-4" />
+                        </button>
                       </div>
                     ))}
                   </div>
                   <p className="text-sm text-[var(--hw-ink-faint)]">
                     {pricingMode === 'free'
-                      ? 'Files are uploaded unencrypted and verified by SHA-256 so anyone can download them directly. Files stay immutable after publishing.'
-                      : 'Each file encrypts under its own subkey derived from one master key. Buyers pay once and can download individual formats or platforms selectively. Files stay immutable after publishing.'}
+                      ? 'Anyone can download these files for free.'
+                      : 'Encrypted in your browser. Buyers pay once and can download each format separately.'}
                   </p>
                 </div>
               )}
 
-              {!isEditing && randomSamplingSupported && (
+              {randomSamplingSupported && (
                 <div className="rounded-2xl border border-[var(--hw-verified)]/30 bg-[var(--hw-verified-soft)]/20 p-5 space-y-4">
                   <label className="flex items-start gap-3 cursor-pointer">
                     <input
@@ -1027,10 +1051,10 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                     <span className="space-y-1">
                       <span className="flex items-center gap-2 text-sm font-semibold text-[var(--hw-ink)]">
                         <Shuffle className="h-4 w-4 text-[var(--hw-verified)]" />
-                        BCH block-hash random sampling
+                        Random free previews
                       </span>
                       <span className="block text-sm leading-relaxed text-[var(--hw-ink-muted)]">
-                        Split this {selectedFile?.name.toLowerCase().endsWith('.epub') ? 'book into readable page slices' : 'comic into individual pages'}. After the listing anchor confirms, its block hash chooses the free samples. The seller cannot cherry-pick them.
+                        A confirmed Bitcoin Cash block chooses {selectedFile?.name.toLowerCase().endsWith('.epub') ? 'book excerpts' : 'comic pages'} for buyers to preview, so they cannot be cherry-picked.
                       </span>
                     </span>
                   </label>
@@ -1059,25 +1083,24 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                         />
                       </label>
                       <p className="sm:col-span-2 text-sm text-[var(--hw-ink-faint)]">
-                        Use 100% to sample the whole work. A lower limit protects the ending from spoilers. Keep your Seller Dashboard open after publication to generate and publish the selected ZK proofs.
+                        Use 100% to include the whole work, or a lower amount to avoid spoilers. Keep the Seller Dashboard open after publishing to finish the previews.
                       </p>
                     </div>
                   )}
                 </div>
               )}
-            </div>
+              </section>
+            )}
 
             {/* Cover Art & Free Previews (new listings only) */}
             {!isEditing && (
             <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-6 space-y-5">
               <div className="space-y-1">
                 <h2 className="text-sm font-semibold text-[var(--hw-ink)]">
-                  Cover art &amp; free previews
+                  Cover art &amp; previews
                 </h2>
                 <p className="text-sm text-[var(--hw-ink-muted)] leading-relaxed">
-                  Optional public media. It is uploaded unencrypted, referenced by SHA-256 in the
-                  signed listing, and served directly by the storefront. Buyers can audition or
-                  read it before paying.
+                  Optional images, audio, or PDFs that buyers can see before purchasing.
                 </p>
               </div>
 
@@ -1193,6 +1216,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
 
           <PublishSummary
             isEditing={isEditing}
+            isFreeRelease={pricingMode === 'free'}
             nextRevision={editingListing ? editingListing.revision + 1 : undefined}
             submissionFeeBch={submissionFeeBch}
             effectiveRefundTimeoutBlocks={effectiveRefundTimeoutBlocks}

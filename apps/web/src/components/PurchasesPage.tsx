@@ -76,6 +76,7 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
   const [receiptPassphrase, setReceiptPassphrase] = useState('');
   const [showMnemonic, setShowMnemonic] = useState(false);
   const [restorePhraseDraft, setRestorePhraseDraft] = useState('');
+  const [showRestore, setShowRestore] = useState(false);
   const [syncBusy, setSyncBusy] = useState<'push' | 'pull' | 'seed' | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -243,7 +244,7 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (msg === 'PASSPHRASE_REQUIRED') {
-        setError('This receipt is passphrase-encrypted. Enter your receipt passphrase in the Browser Vault panel, then import it again.');
+        setError('This receipt is password-protected. Open “Individual receipt files” below, enter its password, then import it again.');
       } else {
         setError(msg);
       }
@@ -259,7 +260,7 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
       setVault(next);
       setShowMnemonic(true);
       onVaultChange();
-      setNotice('Generated a 12-word buyer recovery seed. Write it down before syncing.');
+      setNotice('Recovery phrase created. Write down all 12 words and keep them private.');
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -278,7 +279,7 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
       setVault(next);
       setRestorePhraseDraft('');
       onVaultChange();
-      setNotice('Restored buyer vault seed from your 12-word phrase. You can now pull your encrypted backup.');
+      setNotice('Recovery phrase restored. You can now restore your purchases from their encrypted backup.');
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -293,7 +294,7 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
     try {
       const res = await pushEncryptedBuyerLibrary(INDEXER_URL);
       setNotice(
-        `Encrypted library (${res.swapCount} purchase${res.swapCount === 1 ? '' : 's'}) synced to blind slot ${res.slotId.slice(0, 12)}….`,
+        `Backed up ${res.swapCount} purchase${res.swapCount === 1 ? '' : 's'}. The backup is encrypted and can only be opened with your 12-word phrase.`,
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -310,7 +311,7 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
       const res = await pullEncryptedBuyerLibrary(INDEXER_URL);
       reloadVault();
       setNotice(
-        `Decrypted and merged ${res.importedCount} purchase${res.importedCount === 1 ? '' : 's'} from your blind encrypted backup.`,
+        `Restored ${res.importedCount} purchase${res.importedCount === 1 ? '' : 's'} from your encrypted backup.`,
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -402,7 +403,7 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
           title="Import a previously saved Hashwick JSON recovery receipt"
         >
           <Upload className="h-4 w-4 text-[var(--hw-accent)]" />
-          Import Receipt
+          Import receipt
           <input
             type="file"
             accept="application/json,.json,.hashwick-receipt"
@@ -416,7 +417,7 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
       </div>
 
       {notice && (
-        <div className="rounded-xl bg-[var(--hw-verified-soft)] border border-[var(--hw-verified)]/30 px-4 py-3 text-sm font-mono-code text-[var(--hw-verified)] break-all">
+        <div className="rounded-xl bg-[var(--hw-verified-soft)] border border-[var(--hw-verified)]/30 px-4 py-3 text-sm text-[var(--hw-verified)] break-words">
           ✓ {notice}
         </div>
       )}
@@ -456,9 +457,8 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
             <div className="space-y-1.5">
               <div className="flex items-center gap-2 text-sm font-semibold text-[var(--hw-ink)]">
                 <ShieldCheck className="h-4 w-4 text-[var(--hw-verified)]" />
-                Browser Vault
+                Refund settings
               </div>
-              <CopyableHash label="Seed:" value={vault.seedHex} head={10} tail={6} />
             </div>
 
             <div className="space-y-2.5">
@@ -491,112 +491,138 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
             </div>
           </form>
 
-          {/* 12-word Recovery Seed, Passphrase Receipts & Blind Encrypted Library Sync */}
-          <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-5 space-y-4">
-            <div className="space-y-1">
-              <div className="flex items-center gap-2 text-sm font-semibold text-[var(--hw-ink)]">
+          <section className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-5 space-y-4">
+            <div className="space-y-1.5">
+              <div className="flex items-center gap-2 text-base font-semibold text-[var(--hw-ink)]">
                 <Lock className="h-4 w-4 text-[var(--hw-accent)]" />
-                Backups &amp; 12-Word Recovery
+                Protect your purchases
               </div>
-              <p className="text-sm text-[var(--hw-ink-muted)]">
-                Export portable <code className="font-mono-code">.hashwick-receipt</code> files or
-                sync an end-to-end encrypted backup keyed by your 12-word buyer seed.
+              <p className="text-sm leading-relaxed text-[var(--hw-ink-muted)]">
+                Purchases are saved in this browser. A recovery phrase lets you restore them if this device or browser data is lost.
               </p>
             </div>
 
-            <div className="space-y-1.5">
-              <label className="block text-sm font-medium text-[var(--hw-ink-muted)]">
-                Receipt encryption passphrase (optional)
-              </label>
-              <input
-                type="password"
-                value={receiptPassphrase}
-                onChange={(e) => setReceiptPassphrase(e.target.value)}
-                placeholder="Leave blank for plain .hashwick-receipt"
-                className="w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-3.5 py-2 text-sm text-[var(--hw-ink)] placeholder:text-[var(--hw-ink-faint)] focus:outline-none focus:border-[var(--hw-accent)]"
-              />
-            </div>
-
-            <div className="space-y-2.5 pt-2 border-t border-[var(--hw-border)]">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-sm font-medium text-[var(--hw-ink-muted)]">
-                  12-word recovery phrase
-                </span>
-                {vault.mnemonic ? (
+            {!vault.mnemonic ? (
+              <div className="rounded-xl border border-[var(--hw-accent)]/30 bg-[var(--hw-accent-soft)]/50 p-4 space-y-3">
+                <p className="text-sm font-medium text-[var(--hw-ink)]">No recovery phrase yet</p>
+                <button
+                  type="button"
+                  disabled={syncBusy !== null}
+                  onClick={() => void handleGenerateMnemonic()}
+                  className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--hw-accent)] px-4 py-2.5 text-sm font-bold text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-50 cursor-pointer"
+                >
+                  {syncBusy === 'seed' ? <Loader2 className="h-4 w-4 animate-spin" /> : <KeyRound className="h-4 w-4" />}
+                  Create recovery phrase
+                </button>
+              </div>
+            ) : (
+              <div className="rounded-xl border border-[var(--hw-verified)]/30 bg-[var(--hw-verified-soft)]/40 p-4 space-y-3">
+                <div className="flex items-center justify-between gap-3">
+                  <span className="inline-flex items-center gap-2 text-sm font-semibold text-[var(--hw-verified)]">
+                    <CheckCircle2 className="h-4 w-4" />
+                    Recovery phrase created
+                  </span>
                   <button
                     type="button"
                     onClick={() => setShowMnemonic((v) => !v)}
                     className="text-sm font-semibold text-[var(--hw-accent)] hover:underline cursor-pointer"
                   >
-                    {showMnemonic ? 'Hide phrase' : 'Reveal phrase'}
+                    {showMnemonic ? 'Hide' : 'Show'}
                   </button>
-                ) : (
+                </div>
+                <p className="text-sm text-[var(--hw-ink-muted)]">
+                  Write down the 12 words in order. Anyone with them can access your purchase keys.
+                </p>
+                {showMnemonic && (
+                  <div className="rounded-xl border border-[var(--hw-border-strong)] bg-[var(--hw-surface)] p-3 font-mono-code text-sm leading-relaxed text-[var(--hw-ink)] select-all">
+                    {vault.mnemonic}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="space-y-2">
+              <button
+                type="button"
+                disabled={syncBusy !== null || !vault.mnemonic}
+                onClick={() => void handlePushEncryptedSync()}
+                className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--hw-ink)] px-4 py-2.5 text-sm font-bold text-[var(--hw-surface)] hover:opacity-90 disabled:opacity-50 cursor-pointer"
+              >
+                {syncBusy === 'push' ? <Loader2 className="h-4 w-4 animate-spin" /> : <CloudUpload className="h-4 w-4" />}
+                Back up purchases
+              </button>
+              <p className="text-sm text-[var(--hw-ink-muted)]">
+                Saves an encrypted copy online. The storefront cannot read your purchase history or keys. Back up again after each new purchase.
+              </p>
+            </div>
+
+            <div className="border-t border-[var(--hw-border)] pt-3">
+              <button
+                type="button"
+                onClick={() => setShowRestore((open) => !open)}
+                className="w-full text-left text-sm font-semibold text-[var(--hw-ink)] cursor-pointer"
+              >
+                {showRestore ? 'Hide restore options' : 'Restore on this device'}
+              </button>
+              {showRestore && (
+                <div className="space-y-3 pt-3">
+                  <form onSubmit={(e) => void handleRestoreMnemonic(e)} className="space-y-2">
+                    <label className="block text-sm font-medium text-[var(--hw-ink-muted)]" htmlFor="restore-recovery-phrase">
+                      Your 12-word recovery phrase
+                    </label>
+                    <textarea
+                      id="restore-recovery-phrase"
+                      rows={2}
+                      value={restorePhraseDraft}
+                      onChange={(e) => setRestorePhraseDraft(e.target.value)}
+                      placeholder="word1 word2 word3 …"
+                      autoComplete="off"
+                      className="w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-3.5 py-2 text-sm text-[var(--hw-ink)] placeholder:text-[var(--hw-ink-faint)] focus:outline-none focus:border-[var(--hw-accent)] resize-none"
+                    />
+                    <button
+                      type="submit"
+                      disabled={syncBusy !== null || !restorePhraseDraft.trim()}
+                      className="w-full rounded-xl border border-[var(--hw-border-strong)] px-3.5 py-2 text-sm font-semibold text-[var(--hw-ink)] hover:border-[var(--hw-accent)] disabled:opacity-50 cursor-pointer"
+                    >
+                      Use this recovery phrase
+                    </button>
+                  </form>
                   <button
                     type="button"
-                    disabled={syncBusy !== null}
-                    onClick={() => void handleGenerateMnemonic()}
-                    className="text-sm font-semibold text-[var(--hw-accent)] hover:underline cursor-pointer disabled:opacity-50"
+                    disabled={syncBusy !== null || !vault.mnemonic}
+                    onClick={() => void handlePullEncryptedSync()}
+                    className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-[var(--hw-border-strong)] bg-[var(--hw-bg)] px-4 py-2.5 text-sm font-semibold text-[var(--hw-ink)] hover:border-[var(--hw-verified)] disabled:opacity-50 cursor-pointer"
                   >
-                    Generate 12 words
+                    {syncBusy === 'pull' ? <Loader2 className="h-4 w-4 animate-spin" /> : <CloudDownload className="h-4 w-4 text-[var(--hw-verified)]" />}
+                    Restore purchases
                   </button>
-                )}
-              </div>
-
-              {vault.mnemonic && showMnemonic && (
-                <div className="rounded-xl border border-[var(--hw-border-strong)] bg-[var(--hw-bg)] p-3 font-mono-code text-sm leading-relaxed text-[var(--hw-ink)] select-all">
-                  {vault.mnemonic}
                 </div>
               )}
+            </div>
 
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  disabled={syncBusy !== null}
-                  onClick={() => void handlePushEncryptedSync()}
-                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[var(--hw-border-strong)] bg-[var(--hw-bg)] px-3 py-2 text-sm font-semibold text-[var(--hw-ink)] hover:border-[var(--hw-accent)] disabled:opacity-50 cursor-pointer"
-                >
-                  {syncBusy === 'push' ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <CloudUpload className="h-3.5 w-3.5 text-[var(--hw-accent)]" />
-                  )}
-                  Push sync
-                </button>
-                <button
-                  type="button"
-                  disabled={syncBusy !== null}
-                  onClick={() => void handlePullEncryptedSync()}
-                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[var(--hw-border-strong)] bg-[var(--hw-bg)] px-3 py-2 text-sm font-semibold text-[var(--hw-ink)] hover:border-[var(--hw-verified)] disabled:opacity-50 cursor-pointer"
-                >
-                  {syncBusy === 'pull' ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <CloudDownload className="h-3.5 w-3.5 text-[var(--hw-verified)]" />
-                  )}
-                  Pull sync
-                </button>
-              </div>
-
-              <form onSubmit={(e) => void handleRestoreMnemonic(e)} className="space-y-2 pt-1">
+            <details className="border-t border-[var(--hw-border)] pt-3">
+              <summary className="cursor-pointer text-sm font-semibold text-[var(--hw-ink)]">
+                Individual receipt files
+              </summary>
+              <div className="space-y-2 pt-3">
+                <p className="text-sm text-[var(--hw-ink-muted)]">
+                  Save or import one purchase at a time using the receipt buttons. Add a password here for extra protection.
+                </p>
+                <label className="block text-sm font-medium text-[var(--hw-ink-muted)]" htmlFor="receipt-password">
+                  Receipt password <span className="font-normal text-[var(--hw-ink-faint)]">(optional)</span>
+                </label>
                 <input
-                  type="text"
-                  value={restorePhraseDraft}
-                  onChange={(e) => setRestorePhraseDraft(e.target.value)}
-                  placeholder="Restore from 12-word recovery phrase…"
+                  id="receipt-password"
+                  type="password"
+                  value={receiptPassphrase}
+                  onChange={(e) => setReceiptPassphrase(e.target.value)}
+                  placeholder="Leave blank for no password"
+                  autoComplete="new-password"
                   className="w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-3.5 py-2 text-sm text-[var(--hw-ink)] placeholder:text-[var(--hw-ink-faint)] focus:outline-none focus:border-[var(--hw-accent)]"
                 />
-                {restorePhraseDraft.trim() && (
-                  <button
-                    type="submit"
-                    disabled={syncBusy !== null}
-                    className="w-full rounded-xl px-3.5 py-2 text-sm font-bold bg-[var(--hw-ink)] text-[var(--hw-surface)] hover:opacity-90 disabled:opacity-50 cursor-pointer"
-                  >
-                    Restore seed
-                  </button>
-                )}
-              </form>
-            </div>
-          </div>
+              </div>
+            </details>
+          </section>
         </div>
 
         {/* Main Column: Saved Swaps */}
@@ -651,7 +677,7 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-2 shrink-0">
+                      <div className="flex flex-wrap items-center gap-2 sm:shrink-0">
                         <button
                           onClick={() => onResumeSwap(swap)}
                           className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] cursor-pointer"
@@ -664,11 +690,12 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
                           <ArrowUpRight className="h-3.5 w-3.5" />
                         </button>
                         <button
-                          onClick={() => handleExport(swap)}
-                          className="rounded-xl p-2 border border-[var(--hw-border)] bg-[var(--hw-bg)] text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)] cursor-pointer"
-                          title="Export Recovery Receipt (.json)"
+                          onClick={() => void handleExport(swap)}
+                          className="inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-sm font-semibold border border-[var(--hw-border)] bg-[var(--hw-bg)] text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)] cursor-pointer"
+                          title="Save a portable backup of this purchase"
                         >
                           <FileKey2 className="h-4 w-4" />
+                          Save receipt
                         </button>
                         <button
                           onClick={() => handleDelete(swap.id)}

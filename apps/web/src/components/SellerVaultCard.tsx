@@ -99,7 +99,7 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
                   />
                   {browserVault.payoutXpub ? (
                     <span className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-sm font-medium bg-[var(--hw-verified-soft)] text-[var(--hw-verified)]">
-                      Watch-only HD xpub · fresh address per sale
+                      Fresh payout address per sale
                     </span>
                   ) : (
                     browserVault.payoutAddress && (
@@ -221,7 +221,7 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between gap-2">
                     <label className="block text-sm font-medium text-[var(--hw-ink-muted)]">
-                      Private BCH Payout (xpub or Address)
+                      BCH payout (private)
                     </label>
                     {connectedWallet && payoutDraft !== connectedWallet.address && (
                       <button
@@ -251,8 +251,8 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
                   />
                   <p className="text-sm text-[var(--hw-ink-faint)]">
                     {isValidHdXpub(payoutDraft)
-                      ? 'Watch-only HD xpub detected: every sale claims to a fresh receive address (ideal for CashFusion consolidation). Never published on listings.'
-                      : 'Never published on listings. Paste a watch-only xpub/tpub (e.g. from Electron Cash / CashFusion) to derive a fresh payout address for every sale.'}
+                      ? 'A fresh address will be used for every sale.'
+                      : 'Use an xpub or tpub for a fresh address per sale. Never shown publicly.'}
                   </p>
                 </div>
               </div>
@@ -280,13 +280,11 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
                     ) : (
                       <ShieldCheck className="h-4 w-4" />
                     )}
-                    Sign .well-known file
+                    Create verification file
                   </button>
                 </div>
                 <p className="text-sm text-[var(--hw-ink-faint)]">
-                  Serve the signed JSON at{' '}
-                  <code className="font-mono-code">/.well-known/hashwick.json</code>. New listings
-                  will claim this domain and creator pages verify it live.
+                  Upload the file to <code className="font-mono-code">/.well-known/hashwick.json</code> on your domain.
                 </p>
               </div>
 
@@ -299,7 +297,7 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
                     {browserVault.nostrAttestation && (
                       <span className="inline-flex items-center gap-1 rounded-full bg-[var(--hw-verified-soft)] px-2 py-0.5 text-sm font-medium text-[var(--hw-verified)]">
                         <ShieldCheck className="h-3.5 w-3.5" />
-                        Mutual proof signed
+                        Verified
                       </span>
                     )}
                   </div>
@@ -327,13 +325,10 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
                       ) : (
                         <ShieldCheck className="h-3.5 w-3.5 text-[var(--hw-verified)]" />
                       )}
-                      Sign via NIP-07
+                      Sign with extension
                     </button>
                   </div>
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-[var(--hw-ink-faint)]">
-                    <span>
-                      Proves mutual control of your Nostr key &amp; Hashwick ID on new listings.
-                    </span>
+                  <div className="flex justify-end text-sm">
                     <button
                       type="button"
                       onClick={() => setManualNostrOpen((open) => !open)}
@@ -361,7 +356,7 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
                         }}
                         className="rounded-lg border border-[var(--hw-border-strong)] bg-[var(--hw-surface)] px-3 py-1.5 text-sm font-semibold text-[var(--hw-ink)] hover:border-[var(--hw-accent)] disabled:opacity-50 cursor-pointer"
                       >
-                        Attach signed attestation
+                        Save signed JSON
                       </button>
                     </div>
                   )}
@@ -369,7 +364,7 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
 
                 <div className="space-y-1.5">
                   <label className="block text-sm font-medium text-[var(--hw-ink-muted)]">
-                    External profile link (optional)
+                    Profile link (optional)
                   </label>
                   <input
                     type="url"
@@ -378,9 +373,6 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
                     placeholder="https://github.com/yourhandle"
                     className="hw-input w-full rounded-xl px-3.5 py-2.5 text-sm"
                   />
-                  <p className="text-sm text-[var(--hw-ink-faint)]">
-                    Link your website, GitHub, Bandcamp, or Mastodon profile on new listings.
-                  </p>
                 </div>
               </div>
 
@@ -393,11 +385,11 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
                     title="Download your seller keyfile for backup or running an Instant server"
                   >
                     <Download className="h-3.5 w-3.5" />
-                    Export Keyfile
+                    Export backup
                   </button>
                   <label className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-sm font-semibold border border-[var(--hw-border)] bg-[var(--hw-surface)] text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)] cursor-pointer">
                     <Upload className="h-3.5 w-3.5" />
-                    Import Keyfile
+                    Import backup
                     <input
                       type="file"
                       accept="application/json,.json"
