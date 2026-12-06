@@ -169,3 +169,31 @@ test('WASM derive_item_key produces isolated per-artifact keys for streaming enc
     }),
   );
 });
+
+test('WASM prove_sample and verify_sample round-trip and reject forgery', () => {
+  const kMasterHex = '77'.repeat(32);
+  const saltHex = '88'.repeat(32);
+  const proved = call({
+    op: 'prove_sample',
+    k_master_hex: kMasterHex,
+    item_id: 'chapter-01',
+    salt_hex: saltHex,
+  });
+  const ok = call({
+    op: 'verify_sample',
+    h_master_hex: proved.h_master_hex,
+    tag16_hex: proved.tag16_hex,
+    k_item_hex: proved.k_item_hex,
+    pi_sample_hex: proved.pi_sample_hex,
+  });
+  assert.equal(ok.valid, true);
+
+  const forged = call({
+    op: 'verify_sample',
+    h_master_hex: proved.h_master_hex,
+    tag16_hex: proved.tag16_hex,
+    k_item_hex: '00'.repeat(32),
+    pi_sample_hex: proved.pi_sample_hex,
+  });
+  assert.equal(forged.valid, false);
+});

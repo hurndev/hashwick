@@ -477,7 +477,7 @@ export async function startIndexerServer(
 
       // 4. Submit & anchor a PQ-signed listing (or revision/delist)
       if (req.method === 'POST' && path === '/api/listings') {
-        const raw = await readBody(req, 2 * 1024 * 1024);
+        const raw = await readBody(req, 16 * 1024 * 1024);
         const body = JSON.parse(raw.toString('utf8')) as {
           signedListing: SignedListing;
           anchorTxHex: string;
@@ -545,6 +545,56 @@ export async function startIndexerServer(
                 'Listing files are immutable: committed artifacts[] cannot be modified in a revision.',
             });
             return;
+          }
+          if (
+            canonicalJson(signedListing.body.provableSamples ?? []) !==
+            canonicalJson(prevBody.provableSamples ?? [])
+          ) {
+            sendJson(res, 409, {
+              error:
+                'Listing samples are immutable: committed provableSamples[] cannot be modified in a revision.',
+            });
+            return;
+          }
+        }
+
+        // Verify all provableSamples[] via 2-block KKW ZK proof `pi_sample` against masterKeyCommitment
+        if (signedListing.body.provableSamples && signedListing.body.provableSamples.length > 0) {
+          const artifactById = new Map(
+            (signedListing.body.artifacts ?? []).map((a) => [a.id, a]),
+          );
+          for (const sample of signedListing.body.provableSamples) {
+            const artifact = artifactById.get(sample.artifactId);
+            if (!artifact) {
+              sendJson(res, 400, {
+                error: `provableSample "${sample.artifactId}" does not reference a committed artifact in artifacts[]`,
+              });
+              return;
+            }
+            const expectedTag16 = createHash('sha256')
+              .update('hashwick:item:v1', 'utf8')
+              .update(artifact.id, 'utf8')
+              .update(Buffer.from(artifact.keySaltHex, 'hex'))
+              .digest('hex')
+              .slice(0, 32);
+            if (sample.tag16Hex.toLowerCase() !== expectedTag16) {
+              sendJson(res, 400, {
+                error: `provableSample "${sample.artifactId}" tag16Hex does not match artifact salt`,
+              });
+              return;
+            }
+            const sampleValid = await pqCrypto.verifySample({
+              hMasterHex: signedListing.body.masterKeyCommitment,
+              tag16Hex: sample.tag16Hex,
+              kItemHex: sample.kItemHex,
+              piSampleHex: sample.piSampleHex,
+            });
+            if (!sampleValid) {
+              sendJson(res, 400, {
+                error: `provableSample "${sample.artifactId}" failed 2-block pi_sample ZK verification`,
+              });
+              return;
+            }
           }
         }
 

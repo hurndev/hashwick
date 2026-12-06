@@ -156,7 +156,9 @@ export const PublishPage: React.FC<PublishPageProps> = ({
       ? String(Math.max(1, Math.round(editBody.fulfillment.refundTimeoutBlocks / 6)))
       : (initialDraft?.maxRefundHours ?? '48'),
   );
-  const [selectedFiles, setSelectedFiles] = useState<Array<{ file: File; label: string }>>([]);
+  const [selectedFiles, setSelectedFiles] = useState<
+    Array<{ file: File; label: string; provableSample: boolean }>
+  >([]);
   const selectedFile = selectedFiles[0]?.file ?? null;
   const [coverFile, setCoverFile] = useState<File | null>(null);
   const [previewFiles, setPreviewFiles] = useState<File[]>([]);
@@ -355,6 +357,8 @@ export const PublishPage: React.FC<PublishPageProps> = ({
             file: entry.file,
             fileName: entry.file.name,
             label: entry.label,
+            mimeType: entry.file.type || 'application/octet-stream',
+            provableSample: entry.provableSample,
           })),
           onEncryptionProgress: setEncryptionProgress,
           cover: coverFile
@@ -659,6 +663,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                             const nextEntry = {
                               file: picked,
                               label: suggestArtifactLabel(picked.name),
+                              provableSample: false,
                             };
                             return prev.length > 1 ? [nextEntry, ...prev.slice(1)] : [nextEntry];
                           });
@@ -690,6 +695,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                               ...picked.map((file) => ({
                                 file,
                                 label: suggestArtifactLabel(file.name),
+                                provableSample: false,
                               })),
                             ]);
                           }
@@ -727,6 +733,27 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                             {formatFileSize(entry.file.size)}
                           </span>
                         </div>
+                        {selectedFiles.length > 1 && (
+                          <label
+                            className="inline-flex items-center gap-1.5 text-sm font-medium text-[var(--hw-ink-muted)] cursor-pointer shrink-0"
+                            title="Generate a 2-block pi_sample ZK proof so buyers can verify and decrypt this file straight from the committed package before paying"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={entry.provableSample}
+                              onChange={(e) => {
+                                const checked = e.target.checked;
+                                setSelectedFiles((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx ? { ...item, provableSample: checked } : item,
+                                  ),
+                                );
+                              }}
+                              className="rounded border-[var(--hw-border-strong)] accent-[var(--hw-accent)]"
+                            />
+                            Free provable sample
+                          </label>
+                        )}
                         {selectedFiles.length > 1 && (
                           <button
                             type="button"

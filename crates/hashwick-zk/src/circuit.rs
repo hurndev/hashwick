@@ -40,6 +40,9 @@ pub const SHA256_K: [u32; 64] = [
 /// Across 3 SHA-256 blocks = 2,184 word-AND slots (= 2,184 × 4 bytes = 8,736 bytes per tape).
 pub const NUM_WORD_ANDS: usize = 3 * (144 + 64 * 9 + 8);
 
+/// Exact number of 32-bit word-level AND calls in [`eval_pi_sample`] (2 SHA-256 blocks = 1,456).
+pub const NUM_SAMPLE_WORD_ANDS: usize = 2 * (144 + 64 * 9 + 8);
+
 /// Generic boolean operations on 32-bit words for the `pi_wrap` circuit.
 pub trait CircuitOps {
     type Word: Copy;
@@ -213,6 +216,47 @@ pub fn eval_pi_wrap<O: CircuitOps>(
     let out2 = sha256_one_block(ops, &m3);
 
     (out1, out2)
+}
+
+/// Evaluate the 2-block `pi_sample` circuit, returning:
+///   - `out1 = SHA256(k_master)`         (must equal public `h_master`)
+///   - `out2 = SHA256(tag16 || k_master)` (must equal public `k_item`)
+pub fn eval_pi_sample<O: CircuitOps>(
+    ops: &mut O,
+    k_words: &[O::Word; 8],
+    tag16_words: &[u32; 4],
+) -> ([O::Word; 8], [O::Word; 8]) {
+    let c0 = ops.constant(0);
+    let pad_80 = ops.constant(0x8000_0000);
+    let len_256 = ops.constant(256); // 32 bytes = 256 bits
+    let len_384 = ops.constant(384); // 48 bytes = 384 bits
+
+    // Block 1: out1 = SHA256(k_master)
+    let m1: [O::Word; 16] = [
+        k_words[0], k_words[1], k_words[2], k_words[3],
+        k_words[4], k_words[5], k_words[6], k_words[7],
+        pad_80, c0, c0, c0, c0, c0, c0, len_256,
+    ];
+    let out1 = sha256_one_block(ops, &m1);
+
+    // Block 2: out2 = SHA256(tag16 || k_master)
+    let t0 = ops.constant(tag16_words[0]);
+    let t1 = ops.constant(tag16_words[1]);
+    let t2 = ops.constant(tag16_words[2]);
+    let t3 = ops.constant(tag16_words[3]);
+    let m2: [O::Word; 16] = [
+        t0, t1, t2, t3,
+        k_words[0], k_words[1], k_words[2], k_words[3],
+        k_words[4], k_words[5], k_words[6], k_words[7],
+        pad_80, c0, c0, len_384,
+    ];
+    let out2 = sha256_one_block(ops, &m2);
+
+    (out1, out2)
+}
+
+pub fn bytes16_to_words_pub(b: &[u8; 16]) -> [u32; 4] {
+    bytes16_to_words(b)
 }
 
 pub fn bytes32_to_words(b: &[u8; 32]) -> [u32; 8] {

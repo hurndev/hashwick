@@ -187,6 +187,14 @@ export interface RemoteSignedListingRow {
           mirrors: string[];
         };
       }>;
+      provableSamples?: Array<{
+        artifactId: string;
+        title: string;
+        mimeType: string;
+        tag16Hex: string;
+        kItemHex: string;
+        piSampleHex: string;
+      }>;
       publishedAt: string;
     };
     creatorPublicKeyHex: string;
@@ -313,6 +321,7 @@ export function mapRemoteRowToListing(row: RemoteSignedListingRow, index: number
         kind: previewKindFor(preview.source.mimeType),
         source: remoteSourceToMedia(preview.source),
       })) ?? [],
+    provableSamples: b.provableSamples ?? [],
     defectReportCount: row.defectReportCount ?? 0,
     approvalStatus: row.approvalStatus,
     protocol: {

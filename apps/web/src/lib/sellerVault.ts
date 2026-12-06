@@ -55,6 +55,15 @@ export interface BrowserListingArtifact {
   source: BrowserContentSource;
 }
 
+export interface BrowserProvableSample {
+  artifactId: string;
+  title: string;
+  mimeType: string;
+  tag16Hex: string;
+  kItemHex: string;
+  piSampleHex: string;
+}
+
 /** Auto-suggest a concise format or platform label from an uploaded filename. */
 export function suggestArtifactLabel(fileName: string): string {
   const lower = fileName.toLowerCase();
@@ -562,6 +571,7 @@ export interface BrowserListingBody {
   artifacts?: BrowserListingArtifact[];
   cover: BrowserContentSource | null;
   previews: BrowserFreePreview[];
+  provableSamples?: BrowserProvableSample[];
   publishedAt: string;
 }
 
@@ -601,7 +611,13 @@ export async function prepareListingFromBrowserVault(params: {
   fileName: string;
   fileSource: Blob;
   /** Optional multi-artifact list (overrides single fileName/fileSource when non-empty). */
-  files?: Array<{ file: Blob; fileName: string; label?: string }>;
+  files?: Array<{
+    file: Blob;
+    fileName: string;
+    label?: string;
+    mimeType?: string;
+    provableSample?: boolean;
+  }>;
   onEncryptionProgress?: (progress: {
     processedBytes: number;
     totalBytes: number;
@@ -622,7 +638,15 @@ export async function prepareListingFromBrowserVault(params: {
   const inputFiles =
     params.files && params.files.length > 0
       ? params.files
-      : [{ file: params.fileSource, fileName: params.fileName, label: suggestArtifactLabel(params.fileName) }];
+      : [
+          {
+            file: params.fileSource,
+            fileName: params.fileName,
+            label: suggestArtifactLabel(params.fileName),
+            mimeType: params.fileSource.type || 'application/octet-stream',
+            provableSample: false,
+          },
+        ];
 
   // 1. Generate one K_master for the listing; derive an independent 1-block K_item per artifact.
   const kMasterHex = generateRandomHex32();
@@ -636,6 +660,7 @@ export async function prepareListingFromBrowserVault(params: {
   let completedBytes = 0;
   const usedIds = new Set<string>();
   const artifacts: BrowserListingArtifact[] = [];
+  const provableSamples: BrowserProvableSample[] = [];
 
   for (let idx = 0; idx < inputFiles.length; idx++) {
     const entry = inputFiles[idx];
@@ -694,6 +719,18 @@ export async function prepareListingFromBrowserVault(params: {
         mirrors: [`${INDEXER_URL}/blobs/${storedBlob.sha256}`],
       },
     });
+
+    if (entry.provableSample) {
+      const sampleProof = await wasmCrypto.proveSample(kMasterHex, itemId, keySaltHex);
+      provableSamples.push({
+        artifactId: itemId,
+        title: label,
+        mimeType: entry.mimeType || entry.file.type || 'application/octet-stream',
+        tag16Hex: sampleProof.tag16_hex,
+        kItemHex: sampleProof.k_item_hex,
+        piSampleHex: sampleProof.pi_sample_hex,
+      });
+    }
   }
 
   const coverSource = params.cover
@@ -751,6 +788,7 @@ export async function prepareListingFromBrowserVault(params: {
     artifacts,
     cover: coverSource,
     previews: previewSources,
+    ...(provableSamples.length > 0 ? { provableSamples } : {}),
     publishedAt: new Date().toISOString(),
   };
 

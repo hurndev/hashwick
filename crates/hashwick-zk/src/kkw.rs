@@ -13,7 +13,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-use crate::circuit::{bytes32_to_words, eval_pi_wrap, CircuitOps, NUM_WORD_ANDS};
+use crate::circuit::{
+    bytes16_to_words_pub, bytes32_to_words, eval_pi_sample, eval_pi_wrap, CircuitOps,
+    NUM_SAMPLE_WORD_ANDS, NUM_WORD_ANDS,
+};
 use crate::prg::TapePrg;
 
 pub const N_PARTIES: usize = 16;
@@ -36,6 +39,19 @@ pub struct WrapStatement {
     pub h_master: [u8; 32],
     pub e: [u8; 32],
 }
+
+/// Public statement proved by `pi_sample` (2-block provable sample derivation):
+///   1. `SHA256(k_master) == h_master`
+///   2. `SHA256(tag16 || k_master) == k_item`
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SampleStatement {
+    pub h_master: [u8; 32],
+    pub tag16: [u8; 16],
+    pub k_item: [u8; 32],
+}
+
+/// Complete non-interactive post-quantum proof `pi_sample` (same compact KKW wire format with 2-block tapes).
+pub type SampleProof = WrapProof;
 
 /// Single opened online execution in [`WrapProof`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -97,6 +113,14 @@ impl WrapProof {
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, ZkError> {
+        Self::from_bytes_with_ands(bytes, NUM_WORD_ANDS)
+    }
+
+    pub fn from_sample_bytes(bytes: &[u8]) -> Result<Self, ZkError> {
+        Self::from_bytes_with_ands(bytes, NUM_SAMPLE_WORD_ANDS)
+    }
+
+    fn from_bytes_with_ands(bytes: &[u8], num_word_ands: usize) -> Result<Self, ZkError> {
         let mut pos = 0usize;
         let take = |pos: &mut usize, n: usize| -> Result<&[u8], ZkError> {
             if *pos + n > bytes.len() {
@@ -121,7 +145,7 @@ impl WrapProof {
             checked_round_seeds.push(take(&mut pos, 16)?.try_into().unwrap());
         }
 
-        let tape_bytes = NUM_WORD_ANDS * 4;
+        let tape_bytes = num_word_ands * 4;
         let mut online_rounds = Vec::with_capacity(TAU_ONLINE);
         for _ in 0..TAU_ONLINE {
             let mut opened_seeds = Vec::with_capacity(N_PARTIES - 1);
@@ -1068,5 +1092,304 @@ pub fn verify_wrap(stmt: &WrapStatement, proof: &WrapProof) -> bool {
     }
 
     let h2_check = compute_h2(&proof.h1, &t_hats, &msg_hashes);
+    h2_check == proof.h2
+}
+
+fn compute_sample_h1(
+    salt: &[u8; 32],
+    stmt: &SampleStatement,
+    commitments: &[[[u8; 32]; N_PARTIES]],
+) -> [u8; 32] {
+    let mut h = Sha256::new();
+    h.update(b"hashwick:zk:sample:ch1:v1");
+    h.update(salt);
+    h.update(stmt.h_master);
+    h.update(stmt.tag16);
+    h.update(stmt.k_item);
+    for round_comms in commitments {
+        for c in round_comms {
+            h.update(c);
+        }
+    }
+    h.finalize().into()
+}
+
+/// Generate a 2-block post-quantum zero-knowledge proof `pi_sample` attesting that:
+/// - `SHA256(k_master) == stmt.h_master`
+/// - `SHA256(stmt.tag16 || k_master) == stmt.k_item`
+/// Reveals zero bits of `k_master` or any unrevealed sibling artifact keys.
+pub fn prove_sample(stmt: &SampleStatement, k_master: &[u8; 32]) -> Result<SampleProof, ZkError> {
+    if hashwick_crypto::master_key_commitment(k_master) != stmt.h_master {
+        return Err(ZkError::InvalidWitness);
+    }
+    if hashwick_crypto::derive_item_key_from_tag(&stmt.tag16, k_master) != stmt.k_item {
+        return Err(ZkError::InvalidWitness);
+    }
+
+    let k_words = bytes32_to_words(k_master);
+    let tag16_words = bytes16_to_words_pub(&stmt.tag16);
+
+    let mut salt = [0u8; 32];
+    OsRng.fill_bytes(&mut salt);
+
+    let mut round_seeds = vec![[0u8; 16]; M_ROUNDS];
+    for rs in &mut round_seeds {
+        OsRng.fill_bytes(rs);
+    }
+
+    let mut party_seeds_all = Vec::with_capacity(M_ROUNDS);
+    let mut aux_all = Vec::with_capacity(M_ROUNDS);
+    let mut commitments = vec![[[0u8; 32]; N_PARTIES]; M_ROUNDS];
+
+    for r in 0..M_ROUNDS {
+        let pseeds = derive_party_seeds(&salt, r as u16, &round_seeds[r]);
+        let (mut prep, k_lam) = PrepOps::new(&salt, r as u16, &pseeds);
+        let _ = eval_pi_sample(&mut prep, &k_lam, &tag16_words);
+        debug_assert_eq!(prep.aux.len(), NUM_SAMPLE_WORD_ANDS);
+
+        let aux_bytes = words_to_le_bytes(&prep.aux);
+        for p in 0..(N_PARTIES - 1) {
+            commitments[r][p] = commit_party(&salt, r as u16, p as u8, &pseeds[p], None);
+        }
+        commitments[r][N_PARTIES - 1] = commit_party(
+            &salt,
+            r as u16,
+            (N_PARTIES - 1) as u8,
+            &pseeds[N_PARTIES - 1],
+            Some(&aux_bytes),
+        );
+
+        party_seeds_all.push(pseeds);
+        aux_all.push(prep.aux);
+    }
+
+    let h1 = compute_sample_h1(&salt, stmt, &commitments);
+    let online_set = select_online_rounds(&h1);
+
+    let mut k_hats = [[0u32; 8]; TAU_ONLINE];
+    let mut msg_hashes = [[[0u8; 32]; N_PARTIES]; TAU_ONLINE];
+    let mut online_broadcasts: Vec<Vec<Vec<u32>>> = Vec::with_capacity(TAU_ONLINE);
+
+    for (slot, &r) in online_set.iter().enumerate() {
+        let (mut ops, k_online, k_hat) =
+            ProverOnlineOps::new(&salt, r as u16, &party_seeds_all[r], &aux_all[r], &k_words);
+        let (out1, out2) = eval_pi_sample(&mut ops, &k_online, &tag16_words);
+        k_hats[slot] = k_hat;
+
+        for p in 0..N_PARTIES {
+            let out1_lam: [u32; 8] = core::array::from_fn(|i| out1[i].lam[p]);
+            let out2_lam: [u32; 8] = core::array::from_fn(|i| out2[i].lam[p]);
+            msg_hashes[slot][p] = hash_party_messages(
+                &salt,
+                r as u16,
+                p as u8,
+                &ops.broadcasts[p],
+                &out1_lam,
+                &out2_lam,
+            );
+        }
+        online_broadcasts.push(ops.broadcasts);
+    }
+
+    let h2 = compute_h2(&h1, &k_hats, &msg_hashes);
+    let missing_parties = select_missing_parties(&h2);
+
+    let mut is_online = [false; M_ROUNDS];
+    for &r in &online_set {
+        is_online[r] = true;
+    }
+
+    let mut checked_round_seeds = Vec::with_capacity(M_ROUNDS - TAU_ONLINE);
+    for r in 0..M_ROUNDS {
+        if !is_online[r] {
+            checked_round_seeds.push(round_seeds[r]);
+        }
+    }
+
+    let mut online_rounds = Vec::with_capacity(TAU_ONLINE);
+    for (slot, &r) in online_set.iter().enumerate() {
+        let miss = missing_parties[slot];
+        let mut opened_seeds = Vec::with_capacity(N_PARTIES - 1);
+        for p in 0..N_PARTIES {
+            if p != miss {
+                opened_seeds.push(party_seeds_all[r][p]);
+            }
+        }
+        let aux = if miss != N_PARTIES - 1 {
+            Some(words_to_le_bytes(&aux_all[r]))
+        } else {
+            None
+        };
+        let missing_broadcast = words_to_le_bytes(&online_broadcasts[slot][miss]);
+        online_rounds.push(OnlineRoundProof {
+            opened_seeds,
+            missing_commitment: commitments[r][miss],
+            t_hat: k_hats[slot],
+            aux,
+            missing_broadcast,
+        });
+    }
+
+    Ok(SampleProof {
+        version: PROOF_VERSION,
+        salt,
+        h1,
+        h2,
+        checked_round_seeds,
+        online_rounds,
+    })
+}
+
+/// Verify a 2-block post-quantum zero-knowledge proof `pi_sample` against `(h_master, tag16, k_item)`.
+pub fn verify_sample(stmt: &SampleStatement, proof: &SampleProof) -> bool {
+    if proof.version != PROOF_VERSION
+        || proof.checked_round_seeds.len() != M_ROUNDS - TAU_ONLINE
+        || proof.online_rounds.len() != TAU_ONLINE
+    {
+        return false;
+    }
+
+    let online_set = select_online_rounds(&proof.h1);
+    let missing_parties = select_missing_parties(&proof.h2);
+
+    let mut is_online = [false; M_ROUNDS];
+    for &r in &online_set {
+        is_online[r] = true;
+    }
+
+    let tag16_words = bytes16_to_words_pub(&stmt.tag16);
+    let h_master_words = bytes32_to_words(&stmt.h_master);
+    let k_item_words = bytes32_to_words(&stmt.k_item);
+    let expected_tape_bytes = NUM_SAMPLE_WORD_ANDS * 4;
+
+    let mut commitments = vec![[[0u8; 32]; N_PARTIES]; M_ROUNDS];
+    let mut checked_cursor = 0usize;
+    let mut online_cursor = 0usize;
+
+    for r in 0..M_ROUNDS {
+        if !is_online[r] {
+            let rseed = &proof.checked_round_seeds[checked_cursor];
+            checked_cursor += 1;
+            let pseeds = derive_party_seeds(&proof.salt, r as u16, rseed);
+            let (mut prep, k_lam) = PrepOps::new(&proof.salt, r as u16, &pseeds);
+            let _ = eval_pi_sample(&mut prep, &k_lam, &tag16_words);
+            let aux_bytes = words_to_le_bytes(&prep.aux);
+            for p in 0..(N_PARTIES - 1) {
+                commitments[r][p] = commit_party(&proof.salt, r as u16, p as u8, &pseeds[p], None);
+            }
+            commitments[r][N_PARTIES - 1] = commit_party(
+                &proof.salt,
+                r as u16,
+                (N_PARTIES - 1) as u8,
+                &pseeds[N_PARTIES - 1],
+                Some(&aux_bytes),
+            );
+        } else {
+            let slot = online_cursor;
+            online_cursor += 1;
+            let miss = missing_parties[slot];
+            let op = &proof.online_rounds[slot];
+            if op.opened_seeds.len() != N_PARTIES - 1
+                || op.missing_broadcast.len() != expected_tape_bytes
+            {
+                return false;
+            }
+            if miss == N_PARTIES - 1 {
+                if op.aux.is_some() {
+                    return false;
+                }
+            } else {
+                match &op.aux {
+                    Some(a) if a.len() == expected_tape_bytes => {}
+                    _ => return false,
+                }
+            }
+
+            let mut seed_i = 0usize;
+            for p in 0..N_PARTIES {
+                if p == miss {
+                    commitments[r][p] = op.missing_commitment;
+                } else {
+                    let seed = &op.opened_seeds[seed_i];
+                    seed_i += 1;
+                    let aux_ref = if p == N_PARTIES - 1 {
+                        op.aux.as_deref()
+                    } else {
+                        None
+                    };
+                    commitments[r][p] = commit_party(&proof.salt, r as u16, p as u8, seed, aux_ref);
+                }
+            }
+        }
+    }
+
+    let h1_check = compute_sample_h1(&proof.salt, stmt, &commitments);
+    if h1_check != proof.h1 {
+        return false;
+    }
+
+    let mut k_hats = [[0u32; 8]; TAU_ONLINE];
+    let mut msg_hashes = [[[0u8; 32]; N_PARTIES]; TAU_ONLINE];
+
+    for (slot, &r) in online_set.iter().enumerate() {
+        let miss = missing_parties[slot];
+        let op = &proof.online_rounds[slot];
+        k_hats[slot] = op.t_hat;
+
+        let aux_words = op.aux.as_deref().map(le_bytes_to_words);
+        let miss_bc_words = le_bytes_to_words(&op.missing_broadcast);
+
+        let (mut ops, k_online) = VerifierOnlineOps::new(
+            &proof.salt,
+            r as u16,
+            miss,
+            &op.opened_seeds,
+            aux_words.as_deref(),
+            &miss_bc_words,
+            &op.t_hat,
+        );
+        let (out1, out2) = eval_pi_sample(&mut ops, &k_online, &tag16_words);
+
+        let mut out1_miss_lam = [0u32; 8];
+        let mut out2_miss_lam = [0u32; 8];
+        for i in 0..8 {
+            let mut sum1 = out1[i].hat ^ h_master_words[i];
+            let mut sum2 = out2[i].hat ^ k_item_words[i];
+            for p in 0..N_PARTIES {
+                if p != miss {
+                    sum1 ^= out1[i].lam[p];
+                    sum2 ^= out2[i].lam[p];
+                }
+            }
+            out1_miss_lam[i] = sum1;
+            out2_miss_lam[i] = sum2;
+        }
+
+        for p in 0..N_PARTIES {
+            if p == miss {
+                msg_hashes[slot][p] = hash_party_messages(
+                    &proof.salt,
+                    r as u16,
+                    p as u8,
+                    &miss_bc_words,
+                    &out1_miss_lam,
+                    &out2_miss_lam,
+                );
+            } else {
+                let out1_lam: [u32; 8] = core::array::from_fn(|i| out1[i].lam[p]);
+                let out2_lam: [u32; 8] = core::array::from_fn(|i| out2[i].lam[p]);
+                msg_hashes[slot][p] = hash_party_messages(
+                    &proof.salt,
+                    r as u16,
+                    p as u8,
+                    &ops.broadcasts[p],
+                    &out1_lam,
+                    &out2_lam,
+                );
+            }
+        }
+    }
+
+    let h2_check = compute_h2(&proof.h1, &k_hats, &msg_hashes);
     h2_check == proof.h2
 }

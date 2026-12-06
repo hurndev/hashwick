@@ -1,14 +1,17 @@
 import React, { useEffect, useState } from 'react';
 import {
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
   Download,
+  Loader2,
   Lock,
   Pause,
   Play,
   ShieldCheck,
 } from 'lucide-react';
-import type { Listing } from '../data/catalog';
+import type { Listing, ProvableSampleItem } from '../data/catalog';
+import { wasmCrypto } from '../lib/wasmCrypto';
 import { CopyableHash } from './CopyableHash';
 
 function formatPreviewBytes(bytes: number): string {
@@ -21,6 +24,85 @@ export const ListingAbout: React.FC<{ listing: Listing }> = ({ listing }) => {
   const [showProofs, setShowProofs] = useState(false);
   const [playingTrack, setPlayingTrack] = useState<number | null>(null);
   const [trackProgress, setTrackProgress] = useState(0);
+  const [sampleState, setSampleState] = useState<
+    Record<
+      string,
+      {
+        status: 'loading' | 'verified' | 'error';
+        verifyMs?: number;
+        objectUrl?: string;
+        textPreview?: string;
+        error?: string;
+      }
+    >
+  >({});
+
+  useEffect(() => {
+    return () => {
+      Object.values(sampleState).forEach((entry) => {
+        if (entry.objectUrl) URL.revokeObjectURL(entry.objectUrl);
+      });
+    };
+  }, [sampleState]);
+
+  const handleVerifySample = async (sample: ProvableSampleItem) => {
+    const artifact = listing.artifacts?.find((a) => a.id === sample.artifactId);
+    if (!artifact || !artifact.mirrors[0]) {
+      setSampleState((prev) => ({
+        ...prev,
+        [sample.artifactId]: {
+          status: 'error',
+          error: 'Committed artifact mirror not found for this sample.',
+        },
+      }));
+      return;
+    }
+    setSampleState((prev) => ({
+      ...prev,
+      [sample.artifactId]: { status: 'loading' },
+    }));
+    try {
+      const t0 = performance.now();
+      const valid = await wasmCrypto.verifySample({
+        hMasterHex: listing.protocol.masterKeyCommitment,
+        tag16Hex: sample.tag16Hex,
+        kItemHex: sample.kItemHex,
+        piSampleHex: sample.piSampleHex,
+      });
+      const verifyMs = Math.round(performance.now() - t0);
+      if (!valid) {
+        throw new Error('2-block pi_sample ZK proof failed verification against h_master!');
+      }
+      const res = await fetch(artifact.mirrors[0]);
+      if (!res.ok) throw new Error(`Could not fetch committed sample blob (${res.status})`);
+      const ctBlob = await res.blob();
+      const decrypted = await wasmCrypto.decryptArchiveStream(
+        ctBlob,
+        sample.kItemHex,
+        undefined,
+        artifact.plaintextSha256,
+      );
+      const typedBlob = new Blob([decrypted.blob], { type: sample.mimeType });
+      await decrypted.dispose();
+      const objectUrl = URL.createObjectURL(typedBlob);
+      const textPreview =
+        sample.mimeType.startsWith('text/') && typedBlob.size <= 64 * 1024
+          ? await typedBlob.text()
+          : undefined;
+      setSampleState((prev) => ({
+        ...prev,
+        [sample.artifactId]: { status: 'verified', verifyMs, objectUrl, textPreview },
+      }));
+    } catch (err) {
+      setSampleState((prev) => ({
+        ...prev,
+        [sample.artifactId]: {
+          status: 'error',
+          error: err instanceof Error ? err.message : String(err),
+        },
+      }));
+    }
+  };
 
   useEffect(() => {
     if (playingTrack === null) return;
@@ -71,6 +153,96 @@ export const ListingAbout: React.FC<{ listing: Listing }> = ({ listing }) => {
                     </div>
                   ))}
                 </div>
+              </div>
+            )}
+
+            {listing.provableSamples && listing.provableSamples.length > 0 && (
+              <div className="rounded-xl border border-[var(--hw-verified)]/30 bg-[var(--hw-verified-soft)]/20 p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-sm font-semibold uppercase tracking-[0.08em] text-[var(--hw-verified)]">
+                    <ShieldCheck className="h-4 w-4" />
+                    Provable samples (pi_sample ZK)
+                  </span>
+                  <span className="text-sm text-[var(--hw-ink-muted)]">
+                    Decrypted directly from committed archive · zero K_master leakage
+                  </span>
+                </div>
+                {listing.provableSamples.map((sample) => {
+                  const st = sampleState[sample.artifactId];
+                  const artifact = listing.artifacts?.find((a) => a.id === sample.artifactId);
+                  return (
+                    <div
+                      key={sample.artifactId}
+                      className="rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] p-3.5 space-y-2.5"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-sm font-semibold text-[var(--hw-ink)]">
+                            {sample.title}
+                          </div>
+                          {artifact && (
+                            <div className="font-mono-code text-sm text-[var(--hw-ink-faint)]">
+                              {artifact.filename} · {formatPreviewBytes(artifact.plaintextSizeBytes)}
+                            </div>
+                          )}
+                        </div>
+                        {st?.status === 'verified' ? (
+                          <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-[var(--hw-verified)]">
+                            <CheckCircle2 className="h-4 w-4" />
+                            pi_sample verified ({st.verifyMs} ms)
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={st?.status === 'loading'}
+                            onClick={() => void handleVerifySample(sample)}
+                            className="inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-sm font-bold bg-[var(--hw-verified)] text-[#09090d] hover:opacity-90 disabled:opacity-60 cursor-pointer"
+                          >
+                            {st?.status === 'loading' ? (
+                              <Loader2 className="h-4 w-4 animate-spin" />
+                            ) : (
+                              <ShieldCheck className="h-4 w-4" />
+                            )}
+                            {st?.status === 'loading' ? 'Verifying & decrypting…' : 'Verify & preview'}
+                          </button>
+                        )}
+                      </div>
+                      {st?.status === 'error' && (
+                        <div className="text-sm text-[var(--hw-warning)]">{st.error}</div>
+                      )}
+                      {st?.status === 'verified' && st.objectUrl && (
+                        <div className="pt-1">
+                          {sample.mimeType.startsWith('audio/') ? (
+                            <audio controls src={st.objectUrl} className="w-full">
+                              <track kind="captions" />
+                            </audio>
+                          ) : sample.mimeType.startsWith('image/') ? (
+                            <img
+                              src={st.objectUrl}
+                              alt={sample.title}
+                              className="max-h-72 rounded-lg border border-[var(--hw-border)]"
+                            />
+                          ) : st.textPreview ? (
+                            <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded-lg border border-[var(--hw-border)] bg-[var(--hw-surface)] p-3 font-mono-code text-sm text-[var(--hw-ink)]">
+                              {st.textPreview}
+                            </pre>
+                          ) : (
+                            <a
+                              href={st.objectUrl}
+                              download={artifact?.filename ?? `${sample.artifactId}.bin`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-sm font-semibold border border-[var(--hw-border-strong)] bg-[var(--hw-surface)] text-[var(--hw-ink)] hover:border-[var(--hw-accent)]"
+                            >
+                              <Download className="h-4 w-4 text-[var(--hw-accent)]" />
+                              Open verified sample
+                            </a>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             )}
 

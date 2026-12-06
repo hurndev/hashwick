@@ -14,7 +14,10 @@ use hashwick_crypto::{
     verify_signature, wrap_master_key, CreatorKeypair, KemKeypair, SealedEnvelope,
     DEFAULT_CHUNK_SIZE,
 };
-use hashwick_zk::{prove_wrap, verify_wrap, WrapProof, WrapStatement};
+use hashwick_zk::{
+    prove_sample, prove_wrap, verify_sample, verify_wrap, SampleProof, SampleStatement, WrapProof,
+    WrapStatement,
+};
 use serde::{Deserialize, Serialize};
 
 #[cfg(target_arch = "wasm32")]
@@ -144,6 +147,17 @@ enum Request {
         e_hex: String,
         pi_wrap_hex: String,
     },
+    ProveSample {
+        k_master_hex: String,
+        item_id: String,
+        salt_hex: String,
+    },
+    VerifySample {
+        h_master_hex: String,
+        tag16_hex: String,
+        k_item_hex: String,
+        pi_sample_hex: String,
+    },
     UnwrapKey {
         e_hex: String,
         preimage_t_hex: String,
@@ -161,6 +175,13 @@ fn decode_32(hex_str: &str, field: &str) -> Result<[u8; 32], String> {
     bytes
         .try_into()
         .map_err(|_| format!("{field}: expected 32 bytes"))
+}
+
+fn decode_16(hex_str: &str, field: &str) -> Result<[u8; 16], String> {
+    let bytes = hex::decode(hex_str).map_err(|e| format!("{field}: {e}"))?;
+    bytes
+        .try_into()
+        .map_err(|_| format!("{field}: expected 16 bytes"))
 }
 
 fn dispatch(req: Request) -> Result<serde_json::Value, String> {
@@ -389,6 +410,43 @@ fn dispatch(req: Request) -> Result<serde_json::Value, String> {
             let proof_bytes = hex::decode(&pi_wrap_hex).map_err(|e| e.to_string())?;
             let proof = WrapProof::from_bytes(&proof_bytes).map_err(|e| e.to_string())?;
             Ok(serde_json::json!({ "valid": verify_wrap(&stmt, &proof) }))
+        }
+        Request::ProveSample {
+            k_master_hex,
+            item_id,
+            salt_hex,
+        } => {
+            let k_master = decode_32(&k_master_hex, "k_master_hex")?;
+            let salt = decode_32(&salt_hex, "salt_hex")?;
+            let h_master = master_key_commitment(&k_master);
+            let (tag16, k_item) = derive_item_key(&k_master, &item_id, &salt);
+            let stmt = SampleStatement {
+                h_master,
+                tag16,
+                k_item,
+            };
+            let proof = prove_sample(&stmt, &k_master).map_err(|e| e.to_string())?;
+            Ok(serde_json::json!({
+                "h_master_hex": hex::encode(h_master),
+                "tag16_hex": hex::encode(tag16),
+                "k_item_hex": hex::encode(k_item),
+                "pi_sample_hex": hex::encode(proof.to_bytes()),
+            }))
+        }
+        Request::VerifySample {
+            h_master_hex,
+            tag16_hex,
+            k_item_hex,
+            pi_sample_hex,
+        } => {
+            let stmt = SampleStatement {
+                h_master: decode_32(&h_master_hex, "h_master_hex")?,
+                tag16: decode_16(&tag16_hex, "tag16_hex")?,
+                k_item: decode_32(&k_item_hex, "k_item_hex")?,
+            };
+            let proof_bytes = hex::decode(&pi_sample_hex).map_err(|e| e.to_string())?;
+            let proof = SampleProof::from_sample_bytes(&proof_bytes).map_err(|e| e.to_string())?;
+            Ok(serde_json::json!({ "valid": verify_sample(&stmt, &proof) }))
         }
         Request::UnwrapKey {
             e_hex,

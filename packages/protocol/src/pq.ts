@@ -206,4 +206,38 @@ export const pqCrypto = {
     });
     return res.k_master_hex;
   },
+
+  proveSample(params: {
+    kMasterHex: string;
+    itemId: string;
+    saltHex: string;
+  }): Promise<{
+    h_master_hex: string;
+    tag16_hex: string;
+    k_item_hex: string;
+    pi_sample_hex: string;
+  }> {
+    return callRust({
+      op: 'prove_sample',
+      k_master_hex: params.kMasterHex,
+      item_id: params.itemId,
+      salt_hex: params.saltHex,
+    });
+  },
+
+  async verifySample(params: {
+    hMasterHex: string;
+    tag16Hex: string;
+    kItemHex: string;
+    piSampleHex: string;
+  }): Promise<boolean> {
+    const res = await callRust<{ valid: boolean }>({
+      op: 'verify_sample',
+      h_master_hex: params.hMasterHex,
+      tag16_hex: params.tag16Hex,
+      k_item_hex: params.kItemHex,
+      pi_sample_hex: params.piSampleHex,
+    });
+    return res.valid;
+  },
 };

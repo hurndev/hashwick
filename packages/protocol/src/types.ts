@@ -26,6 +26,25 @@ export interface ListingArtifact {
   source: ContentSource;
 }
 
+/**
+ * Cryptographically proven hand-selected sample derived directly from a listing's committed
+ * `masterKeyCommitment` (`h_master`) and `artifacts[]` ciphertext via 2-block KKW ZK proof `pi_sample`.
+ */
+export interface ProvableSample {
+  /** ID of the artifact in `ListingBody.artifacts[]` whose committed ciphertext this sample decrypts. */
+  artifactId: string;
+  /** Human-readable preview title shown on the listing page. */
+  title: string;
+  /** MIME type of the decrypted plaintext (e.g. "audio/mpeg", "application/pdf", "image/png"). */
+  mimeType: string;
+  /** Public 16-byte item tag hex (`SHA256("hashwick:item:v1" || artifactId || salt32)[0..16]`). */
+  tag16Hex: string;
+  /** Revealed derived subkey `K_item = SHA256(tag16 || K_master)` (reveals 0 bits of K_master). */
+  kItemHex: string;
+  /** 2-block KKW post-quantum ZK proof `pi_sample` proving `K_item` derives from `h_master`. */
+  piSampleHex: string;
+}
+
 export type FulfillmentMode = 'instant' | 'next-block' | 'manual';
 
 /** Purchase-specific terms; seller implementation (server, browser, CLI) is irrelevant. */
@@ -99,8 +118,10 @@ export interface ListingBody {
   artifacts?: ListingArtifact[];
   /** Optional unencrypted cover image (SHA-256 verified & cached by storefronts). */
   cover: ContentSource | null;
-  /** Optional unencrypted preview tracks / sample files. */
+  /** Optional unencrypted preview tracks / sample files (legacy). */
   previews: Array<{ title: string; source: ContentSource }>;
+  /** Cryptographically proven samples verified by 2-block `pi_sample` against `masterKeyCommitment`. */
+  provableSamples?: ProvableSample[];
   publishedAt: string; // ISO-8601
 }
 
