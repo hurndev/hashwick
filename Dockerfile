@@ -27,7 +27,7 @@ FROM node:22-bookworm-slim AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
 ENV HASHWICK_HOST=0.0.0.0
-COPY --from=rust-builder /build/target/release/hashwick-cli /app/target/release/hashwick-cli
+COPY --from=rust-builder /build/target/release/hashwick-crypto-cli /app/target/release/hashwick-crypto-cli
 COPY --from=node-builder /app/package.json /app/package-lock.json ./
 COPY --from=node-builder /app/node_modules ./node_modules
 COPY --from=node-builder /app/packages ./packages
