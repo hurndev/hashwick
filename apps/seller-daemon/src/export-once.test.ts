@@ -22,8 +22,10 @@ import {
   buildFundEscrowTx,
   createHashLockEscrow,
   deriveEphemeralBuyerKeypair,
+  deriveSellerSeedMaterialFromPhrase,
   extractPreimageFromClaimTx,
   generateBchKeypair,
+  keypairFromPrivateKey,
 } from '@hashwick/contracts';
 import { startIndexerServer } from '@hashwick/indexer';
 import { DaemonStore } from './store.js';
@@ -65,10 +67,16 @@ test('EXPORT-ONCE: daemon starts with an empty catalog, auto-discovers a derived
     validateTransactions: true,
   });
 
-  const sellerHotKey = generateBchKeypair('chipnet');
+  const recoveryPhrase = 'abandon '.repeat(23) + 'art';
+  const material = deriveSellerSeedMaterialFromPhrase(recoveryPhrase);
+  const sellerHotKey = keypairFromPrivateKey(
+    Buffer.from(material.escrowClaimPrivateKeyHex, 'hex'),
+    'chipnet',
+  );
   const sellerColdPayout = generateBchKeypair('chipnet');
   const buyerSeed = new Uint8Array(randomBytes(32));
-  const creator = await pqCrypto.generateIdentity();
+  const creator = await pqCrypto.generateIdentity(material.mldsaSeedHex);
+  const sellerKem = await pqCrypto.generateKem(material.mlkemSeedHex);
 
   const indexer = await startIndexerServer({
     dbPath: join(workDir, 'indexer.sqlite'),
@@ -95,6 +103,9 @@ test('EXPORT-ONCE: daemon starts with an empty catalog, auto-discovers a derived
     sellerBchPrivateKeyHex: sellerHotKey.privateKeyHex,
     sellerBchPublicKeyHex: sellerHotKey.publicKeyHex,
     payoutAddress: sellerColdPayout.p2pkhAddress,
+    network: 'chipnet',
+    sellerKemEncapsKeyHex: sellerKem.encaps_key_hex,
+    sellerKemDecapsKeyHex: sellerKem.decaps_key_hex,
     defaultMode: 'instant',
     heartbeatIntervalMs: 1_000,
     pollIntervalMs: 200,
@@ -371,5 +382,40 @@ test('EXPORT-ONCE: daemon starts with an empty catalog, auto-discovers a derived
     sellerStore.close();
     await indexer.close();
     rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test('RECOVERY PHRASE: two independent offline derivations reproduce identical seller keys and K_master', async () => {
+  const phrase = 'abandon '.repeat(23) + 'art';
+  // Independently derive twice, including normalization of uppercase + irregular whitespace.
+  const materialA = deriveSellerSeedMaterialFromPhrase(phrase);
+  const materialB = deriveSellerSeedMaterialFromPhrase(
+    `  ${phrase.toUpperCase().replace(/ /g, '\n\t ')}  `,
+  );
+
+  const identityA = await pqCrypto.generateIdentity(materialA.mldsaSeedHex);
+  const identityB = await pqCrypto.generateIdentity(materialB.mldsaSeedHex);
+  const kemA = await pqCrypto.generateKem(materialA.mlkemSeedHex);
+  const kemB = await pqCrypto.generateKem(materialB.mlkemSeedHex);
+
+  assert.equal(materialA.escrowClaimPublicKeyHex, materialB.escrowClaimPublicKeyHex);
+  assert.equal(identityA.creator_id, identityB.creator_id);
+  assert.equal(identityA.public_key_hex, identityB.public_key_hex);
+  assert.equal(kemA.encaps_key_hex, kemB.encaps_key_hex);
+  assert.equal(kemA.decaps_key_hex, kemB.decaps_key_hex);
+
+  // The phrase-derived BCH escrow claim key is exactly the key the daemon uses as its hot key.
+  const claimKey = keypairFromPrivateKey(
+    Buffer.from(materialA.escrowClaimPrivateKeyHex, 'hex'),
+    'chipnet',
+  );
+  assert.equal(claimKey.publicKeyHex, materialA.escrowClaimPublicKeyHex);
+
+  // Per-listing K_master is deterministically re-derived from the phrase-restored creator secret.
+  for (const listingId of ['phrase-listing-1', 'phrase-listing-2']) {
+    assert.equal(
+      deriveListingMasterKeyHex(identityA.secret_key_hex, listingId),
+      deriveListingMasterKeyHex(identityB.secret_key_hex, listingId),
+    );
   }
 });

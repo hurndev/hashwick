@@ -32,13 +32,13 @@ import {
 import {
   buildAndSignCreatorProfile,
   ensureSellerVault,
-  exportSellerVaultJson,
   finalizeBrowserListingSubmission,
-  importSellerVaultJson,
+  hasSellerPayoutConfigured,
   isValidDomain,
   loadSellerVault,
   normalizeDomainInput,
   prepareListingRevisionFromBrowserVault,
+  restoreSellerVaultFromPhrase,
   saveManualNostrAttestation,
   saveSellerVault,
   sellerPayoutDisplayValue,
@@ -61,7 +61,6 @@ import {
 import { useSellerPresence } from '../lib/useSellerPresence';
 import { useSellerRandomSampleReveals } from '../lib/useSellerRandomSampleReveals';
 import { bchWalletConnector, type ConnectedWalletState } from '../lib/walletConnector';
-import { downloadJsonFile } from '../lib/download';
 import { BackButton } from './BackButton';
 import { CopyableHash } from './CopyableHash';
 import { SellerVaultCard } from './SellerVaultCard';
@@ -268,9 +267,94 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
       setBrowserVault(created);
       setPayoutDraft(sellerPayoutDisplayValue(created));
       setCreatorNameDraft(created.creatorName);
-      setStatusMessage('Seller identity created. Export a backup from Settings & Backup.');
+      setVaultSettingsOpen(true);
+      setStatusMessage(
+        'Seller identity created. Open Recovery phrase in Settings & Backup to save your 24 words.',
+      );
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err));
+    } finally {
+      setVaultInitBusy(false);
+    }
+  };
+
+  const handleResetWithNewPhrase = async () => {
+    setVaultInitBusy(true);
+    setErrorMessage(null);
+    setStatusMessage(null);
+    try {
+      const created = await ensureSellerVault({
+        creatorName: creatorNameDraft.trim() || browserVault?.creatorName || 'Independent Creator',
+        payoutAddress: payoutDraft || walletPayoutXpub || connectedWallet?.address || '',
+        forceNew: true,
+      });
+      setBrowserVault(created);
+      setPayoutDraft(sellerPayoutDisplayValue(created));
+      setCreatorNameDraft(created.creatorName);
+      setDomainDraft('');
+      setTipAddressDraft('');
+      setNostrNpubDraft('');
+      setCreatorLinkUrlDraft('');
+      setDomainVerification(null);
+      setStatusMessage('Created a new seller identity with a 24-word recovery phrase.');
+      await onRefresh();
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : String(err));
+    } finally {
+      setVaultInitBusy(false);
+    }
+  };
+
+  const handleRestoreFromPhrase = async (phrase: string): Promise<boolean> => {
+    setVaultInitBusy(true);
+    setErrorMessage(null);
+    setStatusMessage(null);
+    try {
+      const preferredPayout =
+        walletPayoutXpub ||
+        connectedWallet?.address ||
+        payoutDraft.trim() ||
+        '';
+      let restored = await restoreSellerVaultFromPhrase(phrase, {
+        creatorName: creatorNameDraft.trim() || undefined,
+        payoutAddress: preferredPayout || undefined,
+      });
+
+      // Hydrate any published storefront profile so a fresh browser immediately shows
+      // the creator's current name, domain, links, Nostr, and tip address.
+      const remoteProfile = await fetchCreatorProfileLive(restored.identity.creator_id);
+      if (remoteProfile) {
+        restored = saveSellerVault({
+          ...restored,
+          creatorName: remoteProfile.body.creatorName,
+          verifiedDomain: remoteProfile.body.verifiedDomain ?? '',
+          nostrNpub: remoteProfile.body.nostrNpub ?? '',
+          nostrAttestation: remoteProfile.body.nostrAttestation ?? null,
+          creatorLinks: remoteProfile.body.creatorLinks ?? [],
+          tipAddress: remoteProfile.body.tipAddress ?? '',
+          profileRevision: remoteProfile.body.revision,
+        });
+      }
+
+      setBrowserVault(restored);
+      setCreatorNameDraft(restored.creatorName);
+      setPayoutDraft(
+        hasSellerPayoutConfigured(restored)
+          ? sellerPayoutDisplayValue(restored)
+          : preferredPayout,
+      );
+      setTipAddressDraft(restored.tipAddress || '');
+      setDomainDraft(restored.verifiedDomain || '');
+      setNostrNpubDraft(restored.nostrNpub || '');
+      setCreatorLinkUrlDraft(restored.creatorLinks?.[0]?.url || '');
+      setDomainVerification(null);
+      setVaultSettingsOpen(true);
+      setStatusMessage('Seller identity restored from recovery phrase.');
+      await onRefresh();
+      return true;
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : String(err));
+      return false;
     } finally {
       setVaultInitBusy(false);
     }
@@ -350,45 +434,6 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
     }
   };
 
-  const handleImportVault = async (file: File | null) => {
-    if (!file) return;
-    setErrorMessage(null);
-    setStatusMessage(null);
-    try {
-      let imported = importSellerVaultJson(await file.text());
-      // Hydrate newer storefront profile edits (if any) so an older export-once backup
-      // imported on a new device doesn't show stale name/domain/links.
-      const remoteProfile = await fetchCreatorProfileLive(imported.identity.creator_id);
-      if (
-        remoteProfile &&
-        remoteProfile.body.revision > (imported.profileRevision ?? 0)
-      ) {
-        imported = saveSellerVault({
-          ...imported,
-          creatorName: remoteProfile.body.creatorName,
-          verifiedDomain: remoteProfile.body.verifiedDomain ?? '',
-          nostrNpub: remoteProfile.body.nostrNpub ?? '',
-          nostrAttestation: remoteProfile.body.nostrAttestation ?? null,
-          creatorLinks: remoteProfile.body.creatorLinks ?? [],
-          tipAddress: remoteProfile.body.tipAddress ?? '',
-          profileRevision: remoteProfile.body.revision,
-        });
-      }
-      setBrowserVault(imported);
-      setPayoutDraft(sellerPayoutDisplayValue(imported));
-      setTipAddressDraft(imported.tipAddress || '');
-      setDomainDraft(imported.verifiedDomain || '');
-      setNostrNpubDraft(imported.nostrNpub || '');
-      setCreatorLinkUrlDraft(imported.creatorLinks?.[0]?.url || '');
-      setDomainVerification(null);
-      setCreatorNameDraft(imported.creatorName);
-      setStatusMessage(`Imported seller backup (${imported.identity.creator_id}).`);
-      await onRefresh();
-    } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : String(err));
-    }
-  };
-
   const handleSignNostrNip07 = async () => {
     if (!browserVault) return;
     setNostrBusy(true);
@@ -465,7 +510,9 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
   const handleArchiveListing = async (row: RemoteSignedListingRow) => {
     const vault = loadSellerVault();
     if (!vault) {
-      setErrorMessage('Import a backup or create a seller identity to sign listing revisions.');
+      setErrorMessage(
+        'Restore your recovery phrase or create a seller identity to sign listing revisions.',
+      );
       return;
     }
     if (!connectedWallet) {
@@ -604,13 +651,8 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
         onCreatorLinkUrlChange={setCreatorLinkUrlDraft}
         onSaveProfile={handleSaveVaultProfile}
         onCheckDomain={() => void handleCheckDomain()}
-        onDownloadKeyfile={() =>
-          downloadJsonFile(
-            `hashwick-seller-backup-${browserVault?.identity.creator_id.slice(0, 10) ?? 'seller'}.json`,
-            browserVault ? exportSellerVaultJson(browserVault) : '',
-          )
-        }
-        onImportVault={(file) => void handleImportVault(file)}
+        onRestoreFromPhrase={handleRestoreFromPhrase}
+        onResetWithNewPhrase={() => void handleResetWithNewPhrase()}
       />
 
       {/* Outbound Lightweight Auto-Server Control Card */}

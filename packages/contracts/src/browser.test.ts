@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { MockNetworkProvider } from 'cashscript';
 import {
   binToHex,
+  decodeBip39Mnemonic,
   deriveHdPathRelative,
   deriveHdPrivateNodeFromSeed,
   deriveHdPublicNode,
@@ -36,13 +37,17 @@ import {
   derivePayoutAddressFromXpub,
   derivePerOfferSellerKeypairBrowser,
   derivePubkeyHex,
+  deriveSellerSeedMaterialFromPhrase,
   extractPreimageFromClaimTxBrowser,
+  generateSellerRecoveryPhrase,
   hashUnsignedWcTransaction,
   isValidHdXpub,
+  normalizeSellerRecoveryPhrase,
   pkhHexToCashAddress,
   pubkeyToCashAddress,
   pubkeyToPkhHex,
   selectEscrowClaimUtxos,
+  validateSellerRecoveryPhrase,
   verifyAndDecodeUnsignedWcTx,
 } from './browser.js';
 
@@ -451,5 +456,72 @@ test('verifyAndDecodeUnsignedWcTx proves displayed contract source and outputs m
         expectedAnchor: { creatorIdPrefixHex, listingSha256Hex: 'ee'.repeat(32) },
       }),
     /OP_RETURN anchor output does not match/,
+  );
+});
+
+const SELLER_PHRASE_TEST_VECTOR = 'abandon '.repeat(23) + 'art';
+
+test('seller recovery phrase generation produces valid 24-word BIP39 phrases', () => {
+  const phrase1 = generateSellerRecoveryPhrase();
+  const phrase2 = generateSellerRecoveryPhrase();
+  assert.notEqual(phrase1, phrase2, 'fresh phrases must use fresh entropy');
+  for (const phrase of [phrase1, phrase2]) {
+    assert.equal(phrase.trim().split(/\s+/).length, 24);
+    const decoded = decodeBip39Mnemonic(phrase);
+    assert.ok(!(typeof decoded === 'string'), `invalid generated phrase: ${phrase}`);
+    assert.equal(decoded.length, 32);
+    const validation = validateSellerRecoveryPhrase(phrase);
+    assert.equal(validation.valid, true);
+  }
+});
+
+test('deriveSellerSeedMaterialFromPhrase is deterministic, normalized, and domain-separated', () => {
+  const materialA = deriveSellerSeedMaterialFromPhrase(SELLER_PHRASE_TEST_VECTOR);
+  const materialB = deriveSellerSeedMaterialFromPhrase(SELLER_PHRASE_TEST_VECTOR);
+  assert.deepEqual(materialA, materialB);
+
+  // Extra whitespace and uppercase normalize to the same material.
+  const messy = `  ${SELLER_PHRASE_TEST_VECTOR.toUpperCase().replace(/ /g, '\n\t ')}  `;
+  const normalized = normalizeSellerRecoveryPhrase(messy);
+  assert.equal(normalized, SELLER_PHRASE_TEST_VECTOR);
+  const materialMessy = deriveSellerSeedMaterialFromPhrase(messy);
+  assert.deepEqual(materialMessy, materialA);
+  assert.equal(materialA.normalizedPhrase, SELLER_PHRASE_TEST_VECTOR);
+
+  // Shape checks: 32-byte hashes are 64 hex chars, ML-KEM seed is d||z = 128 hex chars,
+  // and the escrow claim public key is a 33-byte compressed secp256k1 key.
+  assert.match(materialA.sellerMasterSeedHex, /^[0-9a-f]{64}$/);
+  assert.match(materialA.mldsaSeedHex, /^[0-9a-f]{64}$/);
+  assert.match(materialA.mlkemSeedHex, /^[0-9a-f]{128}$/);
+  assert.match(materialA.escrowClaimPrivateKeyHex, /^[0-9a-f]{64}$/);
+  assert.match(materialA.escrowClaimPublicKeyHex, /^0[23][0-9a-f]{64}$/);
+  assert.equal(materialA.escrowClaimPublicKeyHex.length, 66);
+  assert.equal(
+    materialA.escrowClaimPublicKeyHex,
+    derivePubkeyHex(materialA.escrowClaimPrivateKeyHex),
+  );
+  assert.notEqual(materialA.sellerMasterSeedHex, materialA.mldsaSeedHex);
+  assert.equal(materialA.mlkemSeedHex.length, 128);
+});
+
+test('validateSellerRecoveryPhrase rejects bad checksums and unknown words', () => {
+  const badChecksum = 'abandon '.repeat(24).trim();
+  const checksumResult = validateSellerRecoveryPhrase(badChecksum);
+  assert.equal(checksumResult.valid, false);
+  if (!checksumResult.valid) {
+    assert.match(checksumResult.error, /Invalid recovery phrase/);
+  }
+
+  const unknownWord = `${'abandon '.repeat(23)}notaword`;
+  const unknownResult = validateSellerRecoveryPhrase(unknownWord);
+  assert.equal(unknownResult.valid, false);
+  if (!unknownResult.valid) {
+    assert.match(unknownResult.error, /Invalid recovery phrase/);
+  }
+
+  assert.equal(validateSellerRecoveryPhrase('').valid, false);
+  assert.throws(
+    () => deriveSellerSeedMaterialFromPhrase(badChecksum),
+    /Invalid recovery phrase/,
   );
 });

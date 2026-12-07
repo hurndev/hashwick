@@ -8,9 +8,11 @@ import {
   deriveHashLockEscrowAddress,
   derivePayoutAddressFromXpub,
   derivePerOfferSellerKeypairBrowser,
-  derivePubkeyHex,
+  deriveSellerSeedMaterialFromPhrase,
+  generateSellerRecoveryPhrase,
   isValidHdXpub,
   selectEscrowClaimUtxos,
+  validateSellerRecoveryPhrase,
   type BrowserBchNetwork,
 } from '@hashwick/contracts/browser';
 import type { RandomSamplingFileStatus } from '../data/catalog';
@@ -195,6 +197,11 @@ export interface SellerVault {
   sessions: Record<string, SellerOfferSession>;
   /** Last Creator Profile revision signed & published from this vault. */
   profileRevision?: number;
+  /**
+   * 24-word BIP39 recovery phrase that deterministically derives every seller key.
+   * Absent only on legacy vaults created before phrase-based recovery.
+   */
+  recoveryPhrase?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -547,6 +554,7 @@ export function loadSellerVault(): SellerVault | null {
         ...(typeof parsed.profileRevision === 'number'
           ? { profileRevision: parsed.profileRevision }
           : {}),
+        ...(parsed.recoveryPhrase ? { recoveryPhrase: parsed.recoveryPhrase } : {}),
         createdAt: parsed.createdAt ?? new Date().toISOString(),
         updatedAt: parsed.updatedAt ?? new Date().toISOString(),
       };
@@ -599,8 +607,9 @@ function applyPayoutInput(
 export async function ensureSellerVault(defaults?: {
   creatorName?: string;
   payoutAddress?: string;
+  forceNew?: boolean;
 }): Promise<SellerVault> {
-  const existing = loadSellerVault();
+  const existing = defaults?.forceNew ? null : loadSellerVault();
   if (existing) {
     let next = await ensureSellerKemKey(existing);
     if (defaults?.payoutAddress && !hasSellerPayoutConfigured(next)) {
@@ -610,12 +619,12 @@ export async function ensureSellerVault(defaults?: {
     return next;
   }
 
+  const recoveryPhrase = generateSellerRecoveryPhrase();
+  const material = deriveSellerSeedMaterialFromPhrase(recoveryPhrase);
   const [identity, kem] = await Promise.all([
-    wasmCrypto.generateIdentity(),
-    wasmCrypto.generateKem(),
+    wasmCrypto.generateIdentity(material.mldsaSeedHex),
+    wasmCrypto.generateKem(material.mlkemSeedHex),
   ]);
-  const privateKeyHex = generateRandomHex32();
-  const publicKeyHex = derivePubkeyHex(privateKeyHex);
   const now = new Date().toISOString();
   const rawPayout = defaults?.payoutAddress?.trim() || '';
   const isXpub = isValidHdXpub(rawPayout);
@@ -631,13 +640,65 @@ export async function ensureSellerVault(defaults?: {
       encapsKeyHex: kem.encaps_key_hex,
       decapsKeyHex: kem.decaps_key_hex,
     },
-    escrowClaimKey: { privateKeyHex, publicKeyHex },
+    escrowClaimKey: {
+      privateKeyHex: material.escrowClaimPrivateKeyHex,
+      publicKeyHex: material.escrowClaimPublicKeyHex,
+    },
+    recoveryPhrase: material.normalizedPhrase,
     catalog: {},
     sessions: {},
     createdAt: now,
     updatedAt: now,
   };
   return saveSellerVault(fresh);
+}
+
+/**
+ * Restore (or switch to) a seller identity from a 24-word BIP39 recovery phrase.
+ *
+ * Validates the phrase, deterministically re-derives the ML-DSA-65 creator identity,
+ * ML-KEM-768 KEM keypair, and BCH escrow claim key in WASM, then saves the fresh vault.
+ * Catalog/session state is intentionally empty: those are rebuilt from the storefront.
+ */
+export async function restoreSellerVaultFromPhrase(
+  phrase: string,
+  defaults?: { creatorName?: string; payoutAddress?: string },
+): Promise<SellerVault> {
+  const validation = validateSellerRecoveryPhrase(phrase);
+  if (!validation.valid) {
+    throw new Error(validation.error);
+  }
+  const material = deriveSellerSeedMaterialFromPhrase(validation.normalizedPhrase);
+  const [identity, kem] = await Promise.all([
+    wasmCrypto.generateIdentity(material.mldsaSeedHex),
+    wasmCrypto.generateKem(material.mlkemSeedHex),
+  ]);
+  const now = new Date().toISOString();
+  const rawPayout = defaults?.payoutAddress?.trim() || '';
+  const isXpub = isValidHdXpub(rawPayout);
+
+  const restored: SellerVault = {
+    version: 1,
+    creatorName: defaults?.creatorName?.trim() || 'Independent Creator',
+    verifiedDomain: '',
+    payoutAddress: isXpub ? '' : rawPayout,
+    ...(isXpub ? { payoutXpub: rawPayout, nextPayoutIndex: 0 } : {}),
+    identity,
+    kemKey: {
+      encapsKeyHex: kem.encaps_key_hex,
+      decapsKeyHex: kem.decaps_key_hex,
+    },
+    escrowClaimKey: {
+      privateKeyHex: material.escrowClaimPrivateKeyHex,
+      publicKeyHex: material.escrowClaimPublicKeyHex,
+    },
+    recoveryPhrase: material.normalizedPhrase,
+    catalog: {},
+    sessions: {},
+    createdAt: now,
+    updatedAt: now,
+  };
+  return saveSellerVault(restored);
 }
 
 export function updateSellerVaultProfile(updates: {
@@ -825,92 +886,6 @@ export function saveManualNostrAttestation(
     nostrAttestation: attestation,
   });
   return { vault: updated, npub, attestation };
-}
-
-export function exportSellerVaultJson(vault: SellerVault): string {
-  return JSON.stringify(
-    {
-      schema: 'hashwick.seller-vault.v1',
-      exportedAt: new Date().toISOString(),
-      warning:
-        'Keep this file private: it contains your ML-DSA-65 creator signing key, listing master keys (K_master), and active swap preimages. No BCH wallet seed is stored here.',
-      vault,
-    },
-    null,
-    2,
-  );
-}
-
-/** Export a portable config bundle ready to drop into the optional lightweight outbound server. */
-export function exportOutboundServerBundleJson(vault: SellerVault): string {
-  return JSON.stringify(
-    {
-      schema: 'hashwick.outbound-server-bundle.v1',
-      exportedAt: new Date().toISOString(),
-      indexerUrl: INDEXER_URL,
-      creatorId: vault.identity.creator_id,
-      creatorPublicKeyHex: vault.identity.public_key_hex,
-      creatorSecretKeyHex: vault.identity.secret_key_hex,
-      sellerBchPrivateKeyHex: vault.escrowClaimKey.privateKeyHex,
-      sellerBchPublicKeyHex: vault.escrowClaimKey.publicKeyHex,
-      ...(vault.kemKey
-        ? {
-            sellerKemEncapsKeyHex: vault.kemKey.encapsKeyHex,
-            sellerKemDecapsKeyHex: vault.kemKey.decapsKeyHex,
-          }
-        : {}),
-      payoutAddress: vault.payoutAddress,
-      ...(vault.payoutXpub ? { payoutXpub: vault.payoutXpub } : {}),
-      catalog: Object.values(vault.catalog),
-    },
-    null,
-    2,
-  );
-}
-
-export function importSellerVaultJson(rawText: string): SellerVault {
-  const parsed = JSON.parse(rawText) as { schema?: string; vault?: SellerVault };
-  const candidate = parsed.vault ?? (parsed as unknown as SellerVault);
-  if (
-    !candidate?.identity?.creator_id ||
-    !candidate?.identity?.public_key_hex ||
-    !candidate?.identity?.secret_key_hex ||
-    !candidate?.escrowClaimKey?.privateKeyHex
-  ) {
-    throw new Error('Invalid Hashwick seller backup file');
-  }
-  const normalized: SellerVault = {
-    version: 1,
-    creatorName: candidate.creatorName || 'Independent Creator',
-    verifiedDomain: candidate.verifiedDomain || '',
-    payoutAddress: candidate.payoutAddress || '',
-    ...(candidate.payoutXpub ? { payoutXpub: candidate.payoutXpub } : {}),
-    ...(typeof candidate.nextPayoutIndex === 'number'
-      ? { nextPayoutIndex: candidate.nextPayoutIndex }
-      : {}),
-    ...(candidate.tipAddress ? { tipAddress: candidate.tipAddress } : {}),
-    ...(candidate.nostrNpub ? { nostrNpub: candidate.nostrNpub } : {}),
-    ...(candidate.nostrAttestation ? { nostrAttestation: candidate.nostrAttestation } : {}),
-    ...(candidate.creatorLinks?.length ? { creatorLinks: candidate.creatorLinks } : {}),
-    identity: candidate.identity,
-    ...(candidate.kemKey?.encapsKeyHex && candidate.kemKey?.decapsKeyHex
-      ? { kemKey: candidate.kemKey }
-      : {}),
-    escrowClaimKey: {
-      privateKeyHex: candidate.escrowClaimKey.privateKeyHex,
-      publicKeyHex:
-        candidate.escrowClaimKey.publicKeyHex ||
-        derivePubkeyHex(candidate.escrowClaimKey.privateKeyHex),
-    },
-    catalog: candidate.catalog ?? {},
-    sessions: candidate.sessions ?? {},
-    ...(typeof candidate.profileRevision === 'number'
-      ? { profileRevision: candidate.profileRevision }
-      : {}),
-    createdAt: candidate.createdAt ?? new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-  };
-  return saveSellerVault(normalized);
 }
 
 export interface BrowserListingBody {

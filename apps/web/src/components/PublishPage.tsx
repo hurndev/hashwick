@@ -480,7 +480,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
         const vault = loadSellerVault();
         if (!vault) {
           throw new Error(
-            'Import a backup or create a seller identity in Seller Dashboard to sign revisions.',
+            'Restore your recovery phrase or create a seller identity in Seller Dashboard to sign revisions.',
           );
         }
         if (!connectedWallet) {

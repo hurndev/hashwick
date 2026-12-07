@@ -1,14 +1,19 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
+import { deriveSellerSeedMaterialFromPhrase } from '@hashwick/contracts/browser';
 import { mapRemoteRowToListing, type RemoteSignedListingRow } from './liveApi';
 import {
   deriveListingMasterKeyHex,
   resolveListingMasterKeyHex,
+  restoreSellerVaultFromPhrase,
   sha256HexBrowser,
   type SellerCatalogEntry,
   type SellerVault,
 } from './sellerVault';
 import { hexToBytes } from './wasmCrypto';
+
+/** Canonical Wave 1 cross-platform test vector. */
+const TEST_PHRASE = `${'abandon '.repeat(23)}art`;
 
 function makeVault(secretKeyHex = '01'.repeat(32)): SellerVault {
   return {
@@ -97,6 +102,24 @@ function makeRow(): RemoteSignedListingRow {
     },
   } as unknown as RemoteSignedListingRow;
 }
+
+describe('recovery phrase derivation', () => {
+  it('derives the canonical escrow claim key from the Wave 1 test vector', () => {
+    const material = deriveSellerSeedMaterialFromPhrase(TEST_PHRASE);
+
+    expect(material.normalizedPhrase).toBe(TEST_PHRASE);
+    expect(material.escrowClaimPublicKeyHex).toBe(
+      '025e7650feef80d6b356a9162ad740441917f13d21537b818ad6fe9525013b1048',
+    );
+  });
+
+  it('rejects an invalid recovery phrase with a clear error', async () => {
+    await expect(
+      restoreSellerVaultFromPhrase(`${'abandon '.repeat(23)}abandon`),
+    ).rejects.toThrow(/Invalid recovery phrase/);
+    await expect(restoreSellerVaultFromPhrase('')).rejects.toThrow(/Invalid recovery phrase/);
+  });
+});
 
 describe('deriveListingMasterKeyHex', () => {
   it('is deterministic, 64-char hex, and unique per listing ID', async () => {

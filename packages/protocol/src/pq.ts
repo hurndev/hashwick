@@ -109,8 +109,10 @@ export const pqCrypto = {
     });
   },
 
-  generateKem(): Promise<{ encaps_key_hex: string; decaps_key_hex: string }> {
-    return callRust({ op: 'generate_kem' });
+  generateKem(seedHex?: string): Promise<{ encaps_key_hex: string; decaps_key_hex: string }> {
+    return seedHex
+      ? callRust({ op: 'generate_kem', seed_hex: seedHex })
+      : callRust({ op: 'generate_kem' });
   },
 
   sealEnvelope(recipientEkHex: string, plaintext: Uint8Array): Promise<SealedEnvelope> {

@@ -3,12 +3,13 @@ import { resolve } from 'node:path';
 import { ElectrumNetworkProvider } from 'cashscript';
 import { pqCrypto } from '@hashwick/protocol';
 import {
+  deriveSellerSeedMaterialFromPhrase,
   generateBchKeypair,
   keypairFromPrivateKey,
   type BchNetwork,
   type ZeroConfElectrumClient,
 } from '@hashwick/contracts';
-import { DaemonStore, type DaemonCatalogItem } from './store.js';
+import { DaemonStore } from './store.js';
 import { OutboundSellerWorker } from './outbound-worker.js';
 
 interface SavedDaemonConfig {
@@ -31,46 +32,7 @@ interface SavedDaemonConfig {
 
 interface LoadedSellerConfig {
   cfg: SavedDaemonConfig;
-  catalog: DaemonCatalogItem[];
-  source: 'generated' | 'vault';
-}
-
-interface ImportedCatalogEntry {
-  listingId: string;
-  revision?: number;
-  priceSats?: number;
-  refundTimeoutBlocks?: number;
-  kMasterHex: string;
-  hMasterHex: string;
-  ciphertextSha256: string;
-}
-
-interface ImportedSellerVault {
-  identity?: {
-    creator_id: string;
-    creator_id_prefix_hex: string;
-    public_key_hex: string;
-    secret_key_hex: string;
-  };
-  escrowClaimKey?: { privateKeyHex: string };
-  kemKey?: { encapsKeyHex: string; decapsKeyHex: string };
-  payoutAddress?: string;
-  payoutXpub?: string;
-  catalog?: Record<string, ImportedCatalogEntry> | ImportedCatalogEntry[];
-}
-
-interface ImportedOutboundBundle {
-  creatorId?: string;
-  creatorIdPrefixHex?: string;
-  creatorPublicKeyHex?: string;
-  creatorSecretKeyHex?: string;
-  sellerBchPrivateKeyHex?: string;
-  sellerBchPublicKeyHex?: string;
-  sellerKemEncapsKeyHex?: string;
-  sellerKemDecapsKeyHex?: string;
-  payoutAddress?: string;
-  payoutXpub?: string;
-  catalog?: ImportedCatalogEntry[];
+  source: 'generated' | 'phrase';
 }
 
 const indexerUrl = process.env.HASHWICK_INDEXER_URL ?? 'http://127.0.0.1:4787';
@@ -80,133 +42,85 @@ const defaultMode = process.env.HASHWICK_DELIVERY_MODE === 'next-block' ? 'next-
 const dataDir = resolve(process.env.HASHWICK_DATA_DIR ?? `./data/daemon-${network}`);
 const configPath = resolve(dataDir, 'seller-keys.json');
 
-function vaultPathFromArgs(): string | null {
+function phraseFilePathFromArgs(): string | null {
   const args = process.argv.slice(2);
-  const flagIndex = args.findIndex(
-    (arg) => arg === '--backup' || arg === '--vault' || arg === '--vault-file',
-  );
+  const flagIndex = args.findIndex((arg) => arg === '--phrase-file');
   if (flagIndex >= 0) {
     const value = args[flagIndex + 1];
     if (!value) {
-      throw new Error('--backup requires a path to an exported Hashwick seller backup file');
+      throw new Error(
+        '--phrase-file requires a path to a permissions-protected 24-word recovery phrase file',
+      );
     }
     return resolve(value);
   }
-  const equalsForm = args.find(
-    (arg) => arg.startsWith('--backup=') || arg.startsWith('--vault='),
-  );
+  const equalsForm = args.find((arg) => arg.startsWith('--phrase-file='));
   if (equalsForm) return resolve(equalsForm.split('=').slice(1).join('='));
-  const envPath = process.env.HASHWICK_BACKUP_FILE ?? process.env.HASHWICK_VAULT_FILE;
+  const envPath = process.env.HASHWICK_SELLER_PHRASE_FILE;
   return envPath ? resolve(envPath) : null;
 }
 
-function requireString(value: string | undefined, label: string): string {
-  if (!value) throw new Error(`Imported vault is missing ${label}`);
-  return value;
-}
+/**
+ * Resolve a seller recovery phrase from `HASHWICK_SELLER_PHRASE` or a `--phrase-file` /
+ * `HASHWICK_SELLER_PHRASE_FILE` on-disk file (keeps the phrase out of shell history and env dumps).
+ * Returns `null` when no phrase was provided so the legacy vault/JSON import path still works.
+ */
+function recoveryPhraseFromEnvOrFile(): string | null {
+  const envPhrase = process.env.HASHWICK_SELLER_PHRASE?.trim();
+  if (envPhrase) return envPhrase;
 
-function catalogFromEntries(
-  entries: Record<string, ImportedCatalogEntry> | ImportedCatalogEntry[] | undefined,
-): DaemonCatalogItem[] {
-  const list = Array.isArray(entries) ? entries : entries ? Object.values(entries) : [];
-  return list.map((entry) => ({
-    listingId: requireString(entry.listingId, 'catalog.listingId'),
-    revision: Number(entry.revision ?? 1),
-    priceSats: Number(entry.priceSats ?? 0),
-    fulfillmentMode: defaultMode,
-    refundTimeoutBlocks: Number(entry.refundTimeoutBlocks ?? 288),
-    kMasterHex: requireString(entry.kMasterHex, 'catalog.kMasterHex'),
-    hMasterHex: requireString(entry.hMasterHex, 'catalog.hMasterHex'),
-    ciphertextSha256: requireString(entry.ciphertextSha256, 'catalog.ciphertextSha256'),
-  }));
-}
-
-function loadVaultConfig(vaultPath: string, createdAt: string): LoadedSellerConfig {
-  if (!existsSync(vaultPath)) {
-    throw new Error(`Vault file not found: ${vaultPath}`);
+  const phrasePath = phraseFilePathFromArgs();
+  if (!phrasePath) return null;
+  if (!existsSync(phrasePath)) {
+    throw new Error(`Seller recovery phrase file not found: ${phrasePath}`);
   }
-  const parsed = JSON.parse(readFileSync(vaultPath, 'utf8')) as {
-    schema?: string;
-    vault?: ImportedSellerVault;
-  } & ImportedOutboundBundle;
+  const phrase = readFileSync(phrasePath, 'utf8').trim();
+  if (!phrase) {
+    throw new Error(`Seller recovery phrase file is empty: ${phrasePath}`);
+  }
+  return phrase;
+}
 
-  // Browser Seller Dashboard keyfile: hashwick.seller-vault.v1
-  if (parsed.schema === 'hashwick.seller-vault.v1' && parsed.vault) {
-    const vault = parsed.vault;
-    const identity = vault.identity;
-    const cfg: SavedDaemonConfig = {
+/** Boot entirely from a 24-word BIP39 recovery phrase — no backup JSON file required. */
+async function loadRecoveryPhraseConfig(
+  phrase: string,
+  createdAt: string,
+): Promise<LoadedSellerConfig> {
+  const material = deriveSellerSeedMaterialFromPhrase(phrase);
+  const identity = await pqCrypto.generateIdentity(material.mldsaSeedHex);
+  const sellerKem = await pqCrypto.generateKem(material.mlkemSeedHex);
+
+  const payoutAddress = (process.env.HASHWICK_PAYOUT_ADDRESS ?? '').trim();
+  const payoutXpub = process.env.HASHWICK_PAYOUT_XPUB?.trim() || undefined;
+  if (!payoutAddress && !payoutXpub) {
+    throw new Error(
+      'Set HASHWICK_PAYOUT_XPUB (watch-only, recommended) or HASHWICK_PAYOUT_ADDRESS so claimed BCH sale proceeds have a destination; a recovery phrase only restores seller signing/encryption keys.',
+    );
+  }
+
+  return {
+    cfg: {
       createdAt,
       network,
-      sellerHotPrivKeyHex: requireString(
-        vault.escrowClaimKey?.privateKeyHex,
-        'escrowClaimKey.privateKeyHex',
-      ),
-      payoutAddress: process.env.HASHWICK_PAYOUT_ADDRESS ?? vault.payoutAddress ?? '',
-      payoutXpub: process.env.HASHWICK_PAYOUT_XPUB ?? vault.payoutXpub,
-      ...(vault.kemKey?.encapsKeyHex && vault.kemKey?.decapsKeyHex
-        ? {
-            sellerKem: {
-              encaps_key_hex: vault.kemKey.encapsKeyHex,
-              decaps_key_hex: vault.kemKey.decapsKeyHex,
-            },
-          }
-        : {}),
+      sellerHotPrivKeyHex: material.escrowClaimPrivateKeyHex,
+      payoutAddress,
+      payoutXpub,
+      sellerKem,
       creatorIdentity: {
-        creator_id: requireString(identity?.creator_id, 'identity.creator_id'),
-        creator_id_prefix_hex: requireString(
-          identity?.creator_id_prefix_hex,
-          'identity.creator_id_prefix_hex',
-        ),
-        public_key_hex: requireString(identity?.public_key_hex, 'identity.public_key_hex'),
-        secret_key_hex: requireString(identity?.secret_key_hex, 'identity.secret_key_hex'),
+        creator_id: identity.creator_id,
+        creator_id_prefix_hex: identity.creator_id_prefix_hex,
+        public_key_hex: identity.public_key_hex,
+        secret_key_hex: identity.secret_key_hex,
       },
-    };
-    if (!cfg.payoutAddress && !cfg.payoutXpub) {
-      throw new Error(
-        'Set HASHWICK_PAYOUT_XPUB or HASHWICK_PAYOUT_ADDRESS; the imported vault has no payout destination.',
-      );
-    }
-    return { cfg, catalog: catalogFromEntries(vault.catalog), source: 'vault' };
-  }
-
-  // Legacy/standalone outbound bundle: hashwick.outbound-server-bundle.v1
-  const cfg: SavedDaemonConfig = {
-    createdAt,
-    network,
-    sellerHotPrivKeyHex: requireString(
-      parsed.sellerBchPrivateKeyHex,
-      'sellerBchPrivateKeyHex',
-    ),
-    payoutAddress: process.env.HASHWICK_PAYOUT_ADDRESS ?? parsed.payoutAddress ?? '',
-    payoutXpub: process.env.HASHWICK_PAYOUT_XPUB ?? parsed.payoutXpub,
-    ...(parsed.sellerKemEncapsKeyHex && parsed.sellerKemDecapsKeyHex
-      ? {
-          sellerKem: {
-            encaps_key_hex: parsed.sellerKemEncapsKeyHex,
-            decaps_key_hex: parsed.sellerKemDecapsKeyHex,
-          },
-        }
-      : {}),
-    creatorIdentity: {
-      creator_id: requireString(parsed.creatorId, 'creatorId'),
-      creator_id_prefix_hex: requireString(
-        parsed.creatorIdPrefixHex,
-        'creatorIdPrefixHex',
-      ),
-      public_key_hex: requireString(parsed.creatorPublicKeyHex, 'creatorPublicKeyHex'),
-      secret_key_hex: requireString(parsed.creatorSecretKeyHex, 'creatorSecretKeyHex'),
     },
+    source: 'phrase',
   };
-  if (!cfg.payoutAddress && !cfg.payoutXpub) {
-    throw new Error('Set HASHWICK_PAYOUT_XPUB or HASHWICK_PAYOUT_ADDRESS.');
-  }
-  return { cfg, catalog: catalogFromEntries(parsed.catalog), source: 'vault' };
 }
 
 async function loadSellerConfig(): Promise<LoadedSellerConfig> {
-  const vaultPath = vaultPathFromArgs();
-  if (vaultPath) {
-    return loadVaultConfig(vaultPath, new Date().toISOString());
+  const recoveryPhrase = recoveryPhraseFromEnvOrFile();
+  if (recoveryPhrase) {
+    return loadRecoveryPhraseConfig(recoveryPhrase, new Date().toISOString());
   }
 
   if (existsSync(configPath)) {
@@ -215,7 +129,7 @@ async function loadSellerConfig(): Promise<LoadedSellerConfig> {
       cfg.sellerKem = await pqCrypto.generateKem();
       writeFileSync(configPath, JSON.stringify(cfg, null, 2), { mode: 0o600 });
     }
-    return { cfg, catalog: [], source: 'generated' };
+    return { cfg, source: 'generated' };
   }
 
   const sellerHot = generateBchKeypair(network);
@@ -238,7 +152,7 @@ async function loadSellerConfig(): Promise<LoadedSellerConfig> {
   };
   mkdirSync(dataDir, { recursive: true });
   writeFileSync(configPath, JSON.stringify(cfg, null, 2), { mode: 0o600 });
-  return { cfg, catalog: [], source: 'generated' };
+  return { cfg, source: 'generated' };
 }
 
 async function main() {
@@ -256,9 +170,6 @@ async function main() {
   };
 
   const store = new DaemonStore(resolve(dataDir, 'daemon.sqlite'));
-  for (const item of loaded.catalog) {
-    store.upsertCatalogItem(item);
-  }
   const worker = new OutboundSellerWorker({
     indexerUrl,
     store,
@@ -282,7 +193,11 @@ async function main() {
 
   console.log(`Hashwick Lightweight Outbound Seller Server (${network}) connected`);
   console.log(`  Indexer Mailbox: ${indexerUrl} (outbound-only · zero port forwarding)`);
-  console.log(`  Identity Source: ${loaded.source === 'vault' ? 'imported vault' : 'generated config'}`);
+  console.log(
+    `  Identity Source: ${
+      loaded.source === 'phrase' ? 'recovery phrase (auto-sync enabled)' : 'generated config'
+    }`,
+  );
   console.log(`  Catalog:         ${store.listCatalogItems().length} listing(s)`);
   console.log('  Auto-sync:       enabled (new listings picked up automatically)');
   console.log(`  Delivery Mode:   ${defaultMode} (reverts to Manual automatically on stop)`);

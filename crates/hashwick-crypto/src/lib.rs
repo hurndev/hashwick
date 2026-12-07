@@ -39,6 +39,25 @@ mod tests {
     }
 
     #[test]
+    fn ml_kem_deterministic_keygen_from_seed() {
+        let d = [0x11u8; 32];
+        let z = [0x22u8; 32];
+
+        let kp1 = KemKeypair::from_seed(d, z);
+        let kp2 = KemKeypair::from_seed(d, z);
+        assert_eq!(kp1.encaps_key_bytes(), kp2.encaps_key_bytes());
+        assert_eq!(kp1.decaps_key_bytes(), kp2.decaps_key_bytes());
+
+        let other = KemKeypair::from_seed([0x33u8; 32], [0x44u8; 32]);
+        assert_ne!(kp1.encaps_key_bytes(), other.encaps_key_bytes());
+
+        let secret = b"deterministic seller recovery phrase offer";
+        let env = seal_envelope(&kp1.encaps_key_bytes(), secret).unwrap();
+        assert_eq!(kp1.open(&env).unwrap(), secret);
+        assert!(other.open(&env).is_err());
+    }
+
+    #[test]
     fn ml_kem_sealed_envelope_roundtrip() {
         let buyer_kem = KemKeypair::generate().unwrap();
         let secret_offer = b"{\"h_t\":\"abcd\",\"e\":\"1234\"}";

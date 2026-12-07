@@ -282,8 +282,10 @@ export const wasmCrypto = {
     });
   },
 
-  generateKem(): Promise<{ encaps_key_hex: string; decaps_key_hex: string }> {
-    return callWasm({ op: 'generate_kem' });
+  generateKem(seedHex?: string): Promise<{ encaps_key_hex: string; decaps_key_hex: string }> {
+    return seedHex
+      ? callWasm({ op: 'generate_kem', seed_hex: seedHex })
+      : callWasm({ op: 'generate_kem' });
   },
 
   sealEnvelope(recipientEkHex: string, plaintext: Uint8Array): Promise<WasmSealedEnvelope> {

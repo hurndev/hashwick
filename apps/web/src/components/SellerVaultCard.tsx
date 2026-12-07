@@ -2,13 +2,12 @@ import React from 'react';
 import {
   ChevronDown,
   ChevronUp,
-  Download,
   KeyRound,
   Loader2,
+  RotateCcw,
   Settings,
   ShieldCheck,
   Terminal,
-  Upload,
 } from 'lucide-react';
 import { isValidHdXpub } from '@hashwick/contracts/browser';
 import { INDEXER_URL, type CreatorDomainVerification } from '../lib/liveApi';
@@ -32,7 +31,11 @@ const DnsRecordRow: React.FC<{ label: string; value: string }> = ({ label, value
   </div>
 );
 
-const CopyButton: React.FC<{ value: string; className?: string }> = ({ value, className }) => {
+const CopyButton: React.FC<{ value: string; className?: string; label?: string }> = ({
+  value,
+  className,
+  label,
+}) => {
   const [copied, setCopied] = React.useState(false);
   React.useEffect(() => {
     if (!copied) return;
@@ -54,7 +57,7 @@ const CopyButton: React.FC<{ value: string; className?: string }> = ({ value, cl
       }
       aria-live="polite"
     >
-      {copied ? 'Copied' : 'Copy'}
+      {copied ? 'Copied' : (label ?? 'Copy')}
     </button>
   );
 };
@@ -90,8 +93,8 @@ interface SellerVaultCardProps {
   onCreatorLinkUrlChange: (value: string) => void;
   onSaveProfile: (event: React.FormEvent) => void;
   onCheckDomain: () => void;
-  onDownloadKeyfile: () => void;
-  onImportVault: (file: File | null) => void;
+  onRestoreFromPhrase: (phrase: string) => Promise<boolean>;
+  onResetWithNewPhrase: () => void;
 }
 
 export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
@@ -124,12 +127,20 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
   onCreatorLinkUrlChange,
   onSaveProfile,
   onCheckDomain,
-  onDownloadKeyfile,
-  onImportVault,
+  onRestoreFromPhrase,
+  onResetWithNewPhrase,
 }) => {
   const [manualNostrOpen, setManualNostrOpen] = React.useState(false);
   const [manualNostrDraft, setManualNostrDraft] = React.useState('');
-  const [serverSetupOpen, setServerSetupOpen] = React.useState(false);
+  const [activeDrawer, setActiveDrawer] = React.useState<'phrase' | 'restore' | 'server' | null>(
+    null,
+  );
+  const [restoreOpen, setRestoreOpen] = React.useState(false);
+  const [restoreDraft, setRestoreDraft] = React.useState('');
+  const [switchPhraseDraft, setSwitchPhraseDraft] = React.useState('');
+  const toggleDrawer = (drawer: 'phrase' | 'restore' | 'server') => {
+    setActiveDrawer((current) => (current === drawer ? null : drawer));
+  };
   const hasNip07 = typeof window !== 'undefined' && Boolean(window.nostr?.signEvent);
   const preferredWalletPayout = walletPayoutXpub || connectedWallet?.address || null;
   const normalizedDomain = normalizeDomainInput(domainDraft);
@@ -137,13 +148,26 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
   const domainRecordName = domainOk ? domainTxtRecordName(normalizedDomain) : '';
   const domainRecordValue =
     browserVault && domainOk ? domainTxtRecordValue(browserVault.identity.creator_id) : '';
-  const backupFileName = `hashwick-seller-backup-${
-    browserVault?.identity.creator_id.slice(0, 10) ?? 'seller'
-  }.json`;
   const resolvedIndexerUrl =
     INDEXER_URL.trim() ||
     (typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1:4787');
-  const instantServerCommand = `HASHWICK_INDEXER_URL=${resolvedIndexerUrl} node apps/seller-daemon/dist/cli.js --backup ${backupFileName}`;
+  const payoutEnv = browserVault?.payoutXpub
+    ? `HASHWICK_PAYOUT_XPUB=${browserVault.payoutXpub}`
+    : browserVault?.payoutAddress
+      ? `HASHWICK_PAYOUT_ADDRESS=${browserVault.payoutAddress}`
+      : 'HASHWICK_PAYOUT_XPUB="<your xpub or address>"';
+  const instantServerCommand = `HASHWICK_INDEXER_URL=${resolvedIndexerUrl} HASHWICK_SELLER_PHRASE="<your 24-word recovery phrase>" ${payoutEnv} node apps/seller-daemon/dist/cli.js`;
+  const recoveryWords = browserVault?.recoveryPhrase
+    ? browserVault.recoveryPhrase.split(' ')
+    : [];
+  const restoreWordCount = restoreDraft.trim() ? restoreDraft.trim().split(/\s+/).length : 0;
+  const switchWordCount = switchPhraseDraft.trim()
+    ? switchPhraseDraft.trim().split(/\s+/).length
+    : 0;
+  const handleRestoreSubmit = async (phrase: string, onDone?: () => void) => {
+    const ok = await onRestoreFromPhrase(phrase);
+    if (ok) onDone?.();
+  };
   const domainStatusClass =
     domainVerification?.status === 'verified'
       ? 'text-[var(--hw-verified)]'
@@ -209,70 +233,116 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
               </button>
             </>
           ) : (
-            <form
-              className="w-full flex flex-col lg:flex-row lg:items-end gap-4"
-              onSubmit={(event) => {
-                event.preventDefault();
-                onCreateVault();
-              }}
-            >
-              <div className="flex-1 space-y-3">
-                <div>
-                  <div className="text-sm font-bold text-[var(--hw-ink)]">
-                    Create your seller identity
+            <div className="w-full space-y-4">
+              <form
+                className="w-full flex flex-col lg:flex-row lg:items-end gap-4"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  onCreateVault();
+                }}
+              >
+                <div className="flex-1 space-y-3">
+                  <div>
+                    <div className="text-sm font-bold text-[var(--hw-ink)]">
+                      Create your seller identity
+                    </div>
+                    <p className="mt-0.5 text-sm text-[var(--hw-ink-muted)]">
+                      Choose the public name buyers will see.
+                    </p>
                   </div>
-                  <p className="mt-0.5 text-sm text-[var(--hw-ink-muted)]">
-                    Choose the public name buyers will see.
-                  </p>
+                  <div className="max-w-md space-y-1.5">
+                    <label
+                      htmlFor="seller-name"
+                      className="block text-sm font-medium text-[var(--hw-ink-muted)]"
+                    >
+                      Seller name
+                    </label>
+                    <input
+                      id="seller-name"
+                      type="text"
+                      value={creatorNameDraft}
+                      onChange={(event) => onCreatorNameChange(event.target.value)}
+                      placeholder="Your name or studio"
+                      required
+                      maxLength={80}
+                      autoComplete="nickname"
+                      className="hw-input w-full rounded-xl px-3.5 py-2.5 text-sm"
+                    />
+                  </div>
                 </div>
-                <div className="max-w-md space-y-1.5">
-                  <label
-                    htmlFor="seller-name"
-                    className="block text-sm font-medium text-[var(--hw-ink-muted)]"
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="submit"
+                    disabled={vaultInitBusy || !creatorNameDraft.trim()}
+                    className="inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-60 cursor-pointer"
                   >
-                    Seller name
-                  </label>
-                  <input
-                    id="seller-name"
-                    type="text"
-                    value={creatorNameDraft}
-                    onChange={(event) => onCreatorNameChange(event.target.value)}
-                    placeholder="Your name or studio"
-                    required
-                    maxLength={80}
-                    autoComplete="nickname"
-                    className="hw-input w-full rounded-xl px-3.5 py-2.5 text-sm"
-                  />
+                    {vaultInitBusy ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <KeyRound className="h-3.5 w-3.5" />
+                    )}
+                    Create identity
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRestoreOpen((open) => !open)}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-3.5 py-2.5 text-sm font-semibold text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)] cursor-pointer"
+                    aria-expanded={restoreOpen}
+                  >
+                    Restore with phrase
+                  </button>
                 </div>
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="submit"
-                  disabled={vaultInitBusy || !creatorNameDraft.trim()}
-                  className="inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-60 cursor-pointer"
+              </form>
+
+              {restoreOpen && (
+                <form
+                  className="space-y-3 rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] p-4"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    void handleRestoreSubmit(restoreDraft, () => {
+                      setRestoreOpen(false);
+                      setRestoreDraft('');
+                    });
+                  }}
                 >
-                  {vaultInitBusy ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <KeyRound className="h-3.5 w-3.5" />
-                  )}
-                  Create identity
-                </button>
-                <label className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2.5 text-sm font-semibold border border-[var(--hw-border)] bg-[var(--hw-bg)] text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)] cursor-pointer">
-                  <Upload className="h-3.5 w-3.5" />
-                  Import backup
-                  <input
-                    type="file"
-                    accept="application/json,.json"
-                    className="hidden"
-                    onChange={(event) => {
-                      onImportVault(event.target.files?.[0] ?? null);
-                      event.target.value = '';
-                    }}
+                  <div className="flex items-center justify-between gap-3">
+                    <label className="block text-sm font-semibold text-[var(--hw-ink)]">
+                      Recovery phrase
+                    </label>
+                    <span className="text-sm text-[var(--hw-ink-faint)]">
+                      {restoreWordCount} / 24 words
+                    </span>
+                  </div>
+                  <textarea
+                    rows={3}
+                    value={restoreDraft}
+                    onChange={(event) => setRestoreDraft(event.target.value)}
+                    placeholder="Paste your 24-word recovery phrase…"
+                    className="hw-input w-full rounded-xl px-3.5 py-2.5 font-mono-code text-sm"
                   />
-                </label>
-              </div>
-            </form>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="submit"
+                      disabled={vaultInitBusy || restoreWordCount !== 24}
+                      className="inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-60 cursor-pointer"
+                    >
+                      {vaultInitBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                      Restore identity
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRestoreOpen(false);
+                        setRestoreDraft('');
+                      }}
+                      className="rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface)] px-3.5 py-2 text-sm font-semibold text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)] cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
           )}
         </div>
 
@@ -496,39 +566,43 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    onClick={onDownloadKeyfile}
-                    className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-sm font-semibold border border-[var(--hw-border)] bg-[var(--hw-surface)] text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)] cursor-pointer"
-                    title="Download your seller backup file for recovery or running the seller server"
-                  >
-                    <Download className="h-3.5 w-3.5" />
-                    Export backup
-                  </button>
-                  <label className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-sm font-semibold border border-[var(--hw-border)] bg-[var(--hw-surface)] text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)] cursor-pointer">
-                    <Upload className="h-3.5 w-3.5" />
-                    Import backup
-                    <input
-                      type="file"
-                      accept="application/json,.json"
-                      className="hidden"
-                      onChange={(e) => {
-                        onImportVault(e.target.files?.[0] ?? null);
-                        e.target.value = '';
-                      }}
-                    />
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => setServerSetupOpen((open) => !open)}
+                    onClick={() => toggleDrawer('phrase')}
                     className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-sm font-semibold border transition-colors cursor-pointer ${
-                      serverSetupOpen
+                      activeDrawer === 'phrase'
                         ? 'border-[var(--hw-accent)] bg-[var(--hw-accent-soft)] text-[var(--hw-accent)]'
                         : 'border-[var(--hw-border)] bg-[var(--hw-surface)] text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)]'
                     }`}
-                    aria-expanded={serverSetupOpen}
+                    aria-expanded={activeDrawer === 'phrase'}
+                  >
+                    <KeyRound className="h-3.5 w-3.5" />
+                    Recovery phrase
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => toggleDrawer('restore')}
+                    className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-sm font-semibold border transition-colors cursor-pointer ${
+                      activeDrawer === 'restore'
+                        ? 'border-[var(--hw-accent)] bg-[var(--hw-accent-soft)] text-[var(--hw-accent)]'
+                        : 'border-[var(--hw-border)] bg-[var(--hw-surface)] text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)]'
+                    }`}
+                    aria-expanded={activeDrawer === 'restore'}
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    Restore phrase
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => toggleDrawer('server')}
+                    className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-sm font-semibold border transition-colors cursor-pointer ${
+                      activeDrawer === 'server'
+                        ? 'border-[var(--hw-accent)] bg-[var(--hw-accent-soft)] text-[var(--hw-accent)]'
+                        : 'border-[var(--hw-border)] bg-[var(--hw-surface)] text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)]'
+                    }`}
+                    aria-expanded={activeDrawer === 'server'}
                   >
                     <Terminal className="h-3.5 w-3.5" />
-                    Instant server setup
-                    {serverSetupOpen ? (
+                    Seller server setup
+                    {activeDrawer === 'server' ? (
                       <ChevronUp className="h-3.5 w-3.5" />
                     ) : (
                       <ChevronDown className="h-3.5 w-3.5" />
@@ -551,11 +625,104 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
                 </div>
               </div>
 
-              {serverSetupOpen && (
+              {activeDrawer === 'phrase' && (
+                <div className="space-y-3 rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-3.5">
+                  {browserVault.recoveryPhrase ? (
+                    <>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-sm text-[var(--hw-ink-muted)]">
+                          Save these 24 words to restore this identity on any browser or run a
+                          seller server.
+                        </p>
+                        <CopyButton value={browserVault.recoveryPhrase} label="Copy phrase" />
+                      </div>
+                      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                        {recoveryWords.map((word, index) => (
+                          <div
+                            key={`${index}-${word}`}
+                            className="flex items-baseline gap-2 rounded-lg border border-[var(--hw-border)] bg-[var(--hw-bg)] px-2.5 py-1.5"
+                          >
+                            <span className="font-mono-code text-sm text-[var(--hw-ink-faint)]">
+                              {index + 1}.
+                            </span>
+                            <span className="font-mono-code text-sm font-semibold text-[var(--hw-ink)]">
+                              {word}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </>
+                  ) : (
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <p className="text-sm text-[var(--hw-ink-muted)]">
+                        This identity was created before recovery phrases existed. Create a new
+                        identity to get a 24-word recovery phrase.
+                      </p>
+                      <button
+                        type="button"
+                        disabled={vaultInitBusy}
+                        onClick={onResetWithNewPhrase}
+                        className="inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-60 cursor-pointer shrink-0"
+                      >
+                        {vaultInitBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                        Create new identity
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {activeDrawer === 'restore' && (
+                <div className="space-y-2.5 rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-3.5">
+                  <div className="flex items-center justify-between gap-3">
+                    <p className="text-sm text-[var(--hw-warning)]">
+                      Restoring replaces the seller identity stored in this browser.
+                    </p>
+                    <span className="shrink-0 text-sm text-[var(--hw-ink-faint)]">
+                      {switchWordCount} / 24 words
+                    </span>
+                  </div>
+                  <textarea
+                    rows={3}
+                    value={switchPhraseDraft}
+                    onChange={(event) => setSwitchPhraseDraft(event.target.value)}
+                    placeholder="Paste your 24-word recovery phrase…"
+                    className="hw-input w-full rounded-xl px-3.5 py-2.5 font-mono-code text-sm"
+                  />
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={vaultInitBusy || switchWordCount !== 24}
+                      onClick={() => {
+                        void handleRestoreSubmit(switchPhraseDraft, () => {
+                          setActiveDrawer(null);
+                          setSwitchPhraseDraft('');
+                        });
+                      }}
+                      className="inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-60 cursor-pointer"
+                    >
+                      {vaultInitBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                      Restore identity
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveDrawer(null);
+                        setSwitchPhraseDraft('');
+                      }}
+                      className="rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-3.5 py-2 text-sm font-semibold text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)] cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {activeDrawer === 'server' && (
                 <div className="space-y-2.5 rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-3.5">
                   <p className="text-sm text-[var(--hw-ink-muted)]">
-                    Run the command below to start the seller server. Download the backup file with
-                    the &lsquo;Export backup&rsquo; button above.
+                    Run the command below to start the seller server. Replace the placeholder with
+                    your recovery phrase.
                   </p>
                   <div className="flex items-start gap-2">
                     <code className="min-w-0 flex-1 break-all rounded-lg border border-[var(--hw-border)] bg-[var(--hw-bg)] px-2.5 py-1.5 font-mono-code text-sm text-[var(--hw-ink)]">

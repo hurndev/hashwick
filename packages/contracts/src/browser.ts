@@ -5,6 +5,9 @@ import {
   decodeHdPublicKey,
   decodeTransaction,
   deriveHdPublicNodeChild,
+  decodeBip39Mnemonic,
+  deriveSeedFromBip39Mnemonic,
+  encodeBip39Mnemonic,
   encodeDataPush,
   encodeLockingBytecodeP2pkh,
   encodeLockingBytecodeP2sh32,
@@ -233,6 +236,102 @@ export function derivePubkeyHex(privateKeyHex: string): string {
     throw new Error(`Invalid secp256k1 private key: ${pub}`);
   }
   return binToHex(pub);
+}
+
+/** All seller key material deterministically derived from one 24-word BIP39 recovery phrase. */
+export interface DerivedSellerSeedMaterial {
+  normalizedPhrase: string;
+  sellerMasterSeedHex: string;
+  mldsaSeedHex: string;
+  mlkemSeedHex: string;
+  escrowClaimPrivateKeyHex: string;
+  escrowClaimPublicKeyHex: string;
+}
+
+const SELLER_SEED_DOMAIN = 'hashwick:seller-seed:v1\n';
+const SELLER_MLDSA_DOMAIN = 'hashwick:seller-mldsa:v1\n';
+const SELLER_MLKEM_D_DOMAIN = 'hashwick:seller-mlkem-d:v1\n';
+const SELLER_MLKEM_Z_DOMAIN = 'hashwick:seller-mlkem-z:v1\n';
+const SELLER_BCH_CLAIM_DOMAIN = 'hashwick:seller-bch-claim:v1\n';
+const INVALID_RECOVERY_PHRASE =
+  'Invalid recovery phrase. Check word spelling and order.';
+
+function utf8Bytes(value: string): Uint8Array {
+  return new TextEncoder().encode(value);
+}
+
+/** Generate a fresh 24-word English BIP39 seller recovery phrase (32 bytes of entropy). */
+export function generateSellerRecoveryPhrase(): string {
+  const entropy = new Uint8Array(32);
+  globalThis.crypto.getRandomValues(entropy);
+  const encoded = encodeBip39Mnemonic(entropy);
+  if (typeof encoded === 'string') {
+    throw new Error(`Failed to encode BIP39 recovery phrase: ${encoded}`);
+  }
+  return encoded.phrase;
+}
+
+/** Canonicalize a recovery phrase to lowercase single-space-separated words. */
+export function normalizeSellerRecoveryPhrase(phrase: string): string {
+  return phrase.trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+/** Validate a recovery phrase (word list + checksum) and return its canonical form. */
+export function validateSellerRecoveryPhrase(
+  phrase: string,
+): { valid: true; normalizedPhrase: string } | { valid: false; error: string } {
+  const normalizedPhrase = normalizeSellerRecoveryPhrase(phrase);
+  if (!normalizedPhrase) {
+    return { valid: false, error: INVALID_RECOVERY_PHRASE };
+  }
+  const decoded = decodeBip39Mnemonic(normalizedPhrase);
+  if (typeof decoded === 'string') {
+    return { valid: false, error: INVALID_RECOVERY_PHRASE };
+  }
+  return { valid: true, normalizedPhrase };
+}
+
+/**
+ * Deterministically derive every seller key (ML-DSA-65 identity, ML-KEM-768 KEM keypair, and
+ * BCH escrow claim key) from one 24-word BIP39 recovery phrase.
+ *
+ * Domain-separated SHA-256 derivations over the BIP39 seed give independent, stable keys.
+ */
+export function deriveSellerSeedMaterialFromPhrase(
+  phrase: string,
+): DerivedSellerSeedMaterial {
+  const validation = validateSellerRecoveryPhrase(phrase);
+  if (!validation.valid) {
+    throw new Error(validation.error);
+  }
+  const normalizedPhrase = validation.normalizedPhrase;
+  const bip39Seed64 = deriveSeedFromBip39Mnemonic(normalizedPhrase);
+
+  const sellerMasterSeed = sha256.hash(
+    concatBytes(utf8Bytes(SELLER_SEED_DOMAIN), bip39Seed64),
+  );
+  const mldsaSeed = sha256.hash(
+    concatBytes(utf8Bytes(SELLER_MLDSA_DOMAIN), sellerMasterSeed),
+  );
+  const mlkemSeedD = sha256.hash(
+    concatBytes(utf8Bytes(SELLER_MLKEM_D_DOMAIN), sellerMasterSeed),
+  );
+  const mlkemSeedZ = sha256.hash(
+    concatBytes(utf8Bytes(SELLER_MLKEM_Z_DOMAIN), sellerMasterSeed),
+  );
+  const escrowClaimPrivateKey = sha256.hash(
+    concatBytes(utf8Bytes(SELLER_BCH_CLAIM_DOMAIN), sellerMasterSeed),
+  );
+
+  const escrowClaimPrivateKeyHex = binToHex(escrowClaimPrivateKey);
+  return {
+    normalizedPhrase,
+    sellerMasterSeedHex: binToHex(sellerMasterSeed),
+    mldsaSeedHex: binToHex(mldsaSeed),
+    mlkemSeedHex: binToHex(concatBytes(mlkemSeedD, mlkemSeedZ)),
+    escrowClaimPrivateKeyHex,
+    escrowClaimPublicKeyHex: derivePubkeyHex(escrowClaimPrivateKeyHex),
+  };
 }
 
 const SECP256K1_N =

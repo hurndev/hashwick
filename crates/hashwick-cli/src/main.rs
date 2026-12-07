@@ -32,7 +32,10 @@ enum Request {
         message_hex: String,
         signature_hex: String,
     },
-    GenerateKem,
+    GenerateKem {
+        #[serde(default)]
+        seed_hex: Option<String>,
+    },
     SealEnvelope {
         recipient_ek_hex: String,
         plaintext_hex: String,
@@ -151,8 +154,24 @@ fn handle(req: Request) -> Result<serde_json::Value, String> {
                 "creator_id_prefix_hex": hex::encode(&id_hash[..20]),
             }))
         }
-        Request::GenerateKem => {
-            let kp = KemKeypair::generate().map_err(|e| e.to_string())?;
+        Request::GenerateKem { seed_hex } => {
+            let kp = match seed_hex {
+                Some(s) => {
+                    let bytes = hex::decode(&s).map_err(|e| format!("seed_hex: {e}"))?;
+                    if bytes.len() != 64 {
+                        return Err(format!(
+                            "seed_hex: expected 64 bytes (128 hex chars), got {}",
+                            bytes.len()
+                        ));
+                    }
+                    let mut d = [0u8; 32];
+                    let mut z = [0u8; 32];
+                    d.copy_from_slice(&bytes[..32]);
+                    z.copy_from_slice(&bytes[32..]);
+                    KemKeypair::from_seed(d, z)
+                }
+                None => KemKeypair::generate().map_err(|e| e.to_string())?,
+            };
             Ok(serde_json::json!({
                 "encaps_key_hex": hex::encode(kp.encaps_key_bytes()),
                 "decaps_key_hex": hex::encode(kp.decaps_key_bytes()),

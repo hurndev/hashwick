@@ -31,6 +31,13 @@ impl KemKeypair {
         Ok(Self { ek, dk })
     }
 
+    /// Deterministically derive an ML-KEM-768 keypair from the FIPS 203 `d` and `z` seeds
+    /// (each 32 bytes), as used by BIP39 seller recovery phrase derivation.
+    pub fn from_seed(d: [u8; 32], z: [u8; 32]) -> Self {
+        let (ek, dk) = ml_kem_768::KG::keygen_from_seed(d, z);
+        Self { ek, dk }
+    }
+
     pub fn encaps_key_bytes(&self) -> [u8; ml_kem_768::EK_LEN] {
         self.ek.clone().into_bytes()
     }
