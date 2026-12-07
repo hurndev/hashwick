@@ -3,12 +3,13 @@ import {
   ArrowLeft,
   LayoutDashboard,
   Loader2,
+  Menu,
   Moon,
-  RefreshCw,
   Search,
   ShoppingBag,
   Sun,
   Wallet,
+  X,
 } from 'lucide-react';
 import { LISTING_CATEGORIES, Listing, STOREFRONT_INFO } from './data/catalog';
 import { computeLiveUsdEstimate, formatRefundWindow } from './lib/format';
@@ -43,6 +44,7 @@ import {
   type HashwickNetwork,
 } from './lib/chainConfig';
 import { HashwickLogo, HashwickMark } from './components/Logo';
+import { ChainSwitcher } from './components/ChainSwitcher';
 import { CatalogPage } from './components/CatalogPage';
 import { AboutPage } from './components/AboutPage';
 import { CreatorPage } from './components/CreatorPage';
@@ -207,6 +209,7 @@ export const App: React.FC = () => {
       : bchWalletConnector.getState(),
   );
   const [walletModalOpen, setWalletModalOpen] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [liveListings, setLiveListings] = useState<Listing[] | null>(null);
   const [liveListingRows, setLiveListingRows] = useState<RemoteSignedListingRow[]>([]);
   const [liveRequests, setLiveRequests] = useState<LivePurchaseRequest[]>([]);
@@ -225,6 +228,12 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     setActiveChain(activeChain, activeNetwork);
+    const networkName = activeChain === 'kaspa' ? 'Kaspa' : 'Bitcoin Cash';
+    const title = `Hashwick - Direct Digital Goods on ${networkName}`;
+    const description = `Direct peer-to-peer digital goods marketplace on ${networkName}, with post-quantum atomic escrow.`;
+    document.title = title;
+    const descMeta = document.querySelector('meta[name="description"]');
+    if (descMeta) descMeta.setAttribute('content', description);
   }, [activeChain, activeNetwork]);
 
   useEffect(() => {
@@ -243,6 +252,7 @@ export const App: React.FC = () => {
   }, [activeChain, activeNetwork]);
 
   const navigate = useCallback((next: AppRoute) => {
+    setMobileMenuOpen(false);
     const nextHash = buildHashUrl(next);
     if (window.location.hash !== nextHash) {
       window.location.hash = nextHash;
@@ -366,8 +376,8 @@ export const App: React.FC = () => {
     <div className="min-h-screen flex flex-col bg-[var(--hw-bg)] text-[var(--hw-ink)] transition-colors duration-200">
       {/* Persistent Top Navigation */}
       <header className="sticky top-0 z-30 border-b border-[var(--hw-border)]/80 bg-[var(--hw-bg)]/90 backdrop-blur-xl">
-        <div className="mx-auto max-w-6xl px-4 sm:px-6 h-16 flex items-center justify-between gap-3 sm:gap-5">
-          <div className="flex items-center gap-4 shrink-0">
+        <div className="mx-auto max-w-6xl px-4 sm:px-6 h-16 flex items-center justify-between gap-2.5 sm:gap-5">
+          <div className="flex items-center gap-2.5 sm:gap-3.5 shrink-0">
             <button
               onClick={() => {
                 setSearchQuery('');
@@ -380,30 +390,15 @@ export const App: React.FC = () => {
               <HashwickLogo />
             </button>
 
-            <button
-              onClick={() => void refreshLiveState()}
-              className="hidden sm:flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm text-[var(--hw-ink-muted)] hover:bg-[var(--hw-surface-subtle)] transition-colors cursor-pointer"
-              title={
-                isLiveBackend && activeBlockHeight !== null
-                  ? `${activeNetwork.toUpperCase()} · Block ${activeBlockHeight} · Click to refresh`
-                  : 'Offline preview · Click to retry the live connection'
-              }
-              aria-label="Refresh network status"
-            >
-              <span
-                className={`h-1.5 w-1.5 rounded-full ${
-                  isLiveBackend
-                    ? 'bg-[var(--hw-verified)]'
-                    : initialLoading
-                      ? 'bg-[var(--hw-accent)] animate-pulse'
-                      : 'bg-[var(--hw-ink-faint)]'
-                }`}
-              />
-              <span className="hidden lg:inline">
-                {initialLoading ? 'Connecting' : isLiveBackend ? activeNetwork : 'Preview'}
-              </span>
-              <RefreshCw className={`h-3 w-3 ${refreshing ? 'animate-spin' : ''}`} />
-            </button>
+            <ChainSwitcher
+              activeChain={activeChain}
+              activeNetwork={activeNetwork}
+              isLiveBackend={isLiveBackend}
+              initialLoading={initialLoading}
+              refreshing={refreshing}
+              activeBlockHeight={activeBlockHeight}
+              onRefresh={() => void refreshLiveState()}
+            />
           </div>
 
           <div className="hidden md:flex items-center flex-1 max-w-sm relative">
@@ -418,7 +413,7 @@ export const App: React.FC = () => {
             />
           </div>
 
-          <nav className="flex items-center gap-1 sm:gap-1.5" aria-label="Main navigation">
+          <nav className="hidden sm:flex items-center gap-1.5" aria-label="Main navigation">
             <button
               onClick={() => navigate({ page: 'purchases' })}
               className={`relative inline-flex items-center gap-1.5 rounded-xl px-2.5 sm:px-3 py-2 text-sm font-medium transition-colors cursor-pointer ${
@@ -497,16 +492,117 @@ export const App: React.FC = () => {
               {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             </button>
           </nav>
+
+          {/* Compact mobile menu toggle so the logo + coin switcher always fit */}
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen((open) => !open)}
+            className="relative sm:hidden inline-flex items-center justify-center rounded-xl p-2 text-[var(--hw-ink-muted)] hover:bg-[var(--hw-surface-subtle)] hover:text-[var(--hw-ink)] transition-colors cursor-pointer"
+            aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
+            aria-expanded={mobileMenuOpen}
+          >
+            {mobileMenuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
+            {!mobileMenuOpen && (activeAttentionSwaps > 0 || pendingManualCount > 0) && (
+              <span className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-[var(--hw-accent)]" />
+            )}
+          </button>
         </div>
+
+        {mobileMenuOpen && (
+          <div className="sm:hidden border-t border-[var(--hw-border)] bg-[var(--hw-surface)] px-4 py-3 space-y-1.5">
+            <button
+              type="button"
+              onClick={() => navigate({ page: 'purchases' })}
+              className={`w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-sm font-medium transition-colors cursor-pointer ${
+                route.page === 'purchases'
+                  ? 'bg-[var(--hw-verified-soft)] text-[var(--hw-verified)]'
+                  : 'text-[var(--hw-ink)] hover:bg-[var(--hw-surface-subtle)]'
+              }`}
+            >
+              <span className="inline-flex items-center gap-2.5">
+                <ShoppingBag className="h-4 w-4" />
+                Purchases
+              </span>
+              {savedSwapsCount > 0 && (
+                <span
+                  className={`inline-flex min-w-5 h-5 items-center justify-center rounded-full px-1.5 text-xs font-bold leading-none ${
+                    activeAttentionSwaps > 0
+                      ? 'bg-[var(--hw-accent)] text-[var(--hw-accent-fg)]'
+                      : 'bg-[var(--hw-surface-subtle)] text-[var(--hw-ink-muted)]'
+                  }`}
+                >
+                  {savedSwapsCount}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                void refreshLiveState(false);
+                navigate({ page: 'seller' });
+              }}
+              className={`w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-sm font-semibold transition-colors cursor-pointer ${
+                route.page === 'seller' || route.page === 'publish'
+                  ? 'bg-[var(--hw-accent)] text-[var(--hw-accent-fg)]'
+                  : 'bg-[var(--hw-accent-soft)] text-[var(--hw-accent)]'
+              }`}
+            >
+              <span className="inline-flex items-center gap-2.5">
+                <LayoutDashboard className="h-4 w-4" />
+                Sell
+              </span>
+              {pendingManualCount > 0 && (
+                <span className="inline-flex min-w-5 h-5 items-center justify-center rounded-full px-1.5 text-xs font-bold bg-[var(--hw-lime)] text-[var(--hw-lime-fg)] leading-none">
+                  {pendingManualCount}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setMobileMenuOpen(false);
+                setWalletModalOpen(true);
+              }}
+              className={`w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-sm font-medium transition-colors cursor-pointer ${
+                connectedWallet
+                  ? 'bg-[var(--hw-verified-soft)] text-[var(--hw-verified)]'
+                  : 'text-[var(--hw-ink)] hover:bg-[var(--hw-surface-subtle)]'
+              }`}
+            >
+              <span className="inline-flex items-center gap-2.5 min-w-0">
+                <Wallet className="h-4 w-4 shrink-0" />
+                <span className="truncate">
+                  {connectedWallet
+                    ? `${connectedWallet.walletName} (${connectedWallet.address.slice(0, 8)}…${connectedWallet.address.slice(-4)})`
+                    : `Connect ${activeChain === 'kaspa' ? 'Kaspa' : 'BCH'} Wallet`}
+                </span>
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setDarkMode(!darkMode);
+                setMobileMenuOpen(false);
+              }}
+              className="w-full flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-medium text-[var(--hw-ink)] hover:bg-[var(--hw-surface-subtle)] transition-colors cursor-pointer"
+            >
+              {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+              {darkMode ? 'Light mode' : 'Dark mode'}
+            </button>
+          </div>
+        )}
       </header>
 
       {isLiveBackend && activeChain === 'bch' && activeNetwork === 'chipnet' && (
-        <div className="lg:hidden border-b border-[var(--hw-warning)]/30 bg-[var(--hw-warning-soft)] px-4 py-2 text-center text-sm font-medium text-[var(--hw-warning)]">
+        <div className="border-b border-[var(--hw-warning)]/30 bg-[var(--hw-warning-soft)] px-4 py-2 text-center text-sm font-medium text-[var(--hw-warning)]">
           Live on BCH Chipnet (testnet) · test funds only
         </div>
       )}
       {isLiveBackend && activeChain === 'kaspa' && activeNetwork !== 'mainnet' && (
-        <div className="lg:hidden border-b border-[var(--hw-warning)]/30 bg-[var(--hw-warning-soft)] px-4 py-2 text-center text-sm font-medium text-[var(--hw-warning)]">
+        <div className="border-b border-[var(--hw-warning)]/30 bg-[var(--hw-warning-soft)] px-4 py-2 text-center text-sm font-medium text-[var(--hw-warning)]">
           Live on Kaspa Testnet-10 · test funds only
         </div>
       )}

@@ -150,3 +150,43 @@ export function isValidChainAddress(
 export function buildPaymentUri(address: string, amountCoins: number): string {
   return `${address}?amount=${amountCoins}`;
 }
+
+export const DEFAULT_CHAIN_STOREFRONT_URLS: Record<HashwickChain, string> = {
+  bch: 'https://hashwick.org',
+  kaspa: 'https://kas.hashwick.org',
+};
+
+/**
+ * Resolve the storefront URL for switching between BCH and Kaspa deployments.
+ *
+ * Precedence:
+ * 1. Explicit `VITE_HASHWICK_BCH_URL` / `VITE_HASHWICK_KASPA_URL` build-time env vars.
+ * 2. When running locally on `localhost` / `127.0.0.1`, pair the standard local dev ports
+ *    (`:5173` BCH ↔ `:5174` Kaspa) or Docker preview ports (`:4173` BCH ↔ `:4183` Kaspa).
+ * 3. Canonical production URLs (`https://hashwick.org` / `https://kas.hashwick.org`).
+ */
+export function getChainStorefrontUrl(
+  chain: HashwickChain,
+  currentLocation?: { protocol?: string; hostname?: string; port?: string },
+): string {
+  const configured =
+    chain === 'kaspa' ? env.VITE_HASHWICK_KASPA_URL : env.VITE_HASHWICK_BCH_URL;
+  const trimmed = configured?.trim();
+  if (trimmed && /^https?:\/\//i.test(trimmed)) return trimmed;
+
+  const loc =
+    currentLocation ?? (typeof window !== 'undefined' ? window.location : undefined);
+  const host = loc?.hostname?.toLowerCase();
+  if (host === 'localhost' || host === '127.0.0.1') {
+    const proto = loc?.protocol === 'https:' ? 'https:' : 'http:';
+    const port = loc?.port ?? '';
+    if (port === '4173' || port === '4183') {
+      return `${proto}//${loc?.hostname}:${chain === 'kaspa' ? '4183' : '4173'}`;
+    }
+    if (port === '5173' || port === '5174') {
+      return `${proto}//${loc?.hostname}:${chain === 'kaspa' ? '5174' : '5173'}`;
+    }
+  }
+
+  return DEFAULT_CHAIN_STOREFRONT_URLS[chain];
+}

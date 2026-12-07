@@ -3,6 +3,7 @@ import { encodeKaspaAddress } from '@hashwick/contracts/browser';
 import {
   chainNetworkBadgeLabel,
   chainTicker,
+  getChainStorefrontUrl,
   getExplorerTxUrl,
   getInstantRefundTimeoutBlocks,
   hoursToRefundBlocks,
@@ -184,5 +185,26 @@ describe('computeEscrowAddressLive on Kaspa', () => {
     expect(first.escrowAddress).toBe(KASPATEST_ESCROW);
     expect(second.escrowAddress).toBe(first.escrowAddress);
     expect(first.buyerPubkeyHex).toBe(params.buyerPubkeyHex);
+  });
+
+  it('resolves canonical BCH and Kaspa storefront URLs for production and local dev', () => {
+    expect(
+      getChainStorefrontUrl('bch', { protocol: 'https:', hostname: 'kas.hashwick.org', port: '' }),
+    ).toBe('https://hashwick.org');
+    expect(
+      getChainStorefrontUrl('kaspa', { protocol: 'https:', hostname: 'hashwick.org', port: '' }),
+    ).toBe('https://kas.hashwick.org');
+    expect(
+      getChainStorefrontUrl('bch', { protocol: 'http:', hostname: '127.0.0.1', port: '5174' }),
+    ).toBe('http://127.0.0.1:5173');
+    expect(
+      getChainStorefrontUrl('kaspa', { protocol: 'http:', hostname: '127.0.0.1', port: '5173' }),
+    ).toBe('http://127.0.0.1:5174');
+    expect(
+      getChainStorefrontUrl('kaspa', { protocol: 'http:', hostname: 'localhost', port: '4173' }),
+    ).toBe('http://localhost:4183');
+    expect(
+      getChainStorefrontUrl('bch', { protocol: 'http:', hostname: 'localhost', port: '4183' }),
+    ).toBe('http://localhost:4173');
   });
 });

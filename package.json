@@ -8,8 +8,10 @@
   "scripts": {
     "dev": "npm run dev --workspace=apps/web",
     "dev:chipnet": "node apps/seller-daemon/dist/chipnet-live-server.js",
+    "dev:bch:indexer": "HASHWICK_CHAIN=bch HASHWICK_NETWORK=chipnet HASHWICK_INDEXER_PORT=4787 HASHWICK_DATA_DIR=./data/bch-chipnet-dev HASHWICK_ADMIN_TOKEN=local-bch-chipnet-dev-admin-token-9f8e7d6c node apps/indexer/dist/cli.js",
+    "dev:bch:web": "VITE_HASHWICK_CHAIN=bch VITE_HASHWICK_NETWORK=chipnet VITE_HASHWICK_INDEXER_URL=http://127.0.0.1:4787 VITE_HASHWICK_BCH_URL=http://127.0.0.1:5173 VITE_HASHWICK_KASPA_URL=http://127.0.0.1:5174 VITE_HASHWICK_WALLET_URL= npm run dev --workspace=apps/web -- --host 127.0.0.1 --port 5173",
     "dev:kaspa:indexer": "HASHWICK_CHAIN=kaspa HASHWICK_NETWORK=testnet-10 HASHWICK_INDEXER_PORT=4797 HASHWICK_DATA_DIR=./data/kaspa-tn10-dev HASHWICK_FEE_POLICY=free HASHWICK_ADMIN_TOKEN=local-kaspa-tn10-dev-admin-token-9f8e7d6c node apps/indexer/dist/cli.js",
-    "dev:kaspa:web": "VITE_HASHWICK_CHAIN=kaspa VITE_HASHWICK_NETWORK=testnet-10 VITE_HASHWICK_INDEXER_URL=http://127.0.0.1:4797 VITE_HASHWICK_WALLET_URL= npm run dev --workspace=apps/web -- --host 127.0.0.1 --port 5174",
+    "dev:kaspa:web": "VITE_HASHWICK_CHAIN=kaspa VITE_HASHWICK_NETWORK=testnet-10 VITE_HASHWICK_INDEXER_URL=http://127.0.0.1:4797 VITE_HASHWICK_BCH_URL=http://127.0.0.1:5173 VITE_HASHWICK_KASPA_URL=http://127.0.0.1:5174 VITE_HASHWICK_WALLET_URL= npm run dev --workspace=apps/web -- --host 127.0.0.1 --port 5174",
     "build:rust": "cargo build --release -p hashwick-cli && cargo build --release --target wasm32-unknown-unknown -p hashwick-wasm && cp target/wasm32-unknown-unknown/release/hashwick_wasm.wasm apps/web/public/hashwick.wasm",
     "build": "npm run build --workspace=packages/protocol && npm run build --workspace=packages/contracts && npm run build --workspace=apps/indexer && npm run build --workspace=apps/seller-daemon && npm run build --workspace=apps/web",
     "test:rust": "cargo test --release",

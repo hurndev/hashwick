@@ -4,6 +4,8 @@ services:
       context: .
       args:
         VITE_HASHWICK_INDEXER_URL: ${VITE_HASHWICK_INDEXER_URL:-http://localhost:4787}
+        VITE_HASHWICK_BCH_URL: ${VITE_HASHWICK_BCH_URL:-}
+        VITE_HASHWICK_KASPA_URL: ${VITE_HASHWICK_KASPA_URL:-}
         VITE_HASHWICK_WALLET_URL: ${VITE_HASHWICK_WALLET_URL:-}
         VITE_WC_PROJECT_ID: ${VITE_WC_PROJECT_ID:-}
     command: ["node", "apps/indexer/dist/cli.js"]
@@ -54,6 +56,8 @@ services:
       context: .
       args:
         VITE_HASHWICK_INDEXER_URL: ${VITE_HASHWICK_INDEXER_URL:-http://localhost:4787}
+        VITE_HASHWICK_BCH_URL: ${VITE_HASHWICK_BCH_URL:-}
+        VITE_HASHWICK_KASPA_URL: ${VITE_HASHWICK_KASPA_URL:-}
         VITE_HASHWICK_WALLET_URL: ${VITE_HASHWICK_WALLET_URL:-}
         VITE_WC_PROJECT_ID: ${VITE_WC_PROJECT_ID:-}
     command: ["npm", "run", "preview", "--workspace=apps/web", "--", "--host", "0.0.0.0", "--port", "4173"]
@@ -72,6 +76,8 @@ services:
         VITE_HASHWICK_CHAIN: kaspa
         VITE_HASHWICK_NETWORK: ${HASHWICK_KASPA_NETWORK:-testnet-10}
         VITE_HASHWICK_INDEXER_URL: ${VITE_HASHWICK_KASPA_INDEXER_URL:-http://localhost:4797}
+        VITE_HASHWICK_BCH_URL: ${VITE_HASHWICK_BCH_URL:-}
+        VITE_HASHWICK_KASPA_URL: ${VITE_HASHWICK_KASPA_URL:-}
         VITE_HASHWICK_WALLET_URL: ""
     command: ["node", "apps/indexer/dist/cli.js"]
     environment:
@@ -127,6 +133,8 @@ services:
         VITE_HASHWICK_CHAIN: kaspa
         VITE_HASHWICK_NETWORK: ${HASHWICK_KASPA_NETWORK:-testnet-10}
         VITE_HASHWICK_INDEXER_URL: ${VITE_HASHWICK_KASPA_INDEXER_URL:-http://localhost:4797}
+        VITE_HASHWICK_BCH_URL: ${VITE_HASHWICK_BCH_URL:-}
+        VITE_HASHWICK_KASPA_URL: ${VITE_HASHWICK_KASPA_URL:-}
         VITE_HASHWICK_WALLET_URL: ""
     command: ["npm", "run", "preview", "--workspace=apps/web", "--", "--host", "0.0.0.0", "--port", "4173"]
     ports:
