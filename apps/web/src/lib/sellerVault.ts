@@ -795,9 +795,7 @@ export async function signNostrAttestationWithNip07(vault: SellerVault): Promise
   attestation: BrowserNostrAttestation;
 }> {
   if (typeof window === 'undefined' || !window.nostr?.signEvent) {
-    throw new Error(
-      'No NIP-07 Nostr extension detected (install Alby or nos2x, or paste a signed NIP-01 JSON event manually).',
-    );
+    throw new Error('No NIP-07 Nostr extension detected (install Alby or nos2x).');
   }
   const unsigned = {
     kind: 30078,
@@ -825,59 +823,6 @@ export async function signNostrAttestationWithNip07(vault: SellerVault): Promise
     tags: signed.tags,
     content: signed.content,
     sig: signed.sig.toLowerCase(),
-  };
-  const npub = encodeNpubBrowser(attestation.pubkey);
-  const updated = saveSellerVault({
-    ...vault,
-    nostrNpub: npub,
-    nostrAttestation: attestation,
-  });
-  return { vault: updated, npub, attestation };
-}
-
-/** Validate structure of a manually pasted NIP-01 attestation JSON event and store it in the vault. */
-export function saveManualNostrAttestation(
-  vault: SellerVault,
-  rawJson: string,
-): { vault: SellerVault; npub: string; attestation: BrowserNostrAttestation } {
-  const parsed = JSON.parse(rawJson) as Partial<BrowserNostrAttestation>;
-  if (
-    !parsed ||
-    typeof parsed.id !== 'string' ||
-    typeof parsed.pubkey !== 'string' ||
-    typeof parsed.sig !== 'string' ||
-    typeof parsed.created_at !== 'number' ||
-    typeof parsed.kind !== 'number' ||
-    !Array.isArray(parsed.tags) ||
-    typeof parsed.content !== 'string'
-  ) {
-    throw new Error('Invalid NIP-01 JSON event (expected id, pubkey, created_at, kind, tags, content, sig).');
-  }
-  if (
-    !/^[0-9a-f]{64}$/i.test(parsed.id) ||
-    !/^[0-9a-f]{64}$/i.test(parsed.pubkey) ||
-    !/^[0-9a-f]{128}$/i.test(parsed.sig)
-  ) {
-    throw new Error('Malformed Nostr event id, pubkey, or BIP-340 signature hex.');
-  }
-  const creatorId = vault.identity.creator_id;
-  const hasTagBinding = parsed.tags.some(
-    (t) => Array.isArray(t) && t[0] === 'hashwick' && t[1] === creatorId,
-  );
-  const hasContentBinding = parsed.content.includes(creatorId);
-  if (!hasTagBinding && !hasContentBinding) {
-    throw new Error(
-      `This Nostr event does not bind your Hashwick creator ID (${creatorId}). Include it in content or a ["hashwick", "${creatorId}"] tag.`,
-    );
-  }
-  const attestation: BrowserNostrAttestation = {
-    id: parsed.id.toLowerCase(),
-    pubkey: parsed.pubkey.toLowerCase(),
-    created_at: parsed.created_at,
-    kind: parsed.kind,
-    tags: parsed.tags,
-    content: parsed.content,
-    sig: parsed.sig.toLowerCase(),
   };
   const npub = encodeNpubBrowser(attestation.pubkey);
   const updated = saveSellerVault({

@@ -39,7 +39,6 @@ import {
   normalizeDomainInput,
   prepareListingRevisionFromBrowserVault,
   restoreSellerVaultFromPhrase,
-  saveManualNostrAttestation,
   saveSellerVault,
   sellerPayoutDisplayValue,
   signNostrAttestationWithNip07,
@@ -269,7 +268,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
       setCreatorNameDraft(created.creatorName);
       setVaultSettingsOpen(true);
       setStatusMessage(
-        'Seller identity created. Open Recovery phrase in Settings & Backup to save your 24 words.',
+        'Seller identity created. Open View Recovery Phrase in Settings & Backup to save your 24 words.',
       );
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err));
@@ -453,22 +452,6 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
     }
   };
 
-  const handleSaveManualNostrJson = (rawJson: string) => {
-    if (!browserVault) return;
-    setErrorMessage(null);
-    setStatusMessage(null);
-    try {
-      const result = saveManualNostrAttestation(browserVault, rawJson);
-      setBrowserVault(result.vault);
-      setNostrNpubDraft(result.npub);
-      setStatusMessage(
-        `Attached signed NIP-01 attestation for ${result.npub}. Click Save Changes to verify it storefront-wide.`,
-      );
-    } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : String(err));
-    }
-  };
-
   const handleDomainChange = (value: string) => {
     setDomainDraft(value);
     setDomainVerification(null);
@@ -647,7 +630,6 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
         onDomainChange={handleDomainChange}
         onNostrNpubChange={setNostrNpubDraft}
         onSignNostrNip07={() => void handleSignNostrNip07()}
-        onSaveManualNostrJson={handleSaveManualNostrJson}
         onCreatorLinkUrlChange={setCreatorLinkUrlDraft}
         onSaveProfile={handleSaveVaultProfile}
         onCheckDomain={() => void handleCheckDomain()}

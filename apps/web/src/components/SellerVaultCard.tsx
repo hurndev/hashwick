@@ -89,7 +89,6 @@ interface SellerVaultCardProps {
   onDomainChange: (value: string) => void;
   onNostrNpubChange: (value: string) => void;
   onSignNostrNip07: () => void;
-  onSaveManualNostrJson: (rawJson: string) => void;
   onCreatorLinkUrlChange: (value: string) => void;
   onSaveProfile: (event: React.FormEvent) => void;
   onCheckDomain: () => void;
@@ -123,15 +122,12 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
   onDomainChange,
   onNostrNpubChange,
   onSignNostrNip07,
-  onSaveManualNostrJson,
   onCreatorLinkUrlChange,
   onSaveProfile,
   onCheckDomain,
   onRestoreFromPhrase,
   onResetWithNewPhrase,
 }) => {
-  const [manualNostrOpen, setManualNostrOpen] = React.useState(false);
-  const [manualNostrDraft, setManualNostrDraft] = React.useState('');
   const [activeDrawer, setActiveDrawer] = React.useState<'phrase' | 'restore' | 'server' | null>(
     null,
   );
@@ -395,11 +391,11 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
                     placeholder="xpub... / tpub... (recommended) or bchtest:q..."
                     className="w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface)] px-3.5 py-2.5 font-mono-code text-sm text-[var(--hw-ink)] focus:outline-none focus:border-[var(--hw-accent)]"
                   />
-                  <p className="text-sm text-[var(--hw-ink-faint)]">
-                    {isValidHdXpub(payoutDraft)
-                      ? 'A fresh address will be used for every sale.'
-                      : 'Use an xpub or tpub for a fresh address per sale. Never shown publicly.'}
-                  </p>
+                  {isValidHdXpub(payoutDraft) && (
+                    <p className="text-sm text-[var(--hw-ink-faint)]">
+                      A fresh address will be used for every sale.
+                    </p>
+                  )}
                 </div>
               </div>
 
@@ -451,11 +447,7 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
                   <p className="text-sm text-[var(--hw-warning)]">
                     Enter a valid domain such as example.com (no path or port).
                   </p>
-                ) : (
-                  <p className="text-sm text-[var(--hw-ink-faint)]">
-                    Optional. Adds a verified-domain badge once the DNS TXT record matches.
-                  </p>
-                )}
+                ) : null}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -498,38 +490,6 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
                       Sign with extension
                     </button>
                   </div>
-                  <div className="flex justify-end text-sm">
-                    <button
-                      type="button"
-                      onClick={() => setManualNostrOpen((open) => !open)}
-                      className="text-[var(--hw-accent)] hover:underline cursor-pointer"
-                    >
-                      {manualNostrOpen ? 'Hide JSON' : 'Paste NIP-01 JSON'}
-                    </button>
-                  </div>
-                  {manualNostrOpen && (
-                    <div className="space-y-2 pt-1">
-                      <textarea
-                        rows={3}
-                        value={manualNostrDraft}
-                        onChange={(e) => setManualNostrDraft(e.target.value)}
-                        placeholder={`Paste signed NIP-01 JSON containing ["hashwick", "${browserVault.identity.creator_id}"]`}
-                        className="hw-input w-full rounded-xl px-3 py-2 font-mono-code text-sm"
-                      />
-                      <button
-                        type="button"
-                        disabled={!manualNostrDraft.trim()}
-                        onClick={() => {
-                          onSaveManualNostrJson(manualNostrDraft);
-                          setManualNostrDraft('');
-                          setManualNostrOpen(false);
-                        }}
-                        className="rounded-lg border border-[var(--hw-border-strong)] bg-[var(--hw-surface)] px-3 py-1.5 text-sm font-semibold text-[var(--hw-ink)] hover:border-[var(--hw-accent)] disabled:opacity-50 cursor-pointer"
-                      >
-                        Save signed JSON
-                      </button>
-                    </div>
-                  )}
                 </div>
 
                 <div className="space-y-1.5">
@@ -557,9 +517,6 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
                   placeholder="bitcoincash:q... or bchtest:q..."
                   className="hw-input w-full rounded-xl px-3.5 py-2.5 font-mono-code text-sm"
                 />
-                <p className="text-sm text-[var(--hw-ink-faint)]">
-                  Shown on your creator page for direct tips. Kept separate from your private sale payouts.
-                </p>
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[var(--hw-border)]">
@@ -575,7 +532,7 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
                     aria-expanded={activeDrawer === 'phrase'}
                   >
                     <KeyRound className="h-3.5 w-3.5" />
-                    Recovery phrase
+                    View Recovery Phrase
                   </button>
                   <button
                     type="button"
@@ -610,19 +567,14 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
                   </button>
                 </div>
 
-                <div className="flex items-center gap-3">
-                  <span className="hidden sm:inline text-sm text-[var(--hw-ink-faint)]">
-                    Updates every listing.
-                  </span>
-                  <button
-                    type="submit"
-                    disabled={profileSaving}
-                    className="inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-60 cursor-pointer"
-                  >
-                    {profileSaving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                    {profileSaving ? 'Saving…' : 'Save Changes'}
-                  </button>
-                </div>
+                <button
+                  type="submit"
+                  disabled={profileSaving}
+                  className="inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-60 cursor-pointer"
+                >
+                  {profileSaving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  {profileSaving ? 'Saving…' : 'Save Changes'}
+                </button>
               </div>
 
               {activeDrawer === 'phrase' && (
