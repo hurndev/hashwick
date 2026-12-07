@@ -461,6 +461,12 @@ export const App: React.FC = () => {
         </div>
       </header>
 
+      {isLiveBackend && activeNetwork === 'chipnet' && (
+        <div className="lg:hidden border-b border-[var(--hw-warning)]/30 bg-[var(--hw-warning-soft)] px-4 py-2 text-center text-sm font-medium text-[var(--hw-warning)]">
+          Live on BCH Chipnet (testnet) · test funds only
+        </div>
+      )}
+
       {/* Main Full-Page Router Content */}
       <main className="flex-1 mx-auto w-full max-w-6xl px-4 sm:px-6 py-7 sm:py-10">
         {liveError && (
