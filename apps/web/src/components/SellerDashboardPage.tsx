@@ -99,6 +99,9 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
   const [creatorNameDraft, setCreatorNameDraft] = useState(
     () => loadSellerVault()?.creatorName || '',
   );
+  const [tipAddressDraft, setTipAddressDraft] = useState(
+    () => loadSellerVault()?.tipAddress || '',
+  );
   const [domainDraft, setDomainDraft] = useState(() => loadSellerVault()?.verifiedDomain || '');
   const [nostrNpubDraft, setNostrNpubDraft] = useState(() => loadSellerVault()?.nostrNpub || '');
   const [creatorLinkUrlDraft, setCreatorLinkUrlDraft] = useState(
@@ -286,6 +289,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
     const updated = updateSellerVaultProfile({
       creatorName: creatorNameDraft,
       payoutAddress: payoutDraft,
+      tipAddress: tipAddressDraft,
       nostrNpub: nostrNpubDraft.trim(),
       creatorLinks,
     });
@@ -302,6 +306,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
       const imported = importSellerVaultJson(await file.text());
       setBrowserVault(imported);
       setPayoutDraft(sellerPayoutDisplayValue(imported));
+      setTipAddressDraft(imported.tipAddress || '');
       setCreatorNameDraft(imported.creatorName);
       setStatusMessage(
         `Imported Browser Seller Vault (${imported.identity.creator_id}) with ${Object.keys(imported.catalog).length} listing(s).`,
@@ -477,6 +482,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
         vaultInitBusy={vaultInitBusy}
         creatorNameDraft={creatorNameDraft}
         payoutDraft={payoutDraft}
+        tipAddressDraft={tipAddressDraft}
         domainDraft={domainDraft}
         nostrNpubDraft={nostrNpubDraft}
         nostrBusy={nostrBusy}
@@ -490,6 +496,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
         onCreateVault={() => void handleCreateBrowserVault()}
         onCreatorNameChange={setCreatorNameDraft}
         onPayoutChange={setPayoutDraft}
+        onTipAddressChange={setTipAddressDraft}
         onDomainChange={setDomainDraft}
         onNostrNpubChange={setNostrNpubDraft}
         onSignNostrNip07={() => void handleSignNostrNip07()}
@@ -783,14 +790,36 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                           {b.fulfillment.mode === 'next-block' ? '1-conf' : '0-conf'}
                         </div>
                         {b.randomSampling && (
-                          <div className={`text-sm ${randomSampleState?.phase === 'error' ? 'text-[var(--hw-warning)]' : 'text-[var(--hw-verified)]'}`}>
-                            {row.randomSamplingStatus === 'ready' || randomSampleState?.phase === 'ready'
-                              ? `${row.randomSampleRevealedCount ?? b.randomSampling.sampleCount} random samples verified`
-                              : randomSampleState?.phase === 'working'
-                                ? 'Generating selected ZK proofs…'
+                          <div
+                            className={`inline-flex items-center gap-1.5 text-sm font-medium ${
+                              row.randomSamplingStatus === 'ready' || randomSampleState?.phase === 'ready'
+                                ? 'text-[var(--hw-verified)]'
                                 : randomSampleState?.phase === 'error'
-                                  ? randomSampleState.message
-                                  : 'Random samples publish after the anchor confirms'}
+                                  ? 'text-[var(--hw-warning)]'
+                                  : 'text-[var(--hw-ink-muted)]'
+                            }`}
+                          >
+                            {row.randomSamplingStatus === 'ready' || randomSampleState?.phase === 'ready' ? (
+                              <>
+                                <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                                {row.randomSampleRevealedCount ?? b.randomSampling.sampleCount} random samples live
+                              </>
+                            ) : randomSampleState?.phase === 'working' ? (
+                              <>
+                                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--hw-verified)]" />
+                                Waiting to publish random samples…
+                              </>
+                            ) : randomSampleState?.phase === 'error' ? (
+                              <>
+                                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                                {randomSampleState.message}
+                              </>
+                            ) : (
+                              <>
+                                <Hourglass className="h-3.5 w-3.5 shrink-0 text-[var(--hw-accent)]" />
+                                Random samples pending next block
+                              </>
+                            )}
                           </div>
                         )}
                       </button>

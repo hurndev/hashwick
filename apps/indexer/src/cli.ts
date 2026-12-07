@@ -12,9 +12,28 @@ const provider = new ElectrumNetworkProvider(
   electrumHost ? { hostname: electrumHost } : {},
 );
 
-const adminToken = process.env.HASHWICK_ADMIN_TOKEN ?? 'dev-admin-token';
+const adminTokenEnv = process.env.HASHWICK_ADMIN_TOKEN;
+const INSECURE_ADMIN_TOKENS = new Set([
+  'dev-admin-token',
+  'change-me-admin',
+  'change-me-to-a-strong-random-secret',
+]);
+if (
+  process.env.NODE_ENV === 'production' &&
+  (!adminTokenEnv || INSECURE_ADMIN_TOKENS.has(adminTokenEnv))
+) {
+  console.error(
+    '[hashwick-indexer] Refusing to start in production with a missing or insecure HASHWICK_ADMIN_TOKEN. Set a strong random secret.',
+  );
+  process.exit(1);
+}
+
+const adminToken = adminTokenEnv ?? 'dev-admin-token';
 const maxUploadBytes = Number(
   process.env.HASHWICK_MAX_UPLOAD_BYTES ?? 2 * 1024 * 1024 * 1024,
+);
+const maxTotalBlobBytes = Number(
+  process.env.HASHWICK_MAX_TOTAL_BLOB_BYTES ?? 0,
 );
 const requestRatePerMinute = Number(
   process.env.HASHWICK_REQUEST_RATE_PER_MINUTE ?? 30,
@@ -39,6 +58,9 @@ const running = await startIndexerServer(
     provider,
     host,
     ...(Number.isFinite(maxUploadBytes) && maxUploadBytes > 0 ? { maxUploadBytes } : {}),
+    ...(Number.isFinite(maxTotalBlobBytes) && maxTotalBlobBytes > 0
+      ? { maxTotalBlobBytes }
+      : {}),
     ...(Number.isFinite(requestRatePerMinute) && requestRatePerMinute > 0
       ? { requestRatePerMinute }
       : {}),

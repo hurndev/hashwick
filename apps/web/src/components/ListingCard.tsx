@@ -36,7 +36,7 @@ export const ListingCard: React.FC<ListingCardProps> = ({
     >
       <div className="relative aspect-[16/10] overflow-hidden border-b border-[var(--hw-border)]">
         <CoverArt
-          variant={listing.coverVariant}
+          category={listing.category}
           imageUrl={listing.cover?.url ?? null}
           altText={`${listing.title} cover art`}
           className="w-full h-full group-hover:scale-[1.03] transition-transform duration-500"

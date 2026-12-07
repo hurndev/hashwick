@@ -18,7 +18,7 @@ const TRANSITIONS: Record<CheckoutStage, ReadonlySet<CheckoutStage>> = {
   negotiating: new Set(['requested', 'funding', 'offer-expired', 'browse']),
   'offer-expired': new Set(['negotiating', 'browse']),
   requested: new Set(['funding', 'offer-expired', 'browse']),
-  funding: new Set(['settling', 'waiting_confirm', 'offer-expired', 'browse']),
+  funding: new Set(['settling', 'waiting_confirm', 'offer-expired', 'refunded', 'browse']),
   settling: new Set(['waiting_confirm', 'unlocked', 'refunded', 'browse']),
   waiting_confirm: new Set(['settling', 'unlocked', 'refunded', 'browse']),
   unlocked: new Set(['negotiating', 'refunded', 'browse']),

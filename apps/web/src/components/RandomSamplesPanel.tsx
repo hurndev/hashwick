@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { CheckCircle2, Clock3, Download, Loader2, ShieldCheck, Shuffle } from 'lucide-react';
+import { CheckCircle2, Clock3, Loader2, ShieldCheck, Shuffle } from 'lucide-react';
 import type { Listing } from '../data/catalog';
-import { formatFileSize } from '../lib/format';
 import {
   INDEXER_URL,
   fetchBlobWithMirrorsAndResume,
@@ -9,24 +8,14 @@ import {
   type LiveRandomSampleResponse,
 } from '../lib/liveApi';
 import {
+  assignSliceFileGroups,
   extractSafeReadableBlocks,
   guessPreviewMimeType,
   selectRandomSampleSlicesBrowser,
 } from '../lib/randomSampling';
 import { canonicalJson } from '../lib/sellerVault';
 import { bytesToHex, computeItemTag16Hex, wasmCrypto } from '../lib/wasmCrypto';
-
-interface VerifiedRandomSample {
-  artifactId: string;
-  title: string;
-  mimeType: string;
-  filename: string;
-  sizeBytes: number;
-  text?: ReturnType<typeof extractSafeReadableBlocks>;
-  plainText?: string;
-  objectUrl?: string;
-  downloadUrl?: string;
-}
+import { SamplePreviewList, type RenderableRandomSample } from './SamplePreviewList';
 
 export const RandomSamplesPanel: React.FC<{ listing: Listing }> = ({ listing }) => {
   const spec = listing.randomSampling;
@@ -34,7 +23,7 @@ export const RandomSamplesPanel: React.FC<{ listing: Listing }> = ({ listing }) 
   const [loading, setLoading] = useState(false);
   const [working, setWorking] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [samples, setSamples] = useState<VerifiedRandomSample[]>([]);
+  const [samples, setSamples] = useState<RenderableRandomSample[]>([]);
   const objectUrls = useRef<string[]>([]);
 
   const load = async () => {
@@ -89,22 +78,27 @@ export const RandomSamplesPanel: React.FC<{ listing: Listing }> = ({ listing }) 
         throw new Error('The random sample set has an invalid creator signature.');
       }
 
+      const fileGroups = assignSliceFileGroups(spec.sliceArtifactIds, spec.fileStatuses);
       const selected = selectRandomSampleSlicesBrowser({
         anchorBlockHash: anchorBlock.anchorBlockHash,
         listingId: listing.id,
-        slices: spec.sliceArtifactIds.map((id) => {
+        slices: spec.sliceArtifactIds.map((id, idx) => {
           const artifact = listing.artifacts?.find((item) => item.id === id);
           if (!artifact) throw new Error(`Committed slice ${id} is missing.`);
-          return { id, plaintextSizeBytes: artifact.plaintextSizeBytes };
+          return {
+            id,
+            plaintextSizeBytes: artifact.plaintextSizeBytes,
+            fileGroup: fileGroups[idx],
+          };
         }),
         sampleCount: spec.sampleCount,
-        spoilerWindowPercent: spec.spoilerWindowPercent,
+        selectionMode: spec.selectionMode,
       });
       if (sampleSet.body.samples.length !== selected.length) {
         throw new Error(`Expected ${selected.length} random samples, received ${sampleSet.body.samples.length}.`);
       }
 
-      const verified: VerifiedRandomSample[] = [];
+      const verified: RenderableRandomSample[] = [];
       for (let index = 0; index < selected.length; index += 1) {
         const expected = selected[index];
         const sample = sampleSet.body.samples[index];
@@ -149,13 +143,18 @@ export const RandomSamplesPanel: React.FC<{ listing: Listing }> = ({ listing }) 
         const previewBlob = new Blob([plainBytes], { type: mimeType });
         let objectUrl: string | undefined;
         let downloadUrl: string | undefined;
-        let text: VerifiedRandomSample['text'];
+        let text: RenderableRandomSample['text'];
         let plainText: string | undefined;
         if (mimeType === 'text/html') {
           text = extractSafeReadableBlocks(new TextDecoder('utf-8').decode(plainBytes));
         } else if (mimeType === 'text/plain') {
           plainText = new TextDecoder('utf-8').decode(plainBytes);
-        } else if (mimeType.startsWith('image/')) {
+        } else if (
+          mimeType.startsWith('image/') ||
+          mimeType.startsWith('audio/') ||
+          mimeType.startsWith('video/') ||
+          mimeType === 'application/pdf'
+        ) {
           objectUrl = URL.createObjectURL(previewBlob);
           objectUrls.current.push(objectUrl);
         } else {
@@ -193,9 +192,13 @@ export const RandomSamplesPanel: React.FC<{ listing: Listing }> = ({ listing }) 
   const scopeLabel =
     spec.containerFormat === 'bundle'
       ? spec.originalFilename.endsWith('.zip')
-        ? 'the committed files'
+        ? 'the compatible files'
         : spec.originalFilename
       : spec.originalFilename;
+
+  const unsupportedFiles = (spec.fileStatuses ?? []).filter(
+    (f) => !f.sampled && f.kind === 'unsupported',
+  );
 
   return (
     <section className="rounded-2xl border border-[var(--hw-verified)]/30 bg-[var(--hw-verified-soft)]/20 p-5 space-y-4">
@@ -203,26 +206,37 @@ export const RandomSamplesPanel: React.FC<{ listing: Listing }> = ({ listing }) 
         <div className="space-y-1">
           <h3 className="flex items-center gap-2 text-sm font-semibold uppercase tracking-[0.08em] text-[var(--hw-verified)]">
             <Shuffle className="h-4 w-4" />
-            Block-hash random samples
+            Random samples
           </h3>
           <p className="text-sm text-[var(--hw-ink-muted)]">
-            {spec.sampleCount} slices selected from the first {spec.spoilerWindowPercent}% of {scopeLabel} by the confirmed BCH anchor block—not by the seller.
+            {spec.sampleCount} {spec.sampleCount === 1 ? 'sample' : 'samples'} selected from {scopeLabel}
           </p>
         </div>
-        <span className="text-sm text-[var(--hw-ink-faint)]">
-          {status === 'ready'
-            ? `${response?.sampleSet?.body.samples.length ?? 0} proofs published`
-            : status === 'awaiting_reveal'
+        {status !== 'ready' && (
+          <span className="text-sm text-[var(--hw-ink-faint)]">
+            {status === 'awaiting_reveal'
               ? 'Block confirmed · waiting for seller proofs'
               : 'Waiting for anchor confirmation'}
-        </span>
+          </span>
+        )}
       </div>
 
       {response?.anchorBlock.anchorBlockHash && (
-        <div className="font-mono-code text-sm break-all text-[var(--hw-ink-faint)]">
-          Block {response.anchorBlock.anchorBlockHeight} · {response.anchorBlock.anchorBlockHash}
+        <div className="text-sm text-[var(--hw-ink-faint)] break-all">
+          Randomness derived from{' '}
+          {response.anchorBlock.anchorBlockHeight !== null
+            ? `Block ${response.anchorBlock.anchorBlockHeight}`
+            : 'block'}{' '}
+          (<span className="font-mono-code">{response.anchorBlock.anchorBlockHash}</span>)
         </div>
       )}
+
+      {unsupportedFiles.length > 0 && (
+        <p className="text-sm text-[var(--hw-ink-faint)]">
+          Excluded: {unsupportedFiles.map((f) => f.filename).join(', ')}
+        </p>
+      )}
+
       {error && <p className="text-sm text-[var(--hw-warning)]">{error}</p>}
 
       {samples.length === 0 ? (
@@ -236,7 +250,7 @@ export const RandomSamplesPanel: React.FC<{ listing: Listing }> = ({ listing }) 
           {working
             ? 'Verifying selection, signatures & ZK proofs…'
             : status === 'ready'
-              ? 'Verify & read random samples'
+              ? 'Verify & view random samples'
               : status === 'awaiting_reveal'
                 ? 'Proofs not published yet'
                 : 'Samples chosen after confirmation'}
@@ -247,41 +261,7 @@ export const RandomSamplesPanel: React.FC<{ listing: Listing }> = ({ listing }) 
             <CheckCircle2 className="h-4 w-4" />
             Signature, block-hash selection, ZK proofs and plaintext hashes verified locally
           </div>
-          {samples.map((sample) => (
-            <article key={sample.artifactId} className="rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] p-4 space-y-3">
-              <div className="text-sm font-semibold text-[var(--hw-ink)]">{sample.title}</div>
-              {sample.text && (
-                <div className="max-h-80 overflow-auto space-y-2 text-sm leading-relaxed text-[var(--hw-ink-muted)]">
-                  {sample.text.map((block, index) => block.kind === 'heading' ? (
-                    <h4 key={index} className="text-base font-semibold text-[var(--hw-ink)]">{block.text}</h4>
-                  ) : (
-                    <p key={index} className={block.kind === 'quote' ? 'border-l-2 border-[var(--hw-border-strong)] pl-3 italic' : ''}>{block.text}</p>
-                  ))}
-                </div>
-              )}
-              {sample.plainText && (
-                <pre className="max-h-80 overflow-auto whitespace-pre-wrap rounded-lg border border-[var(--hw-border)] bg-[var(--hw-surface)] p-3 font-mono-code text-sm text-[var(--hw-ink-muted)]">
-                  {sample.plainText}
-                </pre>
-              )}
-              {sample.objectUrl && <img src={sample.objectUrl} alt={sample.title} className="max-h-[36rem] rounded-lg border border-[var(--hw-border)]" />}
-              {sample.downloadUrl && (
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--hw-border)] bg-[var(--hw-surface)] px-3.5 py-2.5">
-                  <span className="text-sm text-[var(--hw-ink-muted)]">
-                    Binary sample · {formatFileSize(sample.sizeBytes)} · block-hash selected
-                  </span>
-                  <a
-                    href={sample.downloadUrl}
-                    download={sample.filename}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--hw-border-strong)] bg-[var(--hw-bg)] px-3 py-1.5 text-sm font-semibold text-[var(--hw-ink)] hover:border-[var(--hw-accent)]"
-                  >
-                    <Download className="h-3.5 w-3.5 text-[var(--hw-accent)]" />
-                    Save sample
-                  </a>
-                </div>
-              )}
-            </article>
-          ))}
+          <SamplePreviewList samples={samples} />
         </div>
       )}
     </section>

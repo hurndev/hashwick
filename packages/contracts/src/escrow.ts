@@ -13,31 +13,74 @@ import {
   type SpendableUtxo,
 } from 'cashscript';
 import artifactJson from './artifacts/HashLockEscrow.json' with { type: 'json' };
+import {
+  MAX_ESCROW_CLAIM_INPUTS,
+  pkhHexToCashAddress,
+  type BrowserBchNetwork,
+} from './browser.js';
 import { toBytes } from './wallet.js';
 
 export const HASH_LOCK_ESCROW_ARTIFACT = artifactJson as Artifact;
+
+// Internal backwards-compatibility fallback for legacy 4-arg escrows lacking priceSats/buyerChangePkh.
+const LEGACY_4ARG_ESCROW_ARTIFACT: Artifact = {
+  contractName: 'HashLockEscrow',
+  constructorInputs: [
+    { name: 'buyerPk', type: 'pubkey' },
+    { name: 'sellerPk', type: 'pubkey' },
+    { name: 'hashLock', type: 'bytes32' },
+    { name: 'refundTimeout', type: 'int' },
+  ],
+  abi: [
+    {
+      name: 'claim',
+      inputs: [
+        { name: 'sellerSig', type: 'sig' },
+        { name: 'preimage', type: 'bytes32' },
+      ],
+    },
+    {
+      name: 'refund',
+      inputs: [{ name: 'buyerSig', type: 'sig' }],
+    },
+  ],
+  bytecode:
+    'OP_4 OP_PICK OP_0 OP_NUMEQUAL OP_IF OP_6 OP_ROLL OP_SIZE 20 OP_EQUALVERIFY OP_SHA256 OP_3 OP_ROLL OP_EQUALVERIFY OP_4 OP_ROLL OP_ROT OP_CHECKSIG OP_NIP OP_NIP OP_NIP OP_ELSE OP_4 OP_ROLL OP_1 OP_NUMEQUALVERIFY OP_3 OP_ROLL OP_CHECKSEQUENCEVERIFY OP_DROP OP_3 OP_ROLL OP_SWAP OP_CHECKSIG OP_NIP OP_NIP OP_ENDIF',
+  source: '',
+  compiler: { name: 'cashc', version: '0.14.0' },
+  updatedAt: '2026-12-05T00:00:00.000Z',
+};
 
 export interface EscrowParams {
   buyerPubkey: string | Uint8Array;
   sellerPubkey: string | Uint8Array;
   hashLock: string | Uint8Array; // 32-byte SHA256(preimage)
   refundTimeoutBlocks: number;
+  /** When BOTH priceSats and buyerChangePkh are set, enforces on-chain priceSats, 1..4 UTXO top-ups, and surplus change. */
+  priceSats?: number | bigint;
+  buyerChangePkh?: string | Uint8Array; // 20-byte P2PKH hash160
 }
 
 export interface ClaimParams {
   provider: NetworkProvider;
   escrow: Contract;
-  escrowUtxo: SpendableUtxo;
+  escrowUtxo?: SpendableUtxo;
+  escrowUtxos?: SpendableUtxo[];
   sellerPrivateKey: string | Uint8Array;
   preimage: string | Uint8Array;
   payoutAddress: string;
+  /** Required for v2 surplus change output calculation when totalIn > priceSats. */
+  priceSats?: number | bigint;
+  buyerChangePkh?: string | Uint8Array;
+  network?: BrowserBchNetwork;
   feeSats?: bigint;
 }
 
 export interface RefundParams {
   provider: NetworkProvider;
   escrow: Contract;
-  escrowUtxo: SpendableUtxo;
+  escrowUtxo?: SpendableUtxo;
+  escrowUtxos?: SpendableUtxo[];
   buyerPrivateKey: string | Uint8Array;
   refundAddress: string;
   refundTimeoutBlocks: number;
@@ -66,8 +109,22 @@ export function createHashLockEscrow(provider: NetworkProvider, params: EscrowPa
     throw new Error(`refundTimeoutBlocks must be a positive integer`);
   }
 
+  if (params.priceSats !== undefined && params.buyerChangePkh !== undefined) {
+    const price = BigInt(params.priceSats);
+    if (price <= 0n) throw new Error(`priceSats must be a positive integer`);
+    const changePkh = toBytes(params.buyerChangePkh);
+    if (changePkh.length !== 20) {
+      throw new Error(`buyerChangePkh must be 20 bytes, got ${changePkh.length}`);
+    }
+    return new Contract(
+      HASH_LOCK_ESCROW_ARTIFACT,
+      [buyerPk, sellerPk, hashLock, BigInt(params.refundTimeoutBlocks), price, changePkh],
+      { provider, contractType: 'p2sh32' },
+    );
+  }
+
   return new Contract(
-    HASH_LOCK_ESCROW_ARTIFACT,
+    LEGACY_4ARG_ESCROW_ARTIFACT,
     [buyerPk, sellerPk, hashLock, BigInt(params.refundTimeoutBlocks)],
     { provider, contractType: 'p2sh32' },
   );
@@ -89,47 +146,97 @@ export function buildFundEscrowTx(params: FundEscrowParams): TransactionBuilder 
   return builder;
 }
 
-/** Build the seller's atomic `claim(sellerSig, preimage)` transaction to the seller's cold payout address. */
+/** Build the seller's atomic `claim(sellerSig, preimage)` transaction (v1 or v2 with multi-UTXO + surplus change). */
 export function buildClaimEscrowTx(params: ClaimParams): TransactionBuilder {
   const preimageBytes = toBytes(params.preimage);
   if (preimageBytes.length !== 32) {
     throw new Error(`preimage must be 32 bytes, got ${preimageBytes.length}`);
   }
-  const fee = params.feeSats ?? 450n;
-  const payoutAmount = params.escrowUtxo.satoshis - fee;
-  if (payoutAmount < 546n) {
-    throw new Error(`Escrow UTXO (${params.escrowUtxo.satoshis} sats) too small to cover claim fee (${fee} sats)`);
+  const utxos =
+    params.escrowUtxos && params.escrowUtxos.length > 0
+      ? params.escrowUtxos
+      : params.escrowUtxo
+        ? [params.escrowUtxo]
+        : [];
+  if (utxos.length === 0) {
+    throw new Error('At least one escrow UTXO is required to build a claim transaction.');
+  }
+  const isV2 = params.priceSats !== undefined && params.buyerChangePkh !== undefined;
+  if (isV2 && utxos.length > MAX_ESCROW_CLAIM_INPUTS) {
+    throw new Error(`At most ${MAX_ESCROW_CLAIM_INPUTS} escrow UTXOs can be combined in one claim.`);
   }
 
+  const totalIn = utxos.reduce((sum, u) => sum + u.satoshis, 0n);
+  const n = BigInt(utxos.length);
+  const fee = params.feeSats ?? (isV2 ? 500n * n + 140n : 450n * n);
+
   const sellerSig = new SignatureTemplate(toBytes(params.sellerPrivateKey));
-  return new TransactionBuilder({ provider: params.provider })
-    .addInput(params.escrowUtxo, params.escrow.unlock.claim(sellerSig, preimageBytes))
-    .addOutput({
-      to: params.payoutAddress,
-      amount: payoutAmount,
-    });
+  const builder = new TransactionBuilder({ provider: params.provider });
+  for (const utxo of utxos) {
+    builder.addInput(utxo, params.escrow.unlock.claim(sellerSig, preimageBytes));
+  }
+
+  if (isV2) {
+    const agreedPrice = BigInt(params.priceSats!);
+    const surplus = totalIn - agreedPrice;
+    const minPayout = agreedPrice - fee >= 546n ? agreedPrice - fee : agreedPrice < 546n ? agreedPrice : 546n;
+    const candidateChange = totalIn - minPayout - fee;
+    if (surplus > 0n && candidateChange >= 546n) {
+      const changePkhHex = binToHex(toBytes(params.buyerChangePkh!));
+      const network: BrowserBchNetwork =
+        params.network ??
+        (params.payoutAddress.startsWith('bitcoincash:') ? 'mainnet' : 'chipnet');
+      const buyerChangeAddr = pkhHexToCashAddress(changePkhHex, network);
+      return builder
+        .addOutput({ to: params.payoutAddress, amount: minPayout })
+        .addOutput({ to: buyerChangeAddr, amount: candidateChange });
+    }
+  }
+
+  const payoutAmount = totalIn - fee;
+  if (payoutAmount < 546n) {
+    throw new Error(`Escrow UTXO(s) (${totalIn} sats) too small to cover claim fee (${fee} sats)`);
+  }
+  return builder.addOutput({
+    to: params.payoutAddress,
+    amount: payoutAmount,
+  });
 }
 
 /**
  * Build the buyer's unilateral `refund(buyerSig)` transaction after `refundTimeoutBlocks` (BIP68 CSV).
- * Sets the input sequence number to `refundTimeoutBlocks` so `OP_CHECKSEQUENCEVERIFY` passes once aged.
+ * Supports refunding one or multiple matured UTXOs in a single transaction.
  */
 export function buildRefundEscrowTx(params: RefundParams): TransactionBuilder {
-  const fee = params.feeSats ?? 420n;
-  const refundAmount = params.escrowUtxo.satoshis - fee;
+  const utxos =
+    params.escrowUtxos && params.escrowUtxos.length > 0
+      ? params.escrowUtxos
+      : params.escrowUtxo
+        ? [params.escrowUtxo]
+        : [];
+  if (utxos.length === 0) {
+    throw new Error('At least one escrow UTXO is required to build a refund transaction.');
+  }
+  const totalIn = utxos.reduce((sum, u) => sum + u.satoshis, 0n);
+  const isSixArg = params.escrow.artifact.constructorInputs.length === 6;
+  const fee =
+    params.feeSats ?? (isSixArg ? 460n * BigInt(utxos.length) + 120n : 420n * BigInt(utxos.length));
+  const refundAmount = totalIn - fee;
   if (refundAmount < 546n) {
-    throw new Error(`Escrow UTXO (${params.escrowUtxo.satoshis} sats) too small to cover refund fee (${fee} sats)`);
+    throw new Error(`Escrow UTXO(s) (${totalIn} sats) too small to cover refund fee (${fee} sats)`);
   }
 
   const buyerSig = new SignatureTemplate(toBytes(params.buyerPrivateKey));
-  return new TransactionBuilder({ provider: params.provider })
-    .addInput(params.escrowUtxo, params.escrow.unlock.refund(buyerSig), {
+  const builder = new TransactionBuilder({ provider: params.provider });
+  for (const utxo of utxos) {
+    builder.addInput(utxo, params.escrow.unlock.refund(buyerSig), {
       sequence: params.refundTimeoutBlocks,
-    })
-    .addOutput({
-      to: params.refundAddress,
-      amount: refundAmount,
     });
+  }
+  return builder.addOutput({
+    to: params.refundAddress,
+    amount: refundAmount,
+  });
 }
 
 /** Extract all pushed data chunks from a raw Bitcoin Cash scriptSig. */

@@ -47,10 +47,32 @@ export interface ProvableSample {
 
 export type RandomSamplingContainerFormat = 'epub' | 'cbz' | 'bundle';
 
+export type RandomSampleKind =
+  | 'audio'
+  | 'video'
+  | 'image-bars'
+  | 'pdf'
+  | 'epub'
+  | 'cbz'
+  | 'text'
+  | 'manual-preview'
+  | 'unsupported';
+
+export interface RandomSamplingFileStatus {
+  filename: string;
+  mimeType: string;
+  sampled: boolean;
+  kind: RandomSampleKind;
+  sliceCount: number;
+  reason?: string;
+}
+
 /**
  * Opt-in BCH block-hash random sampling commitment included in `ListingBody` BEFORE
  * the listing's OP_RETURN anchor transaction confirms in a BCH block.
  */
+export type RandomSamplingSelectionMode = 'byte-weighted' | 'per-file';
+
 export interface RandomSamplingSpec {
   version: 1;
   /** Container type: 'epub' (sliced XHTML chapters), 'cbz' (comic image pages), or 'bundle' (multi-file pack). */
@@ -65,8 +87,10 @@ export interface RandomSamplingSpec {
   containerShellArtifactId?: string;
   /** Target number of unique slices deterministically selected by the confirmed anchor block hash (1..15). */
   sampleCount: number;
-  /** Transparent spoiler-control sampling window (10..100% of total slice bytes, e.g. 85 = first 85%). */
-  spoilerWindowPercent: number;
+  /** Optional selection weighting mode: 'per-file' (equal chance per file, byte-weighted inside each file) or legacy 'byte-weighted'. */
+  selectionMode?: RandomSamplingSelectionMode;
+  /** Optional signed per-file sampling eligibility & format breakdown for buyer transparency. */
+  fileStatuses?: RandomSamplingFileStatus[];
 }
 
 /** One randomly selected slice revealed post-confirmation with a content-addressed `pi_sample` proof blob. */
@@ -424,6 +448,8 @@ export interface FundedEscrowNotice {
   escrowTxId: string;
   escrowVout: number;
   buyerPubkeyHex: string;
+  /** Optional 20-byte P2PKH hash160 for HashLockEscrow trustless surplus change output. */
+  buyerChangePkhHex?: string;
   hashLockHex: string;
   amountSats: number;
   refundTimeoutBlocks: number;

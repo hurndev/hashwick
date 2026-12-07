@@ -1,5 +1,5 @@
 import React from 'react';
-import { Loader2, Shield, Upload, Wallet } from 'lucide-react';
+import { FileSearch, Loader2, Shield, Upload, Wallet } from 'lucide-react';
 import type { ConnectedWalletState } from '../lib/walletConnector';
 import { formatRefundWindow } from '../lib/format';
 import { CryptoProgressPanel } from './CryptoProgressPanel';
@@ -14,6 +14,7 @@ interface PublishSummaryProps {
   hasDevWallet: boolean;
   liveMode: boolean;
   onOpenWalletConnect?: () => void;
+  onReviewTransaction?: () => void;
   walletConfirmationPending: boolean;
   publishError: string | null;
   working: boolean;
@@ -31,6 +32,7 @@ export const PublishSummary: React.FC<PublishSummaryProps> = ({
   hasDevWallet,
   liveMode,
   onOpenWalletConnect,
+  onReviewTransaction,
   walletConfirmationPending,
   publishError,
   working,
@@ -108,9 +110,8 @@ export const PublishSummary: React.FC<PublishSummaryProps> = ({
       )}
 
       {publishError && (
-        <div className="rounded-xl bg-[var(--hw-warning-soft)] border border-[var(--hw-warning)]/30 px-4 py-3 text-sm text-[var(--hw-warning)] space-y-1.5">
+        <div className="rounded-xl bg-[var(--hw-warning-soft)] border border-[var(--hw-warning)]/30 px-4 py-3 text-sm text-[var(--hw-warning)]">
           <p>{publishError}</p>
-          <p>Your listing details and selected files are still here.</p>
         </div>
       )}
 
@@ -123,26 +124,40 @@ export const PublishSummary: React.FC<PublishSummaryProps> = ({
         />
       )}
 
-      <button
-        type="submit"
-        disabled={working}
-        className="w-full inline-flex items-center justify-center gap-2 rounded-xl py-3 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-60 transition-colors cursor-pointer"
-      >
-        {working ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
-        {working
-          ? workingLabel
-          : isEditing
-            ? connectedWallet
-              ? 'Save revision'
-              : 'Connect wallet to save'
-            : liveMode
+      <div className="space-y-2.5">
+        {liveMode && connectedWallet && onReviewTransaction && (
+          <button
+            type="button"
+            disabled={working}
+            onClick={onReviewTransaction}
+            className="w-full inline-flex items-center justify-center gap-2 rounded-xl py-2.5 text-sm font-semibold border border-[var(--hw-border-strong)] bg-[var(--hw-bg)] text-[var(--hw-ink)] hover:border-[var(--hw-accent)] disabled:opacity-60 transition-colors cursor-pointer"
+          >
+            <FileSearch className="h-4 w-4" />
+            Review transaction
+          </button>
+        )}
+
+        <button
+          type="submit"
+          disabled={working}
+          className="w-full inline-flex items-center justify-center gap-2 rounded-xl py-3 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-60 transition-colors cursor-pointer"
+        >
+          {working ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
+          {working
+            ? workingLabel
+            : isEditing
               ? connectedWallet
-                ? 'Publish listing'
-                : hasDevWallet
+                ? 'Save revision'
+                : 'Connect wallet to save'
+              : liveMode
+                ? connectedWallet
                   ? 'Publish listing'
-                  : 'Connect wallet to publish'
-              : 'Preview listing'}
-      </button>
+                  : hasDevWallet
+                    ? 'Publish listing'
+                    : 'Connect wallet to publish'
+                : 'Preview listing'}
+        </button>
+      </div>
     </div>
   </div>
 );

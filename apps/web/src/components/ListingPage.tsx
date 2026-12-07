@@ -1,5 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { X } from 'lucide-react';
+import {
+  MAX_ESCROW_CLAIM_INPUTS,
+  addressToPkhHex,
+  pubkeyToPkhHex,
+  selectEscrowClaimUtxos,
+} from '@hashwick/contracts/browser';
 import type { Listing, ListingArtifactItem } from '../data/catalog';
 import {
   canTransitionCheckout,
@@ -134,6 +140,9 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     resumeSwap?.lastNote ?? null,
   );
   const [escrowStatus, setEscrowStatus] = useState<LiveEscrowStatus | null>(null);
+  const [underpaidUtxos, setUnderpaidUtxos] = useState<
+    Array<{ txid: string; vout: number; satoshis: number }>
+  >([]);
   const [refundBusy, setRefundBusy] = useState(false);
   const [refundAddressInput, setRefundAddressInput] = useState(defaultRefundAddress);
   const [decryptProgress, setDecryptProgress] = useState<{
@@ -260,6 +269,20 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     return seller?.identity.creator_id === listing.creatorId;
   }, [listing.creatorId]);
   const escrowAddressDisplay = liveSwap?.escrowAddress ?? resumeSwap?.escrowAddress ?? '';
+  const expectedAmountSats =
+    liveSwap?.signedOffer?.body.priceSats ??
+    resumeSwap?.priceSats ??
+    computedOfferSats ??
+    Math.round(listing.priceBch * 1e8) * Math.max(1, liveSwap?.quantity ?? purchaseQuantity);
+  const expectedAmountBch = Number((expectedAmountSats / 1e8).toFixed(8));
+  const receivedEscrowSats = underpaidUtxos.reduce((sum, u) => sum + u.satoshis, 0);
+  const remainingAmountSats = Math.max(0, expectedAmountSats - receivedEscrowSats);
+  const canTopUpEscrow =
+    underpaidUtxos.length > 0 &&
+    underpaidUtxos.length < MAX_ESCROW_CLAIM_INPUTS &&
+    remainingAmountSats > 0;
+  const payNowSats = canTopUpEscrow ? remainingAmountSats : expectedAmountSats;
+  const payNowBch = Number((payNowSats / 1e8).toFixed(8));
   const mockPreimage =
     liveSwap?.preimageTHex ??
     listing.protocol.masterKeyCommitment.slice(0, 32) + '9a4f7c1e8b2d503a7f1c9e4b2d80a6f3';
@@ -302,6 +325,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
         escrowAddress: swap.escrowAddress,
         buyerPrivKeyHex: swap.buyerPrivkeyHex ?? '',
         buyerPubKeyHex: swap.buyerPubkeyHex ?? '',
+        ...(swap.buyerChangePkhHex ? { buyerChangePkhHex: swap.buyerChangePkhHex } : {}),
         sellerPubKeyHex: swap.sellerPubkeyHex ?? '',
         hashLockHex: swap.hTHex,
         wrappedKeyHex: swap.eHex,
@@ -403,12 +427,20 @@ export const ListingPage: React.FC<ListingPageProps> = ({
 
       const vault = loadBuyerVault();
       const buyerKp = await deriveBuyerSwapKeypair(vault.seedHex, signedOffer.body.offerId);
+      // Resolve a P2PKH change destination for HashLockEscrowV2 trustless surplus refund:
+      // prefer connected wallet or default refund address; fall back to this swap's ephemeral key.
+      const buyerChangePkhHex =
+        (connectedWallet?.address ? addressToPkhHex(connectedWallet.address) : null) ??
+        (vault.defaultRefundAddress ? addressToPkhHex(vault.defaultRefundAddress) : null) ??
+        pubkeyToPkhHex(buyerKp.publicKeyHex);
 
       const addrJson = await computeEscrowAddressLive({
         buyerPubkeyHex: buyerKp.publicKeyHex,
         sellerPubkeyHex: signedOffer.body.sellerBchPubkeyHex,
         hashLockHex: signedOffer.body.hashLockHex,
         refundTimeoutBlocks: signedOffer.body.refundTimeoutBlocks,
+        priceSats: signedOffer.body.priceSats,
+        buyerChangePkhHex,
       });
 
       // Do not preload the full encrypted archive before payment. The content-addressed
@@ -428,6 +460,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
         escrowAddress: addrJson.escrowAddress,
         buyerPrivkeyHex: buyerKp.privateKeyHex,
         buyerPubkeyHex: buyerKp.publicKeyHex,
+        buyerChangePkhHex,
         sellerPubkeyHex: signedOffer.body.sellerBchPubkeyHex,
         ciphertextUrl: listing.protocol.ipfsCid,
         hMasterHex: listing.protocol.masterKeyCommitment,
@@ -439,6 +472,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
       };
     },
     [
+      connectedWallet?.address,
       listing.priceBch,
       listing.protocol.ipfsCid,
       listing.protocol.masterKeyCommitment,
@@ -491,6 +525,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
           escrowAddress: resumeSwap.escrowAddress,
           buyerPrivkeyHex: resumeSwap.buyerPrivKeyHex || undefined,
           buyerPubkeyHex: resumeSwap.buyerPubKeyHex || undefined,
+          buyerChangePkhHex: resumeSwap.buyerChangePkhHex,
           sellerPubkeyHex: resumeSwap.sellerPubKeyHex || undefined,
           fundTxId: resumeSwap.fundTxId,
           fundVout: resumeSwap.fundVout,
@@ -862,6 +897,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
             escrowTxId: fundTxId,
             escrowVout: fundVout,
             buyerPubkeyHex: liveSwap.buyerPubkeyHex,
+            ...(liveSwap.buyerChangePkhHex ? { buyerChangePkhHex: liveSwap.buyerChangePkhHex } : {}),
             hashLockHex: liveSwap.hTHex,
             amountSats,
             refundTimeoutBlocks,
@@ -873,6 +909,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
           await markRequestFundedLive(liveSwap.requestId, {
             sealedFundingEnvelope,
             refundTimeoutBlocks,
+            ...(liveSwap.cancelTokenHex ? { cancelToken: liveSwap.cancelTokenHex } : {}),
           });
         } else {
           await markRequestFundedLive(liveSwap.requestId, {
@@ -880,9 +917,11 @@ export const ListingPage: React.FC<ListingPageProps> = ({
             escrowTxId: fundTxId,
             escrowVout: fundVout,
             buyerPubkeyHex: liveSwap.buyerPubkeyHex,
+            ...(liveSwap.buyerChangePkhHex ? { buyerChangePkhHex: liveSwap.buyerChangePkhHex } : {}),
             hashLockHex: liveSwap.hTHex,
             amountSats,
             refundTimeoutBlocks,
+            ...(liveSwap.cancelTokenHex ? { cancelToken: liveSwap.cancelTokenHex } : {}),
           });
         }
         if (onRefreshLive) void onRefreshLive();
@@ -902,16 +941,20 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     ],
   );
 
-  // Poll on-chain escrow confirmation depth for CSV refund timer
+  // Poll on-chain escrow confirmation depth for CSV refund timer (including underpaid funding-stage escrows!)
   useEffect(() => {
-    if (!isEscrowCheckoutStage(stage) || !liveSwap?.isOnChainChipnet || !liveSwap.escrowAddress) {
+    const shouldPollEscrowStatus =
+      (isEscrowCheckoutStage(stage) || (stage === 'funding' && underpaidUtxos.length > 0)) &&
+      Boolean(liveSwap?.isOnChainChipnet) &&
+      Boolean(liveSwap?.escrowAddress);
+    if (!shouldPollEscrowStatus || !liveSwap) {
       return;
     }
     let cancelled = false;
     const pollStatus = async () => {
       const st = await fetchEscrowStatusLive({
         escrowAddress: liveSwap.escrowAddress,
-        fundTxId: liveSwap.fundTxId,
+        fundTxId: liveSwap.fundTxId ?? underpaidUtxos[0]?.txid,
         refundTimeoutBlocks,
       });
       if (!cancelled && st) setEscrowStatus(st);
@@ -924,9 +967,8 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     };
   }, [
     stage,
-    liveSwap?.isOnChainChipnet,
-    liveSwap?.escrowAddress,
-    liveSwap?.fundTxId,
+    underpaidUtxos,
+    liveSwap,
     refundTimeoutBlocks,
   ]);
 
@@ -1194,11 +1236,14 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     setWasmError(null);
     try {
       const shell = listing.artifacts?.find((item) => item.id === spec.containerShellArtifactId);
-      const slices = spec.sliceArtifactIds.map((id) => {
-        const artifact = listing.artifacts?.find((item) => item.id === id);
-        if (!artifact) throw new Error(`Committed container slice ${id} is missing.`);
-        return artifact;
-      });
+      const nonShellArtifacts = (listing.artifacts ?? []).filter(
+        (item) => item.id !== spec.containerShellArtifactId,
+      );
+      for (const id of spec.sliceArtifactIds) {
+        if (!nonShellArtifacts.some((item) => item.id === id)) {
+          throw new Error(`Committed container slice ${id} is missing.`);
+        }
+      }
       if (!shell) throw new Error('The encrypted container shell is missing.');
       const kMasterHex =
         liveSwap.kMasterHex ??
@@ -1226,7 +1271,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
         }
       };
 
-      const ordered = [...slices, shell];
+      const ordered = [...nonShellArtifacts, shell];
       const totalBytes = ordered.reduce((sum, item) => sum + item.plaintextSizeBytes, 0);
       let completedBytes = 0;
       setDecryptProgress({ processedBytes: 0, totalBytes });
@@ -1234,7 +1279,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
       completedBytes += shell.plaintextSizeBytes;
       setDecryptProgress({ processedBytes: completedBytes, totalBytes });
       const decryptedSlices = new Map<string, Uint8Array>();
-      for (const artifact of slices) {
+      for (const artifact of nonShellArtifacts) {
         decryptedSlices.set(artifact.id, await decryptArtifact(artifact));
         completedBytes += artifact.plaintextSizeBytes;
         setDecryptProgress({ processedBytes: completedBytes, totalBytes });
@@ -1274,15 +1319,30 @@ export const ListingPage: React.FC<ListingPageProps> = ({
         liveSwap.signedOffer?.body.priceSats ??
         Math.round(listing.priceBch * 1e8) * Math.max(1, liveSwap.quantity ?? purchaseQuantity);
       const utxos = await fetchEscrowUtxosLive(liveSwap.escrowAddress);
-      const funded = utxos.find((u) => u.satoshis >= amountSats);
-      if (funded) {
+      const selected = selectEscrowClaimUtxos(utxos, amountSats);
+      if (selected && selected.length > 0) {
+        setUnderpaidUtxos([]);
         setWasmError(null);
-        await completeAfterFunding(funded.txid, funded.vout);
+        await completeAfterFunding(selected[0].txid, selected[0].vout);
+      } else if (utxos.length > 0) {
+        setUnderpaidUtxos(utxos);
+        const first = utxos[0];
+        const totalReceived = utxos.reduce((sum, u) => sum + u.satoshis, 0);
+        const receivedBch = Number((totalReceived / 1e8).toFixed(8));
+        const remainingBch = Number((Math.max(0, amountSats - totalReceived) / 1e8).toFixed(8));
+        // Persist fundTxId in the Buyer Vault immediately so the buyer can ALWAYS reclaim it in Purchases.
+        persistSwap(
+          { ...liveSwap, fundTxId: first.txid, fundVout: first.vout },
+          'funding',
+          `Partial escrow payment (${receivedBch} BCH received; ${remainingBch} BCH remaining)`,
+        );
+      } else {
+        setUnderpaidUtxos([]);
       }
     } catch {
       // ignore transient background poll errors
     }
-  }, [completeAfterFunding, listing.priceBch, liveSwap, purchaseQuantity]);
+  }, [completeAfterFunding, listing.priceBch, liveSwap, persistSwap, purchaseQuantity]);
 
   useEffect(() => {
     if (stage !== 'funding' || !liveSwap?.isOnChainChipnet || liveSwap.fundTxId) return;
@@ -1319,15 +1379,17 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     setWasmError(null);
     try {
       if (!(await confirmInstantSellerOnline())) return;
-      const amountSats =
-        liveSwap.signedOffer?.body.priceSats ??
-        Math.round(listing.priceBch * 1e8) * Math.max(1, liveSwap.quantity ?? purchaseQuantity);
+      if (!WALLET_BRIDGE_URL) {
+        throw new Error(
+          'Local dev wallet funding is unavailable in public deployments. Connect a BCH wallet or scan the payment QR instead.',
+        );
+      }
       const fundRes = await fetch(`${WALLET_BRIDGE_URL}/api/wallet/fund-escrow`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
           escrowAddress: liveSwap.escrowAddress,
-          amountSats,
+          amountSats: payNowSats,
         }),
       });
       const fundJson = (await fundRes.json()) as {
@@ -1354,13 +1416,27 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     setReviewBusy(true);
     setWasmError(null);
     try {
+      const escrowParams =
+        liveSwap.buyerPubkeyHex && liveSwap.sellerPubkeyHex && liveSwap.hTHex
+          ? {
+              buyerPubkeyHex: liveSwap.buyerPubkeyHex,
+              sellerPubkeyHex: liveSwap.sellerPubkeyHex,
+              hashLockHex: liveSwap.hTHex,
+              refundTimeoutBlocks,
+              ...(liveSwap.buyerChangePkhHex
+                ? {
+                    priceSats: expectedAmountSats,
+                    buyerChangePkhHex: liveSwap.buyerChangePkhHex,
+                  }
+                : {}),
+            }
+          : undefined;
       const prepared = await bchWalletConnector.prepareEscrowFundingWithConnectedWallet({
         escrowAddress: liveSwap.escrowAddress,
-        amountSats:
-          liveSwap.signedOffer?.body.priceSats ??
-          Math.round(listing.priceBch * 1e8) * Math.max(1, liveSwap.quantity ?? purchaseQuantity),
+        amountSats: payNowSats,
         listingTitle: listing.title,
         refundTimeoutBlocks,
+        escrowParams,
       });
       preparedFundingRef.current = prepared;
       setTransactionReview(prepared.review);
@@ -1375,7 +1451,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     preparedFundingRef.current = null;
     completedFundingRef.current = null;
     setTransactionReview(null);
-  }, [connectedWallet?.address, liveSwap?.escrowAddress]);
+  }, [connectedWallet?.address, liveSwap?.escrowAddress, payNowSats]);
 
   // Final Instant safety check: presence is a signed 45-second lease. Re-read it immediately
   // before signing/broadcasting, and cancel the unfunded request if the seller is already gone.
@@ -1384,7 +1460,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     const availability = await fetchListingAvailabilityLive(listing.id);
     if (availability?.sellerOnline && availability.mode === 'instant') return true;
 
-    if (liveSwap?.requestId) {
+    if (liveSwap?.requestId && underpaidUtxos.length === 0) {
       if (liveSwap.cancelTokenHex) {
         await cancelPurchaseRequestLive(liveSwap.requestId, liveSwap.cancelTokenHex).catch(
           () => undefined,
@@ -1410,6 +1486,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     onVaultChange,
     selectedPurchaseMode,
     transitionTo,
+    underpaidUtxos.length,
   ]);
 
   const handleFundWithConnectedWallet = async () => {
@@ -1419,14 +1496,29 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     setWasmError(null);
     setPendingBroadcast(null);
     try {
+      const escrowParams =
+        liveSwap.buyerPubkeyHex && liveSwap.sellerPubkeyHex && liveSwap.hTHex
+          ? {
+              buyerPubkeyHex: liveSwap.buyerPubkeyHex,
+              sellerPubkeyHex: liveSwap.sellerPubkeyHex,
+              hashLockHex: liveSwap.hTHex,
+              refundTimeoutBlocks,
+              ...(liveSwap.buyerChangePkhHex
+                ? {
+                    priceSats: expectedAmountSats,
+                    buyerChangePkhHex: liveSwap.buyerChangePkhHex,
+                  }
+                : {}),
+            }
+          : undefined;
       const prepared =
         preparedFundingRef.current ??
         (await bchWalletConnector.prepareEscrowFundingWithConnectedWallet({
           escrowAddress: liveSwap.escrowAddress,
-          amountSats:
-            Math.round(listing.priceBch * 1e8) * Math.max(1, liveSwap.quantity ?? purchaseQuantity),
+          amountSats: payNowSats,
           listingTitle: listing.title,
           refundTimeoutBlocks,
+          escrowParams,
         }));
       preparedFundingRef.current = prepared;
       if (!(await confirmInstantSellerOnline())) return;
@@ -1484,14 +1576,31 @@ export const ListingPage: React.FC<ListingPageProps> = ({
         sellerPubkeyHex: liveSwap.sellerPubkeyHex,
         hashLockHex: liveSwap.hTHex,
         refundTimeoutBlocks,
+        priceSats: liveSwap.signedOffer?.body.priceSats ?? resumeSwap?.priceSats,
+        buyerChangePkhHex: liveSwap.buyerChangePkhHex,
         refundAddress: refundAddressInput.trim() || connectedWallet?.address || undefined,
-        fundTxId: liveSwap.fundTxId,
+        fundTxId: liveSwap.fundTxId ?? underpaidUtxos[0]?.txid,
         requestId: liveSwap.requestId,
+        ...(liveSwap.cancelTokenHex ? { cancelToken: liveSwap.cancelTokenHex } : {}),
       });
+      // Check if additional UTXOs remain at this escrow (e.g. accidental double-send).
+      const remainingUtxos = liveSwap.escrowAddress
+        ? await fetchEscrowUtxosLive(liveSwap.escrowAddress).catch(() => [])
+        : [];
+      const stillUnspent = remainingUtxos.filter((u) => u.txid !== res.refundTxId);
+      if (stillUnspent.length > 0) {
+        setUnderpaidUtxos(stillUnspent);
+        setWasmError(
+          `Refund broadcast (${res.refundTxId.slice(0, 12)}…), but ${stillUnspent.length} more output${stillUnspent.length === 1 ? '' : 's'} remain at this escrow. Click Reclaim again once eligible.`,
+        );
+        if (onRefreshLive) void onRefreshLive();
+        return;
+      }
       const refundedSwap: LiveSwapArtifacts = {
         ...liveSwap,
         refundTxId: res.refundTxId,
       };
+      setUnderpaidUtxos([]);
       setLiveSwap(refundedSwap);
       transitionTo('refunded');
       persistSwap(refundedSwap, 'refunded', `Refunded to ${res.refundAddress}`);
@@ -1621,20 +1730,37 @@ export const ListingPage: React.FC<ListingPageProps> = ({
   };
 
   const handleCloseCheckout = () => {
-    // An unfunded checkout has no on-chain obligations, so do not leave it in Purchases.
-    if (!liveSwap?.fundTxId && liveSwap?.isOnChainChipnet) {
+    // Only clean up a truly unfunded checkout. NEVER delete a Buyer Vault swap record if ANY
+    // UTXO exists at its escrow address (even an underpaid UTXO!) so the buyer keeps their refund key.
+    const hasKnownFunds =
+      Boolean(liveSwap?.fundTxId) ||
+      underpaidUtxos.length > 0 ||
+      (escrowStatus?.utxos?.length ?? 0) > 0;
+    if (!hasKnownFunds && liveSwap?.isOnChainChipnet) {
       const swapKey = liveSwap.requestId ?? liveSwap.offerId;
+      const escrowAddr = liveSwap.escrowAddress;
       if (swapKey && liveSwap.requestId && liveSwap.cancelTokenHex) {
-        void cancelPurchaseRequestLive(liveSwap.requestId, liveSwap.cancelTokenHex)
-          .then(() => {
+        const reqId = liveSwap.requestId;
+        const cancelToken = liveSwap.cancelTokenHex;
+        void (async () => {
+          try {
+            if (escrowAddr) {
+              const liveUtxos = await fetchEscrowUtxosLive(escrowAddr);
+              if (liveUtxos.length > 0) {
+                // Funds arrived on-chain! Keep the recovery record safely in Buyer Vault.
+                if (onRefreshLive) void onRefreshLive();
+                return;
+              }
+            }
+            await cancelPurchaseRequestLive(reqId, cancelToken);
             removeBuyerSwap(swapKey);
             onVaultChange?.();
             onRefreshLive?.();
-          })
-          .catch(() => {
-            // Keep the recovery record if cancellation fails or funding wins the race.
+          } catch {
+            // Keep the recovery record if cancellation fails or chain check fails.
             if (onRefreshLive) void onRefreshLive();
-          });
+          }
+        })();
       } else if (swapKey && stage === 'requested') {
         // Legacy requests have no cancellation token, but no payment key exists at this stage.
         removeBuyerSwap(swapKey);
@@ -1645,6 +1771,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     transitionTo('browse');
     setLiveSwap(null);
     setEscrowStatus(null);
+    setUnderpaidUtxos([]);
     setWasmError(null);
     setInstantFailureReason(null);
     setWaitingConfirmReason(null);
@@ -1725,16 +1852,19 @@ export const ListingPage: React.FC<ListingPageProps> = ({
             />
           )}
 
-          {stage === 'browse' && showSupportPanel && (listing.tipAddress || listing.payoutAddress) && (
-            <DirectSupportPanel
-              creatorName={listing.creatorName}
-              listingTitle={listing.title}
-              payoutAddress={(listing.tipAddress || listing.payoutAddress)!}
-              defaultAmountBch={listing.priceBch}
-              connectedWallet={connectedWallet}
-              onClose={() => setShowSupportPanel(false)}
-            />
-          )}
+          {stage === 'browse' &&
+            listing.isFreeRelease &&
+            showSupportPanel &&
+            (listing.tipAddress || listing.payoutAddress) && (
+              <DirectSupportPanel
+                creatorName={listing.creatorName}
+                listingTitle={listing.title}
+                payoutAddress={(listing.tipAddress || listing.payoutAddress)!}
+                defaultAmountBch={listing.priceBch}
+                connectedWallet={connectedWallet}
+                onClose={() => setShowSupportPanel(false)}
+              />
+            )}
 
           <ListingCheckoutPanel
             listing={listing}
@@ -1747,6 +1877,11 @@ export const ListingPage: React.FC<ListingPageProps> = ({
             refundAfterLabel={refundAfterLabel}
             manualRefundLabel={manualRefundLabel}
             escrowAddressDisplay={escrowAddressDisplay}
+            expectedAmountBch={expectedAmountBch}
+            expectedAmountSats={expectedAmountSats}
+            payNowBch={payNowBch}
+            underpaidUtxos={underpaidUtxos}
+            canTopUpEscrow={canTopUpEscrow}
             instantFailureCopy={instantFailureCopy}
             instantFailureReason={instantFailureReason}
             wasmError={wasmError}

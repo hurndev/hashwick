@@ -6,9 +6,9 @@ import { QrCodeSvg } from './QrCodeSvg';
 
 interface DirectSupportPanelProps {
   creatorName: string;
-  listingTitle: string;
+  listingTitle?: string;
   payoutAddress: string;
-  defaultAmountBch: number;
+  defaultAmountBch?: number;
   connectedWallet: ConnectedWalletState | null;
   onClose: () => void;
 }
@@ -25,7 +25,9 @@ export const DirectSupportPanel: React.FC<DirectSupportPanelProps> = ({
   connectedWallet,
   onClose,
 }) => {
-  const [amountInput, setAmountInput] = useState(() => formatBchInput(defaultAmountBch));
+  const hasListingBase = typeof defaultAmountBch === 'number' && defaultAmountBch > 0;
+  const initialBch = hasListingBase ? defaultAmountBch : 0.01;
+  const [amountInput, setAmountInput] = useState(() => formatBchInput(initialBch));
   const [sending, setSending] = useState(false);
   const [sentTxId, setSentTxId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -38,11 +40,17 @@ export const DirectSupportPanel: React.FC<DirectSupportPanelProps> = ({
     ? `${payoutAddress}?amount=${formatBchInput(parsedBch)}`
     : payoutAddress;
 
-  const presets = [
-    { label: '1×', bch: defaultAmountBch },
-    { label: '2×', bch: defaultAmountBch * 2 },
-    { label: '5×', bch: defaultAmountBch * 5 },
-  ];
+  const presets = hasListingBase
+    ? [
+        { label: '1×', bch: defaultAmountBch },
+        { label: '2×', bch: defaultAmountBch * 2 },
+        { label: '5×', bch: defaultAmountBch * 5 },
+      ]
+    : [
+        { label: '0.005 BCH', bch: 0.005 },
+        { label: '0.01 BCH', bch: 0.01 },
+        { label: '0.05 BCH', bch: 0.05 },
+      ];
 
   const handleDirectWalletSend = async () => {
     if (!connectedWallet || !validAmount) return;
@@ -52,7 +60,7 @@ export const DirectSupportPanel: React.FC<DirectSupportPanelProps> = ({
       const res = await bchWalletConnector.sendDirectPaymentWithConnectedWallet({
         recipientAddress: payoutAddress,
         amountSats,
-        memoLabel: `${creatorName} (${listingTitle})`,
+        memoLabel: listingTitle ? `${creatorName} (${listingTitle})` : `Tip for ${creatorName}`,
       });
       setSentTxId(res.txid);
     } catch (err) {
@@ -71,8 +79,7 @@ export const DirectSupportPanel: React.FC<DirectSupportPanelProps> = ({
             Tip {creatorName}
           </h2>
           <p className="text-sm text-[var(--hw-ink-muted)] leading-relaxed">
-            Goes straight to the creator&apos;s BCH address—no escrow needed since you already have
-            the download.
+            Goes straight to the creator&apos;s BCH address.
           </p>
         </div>
         <button

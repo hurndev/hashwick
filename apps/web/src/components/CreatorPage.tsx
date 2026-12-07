@@ -3,22 +3,23 @@ import {
   CheckCircle2,
   ExternalLink,
   Globe,
-  Hourglass,
-  Loader2,
-  ShieldCheck,
+  Heart,
 } from 'lucide-react';
 import type { Listing } from '../data/catalog';
 import {
   fetchCreatorDomainVerificationLive,
   type CreatorDomainVerification,
 } from '../lib/liveApi';
+import type { ConnectedWalletState } from '../lib/walletConnector';
 import { BackButton } from './BackButton';
 import { CopyableHash } from './CopyableHash';
+import { DirectSupportPanel } from './DirectSupportPanel';
 import { ListingCard } from './ListingCard';
 
 interface CreatorPageProps {
   creatorId: string;
   listings: Listing[];
+  connectedWallet?: ConnectedWalletState | null;
   onOpenListing: (listingId: string) => void;
   onBack: () => void;
 }
@@ -26,6 +27,7 @@ interface CreatorPageProps {
 export const CreatorPage: React.FC<CreatorPageProps> = ({
   creatorId,
   listings,
+  connectedWallet = null,
   onOpenListing,
   onBack,
 }) => {
@@ -35,38 +37,41 @@ export const CreatorPage: React.FC<CreatorPageProps> = ({
   );
   const profile = creatorListings[0] ?? null;
   const [verification, setVerification] = useState<CreatorDomainVerification | null>(null);
-  const [checking, setChecking] = useState(false);
+  const [showTipPanel, setShowTipPanel] = useState(false);
 
   useEffect(() => {
     let active = true;
-    setChecking(true);
-    void fetchCreatorDomainVerificationLive(creatorId)
-      .then((result) => {
-        if (active) setVerification(result);
-      })
-      .finally(() => {
-        if (active) setChecking(false);
-      });
+    setVerification(null);
+    setShowTipPanel(false);
+    void fetchCreatorDomainVerificationLive(creatorId).then((result) => {
+      if (active) setVerification(result);
+    });
     return () => {
       active = false;
     };
   }, [creatorId]);
 
-  const statusIcon =
-    verification?.status === 'verified' ? (
-      <CheckCircle2 className="h-4 w-4 shrink-0" />
-    ) : verification?.status === 'unreachable' ? (
-      <Hourglass className="h-4 w-4 shrink-0" />
-    ) : (
-      <ShieldCheck className="h-4 w-4 shrink-0" />
-    );
-
-  const statusColor =
-    verification?.status === 'verified'
-      ? 'text-[var(--hw-verified)]'
-      : verification?.status === 'unreachable'
-        ? 'text-[var(--hw-warning)]'
-        : 'text-[var(--hw-ink-muted)]';
+  const claimedDomain =
+    verification?.domain ??
+    creatorListings.find((listing) => listing.verifiedDomain)?.verifiedDomain ??
+    null;
+  const domainVerified = verification?.status === 'verified';
+  const nostrListing = creatorListings.find((listing) => listing.nostrNpub) ?? null;
+  const nostrNpub = nostrListing?.nostrNpub ?? null;
+  const nostrVerified = Boolean(nostrListing?.nostrVerified);
+  const creatorLinks =
+    creatorListings.find((listing) => listing.creatorLinks && listing.creatorLinks.length > 0)
+      ?.creatorLinks ?? [];
+  const tipAddress =
+    creatorListings.find((listing) => listing.tipAddress)?.tipAddress ??
+    creatorListings.find((listing) => listing.payoutAddress)?.payoutAddress ??
+    null;
+  const creatorName = profile?.creatorName ?? 'Creator';
+  const domainHref = claimedDomain
+    ? /^https?:\/\//i.test(claimedDomain)
+      ? claimedDomain
+      : `https://${claimedDomain}`
+    : null;
 
   return (
     <div className="space-y-7">
@@ -75,99 +80,114 @@ export const CreatorPage: React.FC<CreatorPageProps> = ({
       </div>
 
       <section className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-6 sm:p-8 space-y-5">
-        <div className="space-y-3">
-          <div className="text-sm font-semibold uppercase tracking-[0.09em] text-[var(--hw-ink-faint)]">
-            Creator profile
-          </div>
-          <h1 className="font-wordmark text-3xl font-bold tracking-[-0.025em] text-[var(--hw-ink)]">
-            {profile?.creatorName ?? 'Creator'}
-          </h1>
-          <div className="flex flex-wrap items-center gap-3 text-sm">
-            <CopyableHash
-              label="ID:"
-              value={creatorId}
-              head={12}
-              tail={8}
-              valueClassName="text-[var(--hw-ink)] font-semibold"
-            />
-            <span className="rounded-full bg-[var(--hw-surface-subtle)] px-2.5 py-0.5 text-[var(--hw-ink-muted)]">
-              {creatorListings.length} listing{creatorListings.length === 1 ? '' : 's'}
-            </span>
-          </div>
-        </div>
-
-        <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-bg)] p-5 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-2 text-sm font-semibold text-[var(--hw-ink)]">
-              <Globe className="h-4 w-4 text-[var(--hw-accent)]" />
-              Domain verification
-            </span>
-            {checking && (
-              <span className="inline-flex items-center gap-2 text-sm text-[var(--hw-ink-muted)]">
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                Checking live…
+        <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
+          <div className="space-y-3">
+            <div className="text-sm font-semibold uppercase tracking-[0.09em] text-[var(--hw-ink-faint)]">
+              Creator profile
+            </div>
+            <h1 className="font-wordmark text-3xl font-bold tracking-[-0.025em] text-[var(--hw-ink)]">
+              {creatorName}
+            </h1>
+            <div className="flex flex-wrap items-center gap-3 text-sm">
+              <CopyableHash
+                label="ID:"
+                value={creatorId}
+                head={12}
+                tail={8}
+                valueClassName="text-[var(--hw-ink)] font-semibold"
+              />
+              <span className="rounded-full bg-[var(--hw-surface-subtle)] px-2.5 py-0.5 text-[var(--hw-ink-muted)]">
+                {creatorListings.length} listing{creatorListings.length === 1 ? '' : 's'}
               </span>
-            )}
-          </div>
-
-          <div className={`flex items-start gap-2 text-sm font-medium ${statusColor}`}>
-            {statusIcon}
-            <div className="min-w-0 space-y-1">
-              <div className="break-words">
-                {verification?.domain ?? profile?.verifiedDomain ?? 'No domain claimed'}
-              </div>
-              <div className="font-normal text-[var(--hw-ink-muted)]">
-                {verification?.message ??
-                  'No signed listing from this creator claims a domain yet.'}
-              </div>
-              {verification?.checkedAt && (
-                <div className="font-mono-code text-[var(--hw-ink-faint)]">
-                  Checked {new Date(verification.checkedAt).toLocaleString()}
-                </div>
-              )}
             </div>
           </div>
+
+          {tipAddress && (
+            <button
+              type="button"
+              onClick={() => setShowTipPanel((open) => !open)}
+              className={`self-start inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold border transition-colors cursor-pointer shrink-0 ${
+                showTipPanel
+                  ? 'border-[var(--hw-accent)] bg-[var(--hw-accent-soft)] text-[var(--hw-accent)]'
+                  : 'border-[var(--hw-border-strong)] bg-[var(--hw-bg)] text-[var(--hw-ink)] hover:border-[var(--hw-accent)]'
+              }`}
+            >
+              <Heart className="h-4 w-4 text-[var(--hw-accent)]" />
+              Tip creator
+            </button>
+          )}
         </div>
 
-        {(profile?.nostrNpub || (profile?.creatorLinks && profile.creatorLinks.length > 0)) && (
-          <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-bg)] p-5 space-y-3">
-            <div className="text-sm font-semibold text-[var(--hw-ink)]">
-              Web of Trust &amp; external creator links
-            </div>
-            {profile?.nostrNpub && (
-              <div className="flex flex-wrap items-center gap-2.5 text-sm">
-                <CopyableHash
-                  label="Nostr:"
-                  value={profile.nostrNpub}
-                  head={12}
-                  tail={8}
-                  valueClassName="text-[var(--hw-ink)]"
-                />
-                {profile.nostrVerified && (
-                  <span className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-sm font-semibold bg-[var(--hw-verified-soft)] text-[var(--hw-verified)]">
-                    <CheckCircle2 className="h-3.5 w-3.5" />
-                    Cross-signed BIP-340 + ML-DSA-65
-                  </span>
-                )}
-              </div>
+        <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-5 py-4 flex flex-wrap items-center gap-x-6 gap-y-2.5 text-sm">
+          <div className="inline-flex items-center gap-2 min-w-0">
+            <Globe
+              className={`h-4 w-4 shrink-0 ${
+                domainVerified
+                  ? 'text-[var(--hw-verified)]'
+                  : claimedDomain
+                    ? 'text-[var(--hw-accent)]'
+                    : 'text-[var(--hw-ink-faint)]'
+              }`}
+            />
+            {claimedDomain && domainHref ? (
+              <a
+                href={domainHref}
+                target="_blank"
+                rel="noreferrer"
+                className="font-medium text-[var(--hw-ink)] hover:text-[var(--hw-accent)] hover:underline truncate"
+              >
+                {claimedDomain}
+              </a>
+            ) : (
+              <span className="text-[var(--hw-ink-muted)]">No domain claimed</span>
             )}
-            {profile?.creatorLinks && profile.creatorLinks.length > 0 && (
-              <div className="flex flex-wrap gap-2">
-                {profile.creatorLinks.map((link) => (
-                  <a
-                    key={`${link.label}-${link.url}`}
-                    href={link.url}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--hw-border-strong)] bg-[var(--hw-surface)] px-3 py-1.5 text-sm font-medium text-[var(--hw-ink)] hover:border-[var(--hw-accent)]"
-                  >
-                    <ExternalLink className="h-3.5 w-3.5 text-[var(--hw-accent)]" />
-                    {link.label}
-                  </a>
-                ))}
-              </div>
+            {domainVerified && (
+              <CheckCircle2
+                className="h-3.5 w-3.5 shrink-0 text-[var(--hw-verified)]"
+                aria-label="Verified domain"
+              />
             )}
           </div>
+
+          {nostrNpub && (
+            <a
+              href={`https://njump.me/${encodeURIComponent(nostrNpub)}`}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1.5 font-medium text-[var(--hw-ink)] hover:text-[var(--hw-accent)] hover:underline"
+            >
+              <ExternalLink className="h-4 w-4 shrink-0 text-[var(--hw-accent)]" />
+              <span>Nostr (njump.me)</span>
+              {nostrVerified && (
+                <CheckCircle2
+                  className="h-3.5 w-3.5 shrink-0 text-[var(--hw-verified)]"
+                  aria-label="Verified Nostr profile"
+                />
+              )}
+            </a>
+          )}
+
+          {creatorLinks.map((link) => (
+            <a
+              key={`${link.label}-${link.url}`}
+              href={link.url}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1.5 font-medium text-[var(--hw-ink)] hover:text-[var(--hw-accent)] hover:underline"
+            >
+              <ExternalLink className="h-4 w-4 shrink-0 text-[var(--hw-accent)]" />
+              {link.label}
+            </a>
+          ))}
+        </div>
+
+        {showTipPanel && tipAddress && (
+          <DirectSupportPanel
+            creatorName={creatorName}
+            payoutAddress={tipAddress}
+            connectedWallet={connectedWallet}
+            onClose={() => setShowTipPanel(false)}
+          />
         )}
       </section>
 

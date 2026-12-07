@@ -102,6 +102,7 @@ test('instant requests require live presence and enforce their short refund term
           hashLockHex: '55'.repeat(32),
           amountSats: 2_000,
           refundTimeoutBlocks: 144,
+          cancelToken: '22'.repeat(32),
         }),
       },
     );
@@ -120,6 +121,7 @@ test('instant requests require live presence and enforce their short refund term
           hashLockHex: '55'.repeat(32),
           amountSats: 2_000,
           refundTimeoutBlocks: INSTANT_REFUND_TIMEOUT_BLOCKS,
+          cancelToken: '22'.repeat(32),
         }),
       },
     );

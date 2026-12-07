@@ -22,10 +22,22 @@ import {
   type Transaction,
 } from '@bitauth/libauth';
 
-// Compiled body of HashLockEscrow.cash (CashScript 0.14.0):
-// OP_4 OP_PICK OP_0 OP_NUMEQUAL OP_IF ... OP_ELSE ... OP_ENDIF
-const HASH_LOCK_ESCROW_BODY_HEX =
+import artifactJson from './artifacts/HashLockEscrow.json' with { type: 'json' };
+
+/** Exact CashScript source embedded in the compiled HashLockEscrow.json artifact. */
+export const HASH_LOCK_ESCROW_SOURCE: string = artifactJson.source;
+export const HASH_LOCK_ESCROW_CONTRACT_NAME: string = artifactJson.contractName;
+
+// Internal backwards-compatibility fallback for legacy 4-arg escrows lacking priceSats/buyerChangePkh:
+const LEGACY_4ARG_ESCROW_BODY_HEX =
   '5479009c63567a82012088a8537a88547a7bac77777767547a519d537ab275537a7cac777768';
+
+// Compiled body of HashLockEscrow.cash (6 args: buyerPk, sellerPk, hashLock, refundTimeout,
+// priceSats, buyerChangePkh — enforces 1..4 UTXO top-ups + trustless buyer surplus refund on BCH VM):
+const HASH_LOCK_ESCROW_BODY_HEX =
+  '5679009c63587a82012088a8537a88567a7badc0009c6300c7c37651a27854a19a6900c67852a26351c75379887651c69377687853a26352c75379887652c693776878549c6353c75379887653c6937768765679a26902260252799502fa00937857799476022202537993a063c452a2690376a91459797e0288ac7e51cd788800cc5979a16951cc707c94a26975686d6d75686d6d755167567a519d537ab275557a7cad6d6d5168';
+
+export const MAX_ESCROW_CLAIM_INPUTS = 4;
 
 export type BrowserBchNetwork = 'chipnet' | 'mainnet';
 
@@ -34,7 +46,24 @@ export interface BrowserEscrowParams {
   sellerPubkeyHex: string;
   hashLockHex: string;
   refundTimeoutBlocks: number;
+  /** When BOTH priceSats and buyerChangePkhHex are set, enforces on-chain priceSats, 1..4 UTXO top-ups, and surplus change. */
+  priceSats?: number;
+  /** 20-byte (40-char hex) P2PKH hash160 receiving any accidental overpayment surplus. */
+  buyerChangePkhHex?: string;
   network?: BrowserBchNetwork;
+}
+
+export function isV2EscrowParams(params: {
+  priceSats?: number;
+  buyerChangePkhHex?: string;
+}): params is { priceSats: number; buyerChangePkhHex: string } {
+  return (
+    typeof params.priceSats === 'number' &&
+    Number.isInteger(params.priceSats) &&
+    params.priceSats > 0 &&
+    typeof params.buyerChangePkhHex === 'string' &&
+    /^[0-9a-f]{40}$/i.test(params.buyerChangePkhHex)
+  );
 }
 
 export interface BrowserUtxo {
@@ -100,6 +129,80 @@ export function addressToLockingBytecode(address: string): Uint8Array {
     throw new Error(`Invalid Bitcoin Cash address "${address}": ${res}`);
   }
   return res.bytecode;
+}
+
+/** Extract the 20-byte P2PKH hash160 hex from a P2PKH CashAddress, or null for P2SH/invalid addresses. */
+export function addressToPkhHex(address: string): string | null {
+  const res = cashAddressToLockingBytecode(address.trim());
+  if (typeof res === 'string') return null;
+  const b = res.bytecode;
+  if (
+    b.length === 25 &&
+    b[0] === 0x76 &&
+    b[1] === 0xa9 &&
+    b[2] === 0x14 &&
+    b[23] === 0x88 &&
+    b[24] === 0xac
+  ) {
+    return binToHex(b.subarray(3, 23));
+  }
+  return null;
+}
+
+/** Compute the 20-byte P2PKH hash160 hex for a 33-byte compressed public key. */
+export function pubkeyToPkhHex(pubkey: Uint8Array | string): string {
+  const pubBytes = typeof pubkey === 'string' ? hexToBin(pubkey) : pubkey;
+  if (pubBytes.length !== 33) {
+    throw new Error(`Expected 33-byte compressed pubkey, got ${pubBytes.length}`);
+  }
+  return binToHex(hash160(pubBytes));
+}
+
+/** Encode a 20-byte P2PKH hash160 hex as a CashAddress. */
+export function pkhHexToCashAddress(
+  pkhHex: string,
+  network: BrowserBchNetwork = 'chipnet',
+): string {
+  const pkh = hexToBin(pkhHex);
+  if (pkh.length !== 20) throw new Error(`Expected 20-byte pkh, got ${pkh.length}`);
+  const lockingBytecode = encodeLockingBytecodeP2pkh(pkh);
+  const res = lockingBytecodeToCashAddress({
+    bytecode: lockingBytecode,
+    prefix: networkPrefix(network),
+  });
+  if (typeof res === 'string') throw new Error(`Failed to encode P2PKH address: ${res}`);
+  return res.address;
+}
+
+/**
+ * Select 1..MAX_ESCROW_CLAIM_INPUTS UTXOs from an escrow address whose sum >= `priceSats`.
+ * Prefers a single sufficient UTXO (matching `preferredTxId` if given), otherwise combines
+ * the largest UTXOs so buyer top-up payments complete cleanly.
+ */
+export function selectEscrowClaimUtxos(
+  utxos: BrowserUtxo[],
+  priceSats: number,
+  preferredTxId?: string,
+): BrowserUtxo[] | null {
+  if (utxos.length === 0) return null;
+  if (preferredTxId) {
+    const exactSingle = utxos.find((u) => u.txid === preferredTxId && u.satoshis >= priceSats);
+    if (exactSingle) return [exactSingle];
+  }
+  const anySingle = utxos.find((u) => u.satoshis >= priceSats);
+  if (anySingle) return [anySingle];
+
+  // Combine up to MAX_ESCROW_CLAIM_INPUTS largest UTXOs (top-up support)
+  const sorted = [...utxos].sort((a, b) => b.satoshis - a.satoshis);
+  const picked: BrowserUtxo[] = [];
+  let sum = 0;
+  for (const u of sorted) {
+    if (picked.length >= MAX_ESCROW_CLAIM_INPUTS) break;
+    picked.push(u);
+    sum += u.satoshis;
+    if (sum >= priceSats) return picked;
+  }
+  return null;
 }
 
 /** Derive P2PKH CashAddress from a 33-byte compressed secp256k1 public key. */
@@ -271,12 +374,25 @@ export function buildHashLockEscrowRedeemScript(params: BrowserEscrowParams): Ui
   }
 
   // CashScript pushes constructor params in reverse order before the compiled contract body
+  if (isV2EscrowParams(params)) {
+    const buyerChangePkh = hexToBin(params.buyerChangePkhHex);
+    return concatBytes(
+      encodeDataPush(buyerChangePkh),
+      encodeScriptIntPush(params.priceSats),
+      encodeScriptIntPush(params.refundTimeoutBlocks),
+      encodeDataPush(hashLock),
+      encodeDataPush(sellerPk),
+      encodeDataPush(buyerPk),
+      hexToBin(HASH_LOCK_ESCROW_BODY_HEX),
+    );
+  }
+
   return concatBytes(
     encodeScriptIntPush(params.refundTimeoutBlocks),
     encodeDataPush(hashLock),
     encodeDataPush(sellerPk),
     encodeDataPush(buyerPk),
-    hexToBin(HASH_LOCK_ESCROW_BODY_HEX),
+    hexToBin(LEGACY_4ARG_ESCROW_BODY_HEX),
   );
 }
 
@@ -316,24 +432,19 @@ export function computeTxId(rawTxBytes: Uint8Array): string {
   return binToHex(reverseBytes(hash256(rawTxBytes)));
 }
 
-/** Sign a single P2SH32 CashScript input using BCH Schnorr + SIGHASH_ALL | SIGHASH_FORKID. */
+/** Sign one P2SH32 CashScript input using BCH Schnorr + SIGHASH_ALL | SIGHASH_FORKID. */
 function signEscrowInputSchnorr(params: {
   tx: Transaction;
-  escrowLockingBytecode: Uint8Array;
+  inputIndex: number;
+  sourceOutputs: Output[];
   redeemScript: Uint8Array;
-  inputSatoshis: bigint;
   privateKeyHex: string;
 }): Uint8Array {
   const hashType = SigningSerializationFlag.allOutputs | SigningSerializationFlag.forkId;
   const serialization = generateSigningSerializationBch(
     {
-      inputIndex: 0,
-      sourceOutputs: [
-        {
-          lockingBytecode: params.escrowLockingBytecode,
-          valueSatoshis: params.inputSatoshis,
-        },
-      ],
+      inputIndex: params.inputIndex,
+      sourceOutputs: params.sourceOutputs,
       transaction: params.tx,
     },
     {
@@ -351,95 +462,169 @@ function signEscrowInputSchnorr(params: {
 
 /**
  * Pure browser-native CashScript `HashLockEscrow.claim(sellerSig, preimage)` transaction builder.
- * Sweeps the escrowed UTXO straight to `payoutAddress` while revealing `preimageTHex` on-chain.
+ * Supports both legacy v1 (1 UTXO) and v2 (1..4 UTXO top-ups + VM-enforced buyer surplus refund).
  */
 export function buildSignedClaimTxBrowser(params: {
   escrowParams: BrowserEscrowParams;
-  escrowUtxo: BrowserUtxo;
+  escrowUtxo?: BrowserUtxo;
+  escrowUtxos?: BrowserUtxo[];
   sellerPrivateKeyHex: string;
   preimageTHex: string;
   payoutAddress: string;
   feeSats?: number;
-}): { rawTxHex: string; txid: string; payoutSats: number } {
+}): {
+  rawTxHex: string;
+  txid: string;
+  payoutSats: number;
+  buyerChangeSats: number;
+  buyerChangeAddress?: string;
+} {
   const preimage = hexToBin(params.preimageTHex);
   if (preimage.length !== 32) {
     throw new Error(`preimageTHex must be 32 bytes`);
   }
-  // Sanity-check SHA256(preimage) == hashLock before signing
   if (binToHex(sha256.hash(preimage)) !== params.escrowParams.hashLockHex.toLowerCase()) {
     throw new Error('preimageTHex does not match hashLockHex');
   }
 
-  const feeSats = params.feeSats ?? 480;
-  const payoutSats = params.escrowUtxo.satoshis - feeSats;
-  if (payoutSats < 546) {
+  const utxos =
+    params.escrowUtxos && params.escrowUtxos.length > 0
+      ? params.escrowUtxos
+      : params.escrowUtxo
+        ? [params.escrowUtxo]
+        : [];
+  if (utxos.length === 0) {
+    throw new Error('At least one escrow UTXO is required to build a claim transaction.');
+  }
+  const v2 = isV2EscrowParams(params.escrowParams);
+  if (v2 && utxos.length > MAX_ESCROW_CLAIM_INPUTS) {
+    throw new Error(`At most ${MAX_ESCROW_CLAIM_INPUTS} escrow UTXOs can be combined in one claim.`);
+  }
+
+  const totalInSats = utxos.reduce((sum, u) => sum + u.satoshis, 0);
+  if (v2 && totalInSats < params.escrowParams.priceSats!) {
     throw new Error(
-      `Escrow UTXO (${params.escrowUtxo.satoshis} sats) is too small to cover claim fee (${feeSats} sats)`,
+      `Combined escrow inputs (${totalInSats} sats) are below agreed price (${params.escrowParams.priceSats} sats).`,
     );
   }
+
+  const defaultFee = v2 ? 500 * utxos.length + 140 : 480 * utxos.length;
+  const feeSats = params.feeSats ?? defaultFee;
+
+  let payoutSats = totalInSats - feeSats;
+  let buyerChangeSats = 0;
+  let buyerChangeAddress: string | undefined;
+  const outputs: Output[] = [];
 
   const { lockingBytecode, redeemScript } = deriveHashLockEscrowAddress(params.escrowParams);
   const payoutLockingBytecode = addressToLockingBytecode(params.payoutAddress);
 
+  if (v2) {
+    const agreedPrice = params.escrowParams.priceSats!;
+    const surplus = totalInSats - agreedPrice;
+    const candidatePayout = Math.min(agreedPrice, Math.max(546, agreedPrice - feeSats));
+    const candidateChange = totalInSats - candidatePayout - feeSats;
+    if (surplus > 0 && candidateChange >= 546) {
+      payoutSats = candidatePayout;
+      buyerChangeSats = candidateChange;
+      const changeLock = encodeLockingBytecodeP2pkh(hexToBin(params.escrowParams.buyerChangePkhHex!));
+      buyerChangeAddress = pkhHexToCashAddress(
+        params.escrowParams.buyerChangePkhHex!,
+        params.escrowParams.network ?? 'chipnet',
+      );
+      outputs.push(
+        { lockingBytecode: payoutLockingBytecode, valueSatoshis: BigInt(payoutSats) },
+        { lockingBytecode: changeLock, valueSatoshis: BigInt(buyerChangeSats) },
+      );
+    }
+  }
+
+  if (outputs.length === 0) {
+    if (payoutSats < 546) {
+      throw new Error(
+        `Escrow UTXOs (${totalInSats} sats) are too small to cover claim fee (${feeSats} sats)`,
+      );
+    }
+    outputs.push({
+      lockingBytecode: payoutLockingBytecode,
+      valueSatoshis: BigInt(payoutSats),
+    });
+  }
+
   const tx: Transaction = {
     version: 2,
     locktime: 0,
-    inputs: [
-      {
-        outpointTransactionHash: hexToBin(params.escrowUtxo.txid),
-        outpointIndex: params.escrowUtxo.vout,
-        sequenceNumber: 0xfffffffe,
-        unlockingBytecode: new Uint8Array(),
-      },
-    ],
-    outputs: [
-      {
-        lockingBytecode: payoutLockingBytecode,
-        valueSatoshis: BigInt(payoutSats),
-      },
-    ],
+    inputs: utxos.map((u) => ({
+      outpointTransactionHash: hexToBin(u.txid),
+      outpointIndex: u.vout,
+      sequenceNumber: 0xfffffffe,
+      unlockingBytecode: new Uint8Array(),
+    })),
+    outputs,
   };
 
-  const sigWithHashType = signEscrowInputSchnorr({
-    tx,
-    escrowLockingBytecode: lockingBytecode,
-    redeemScript,
-    inputSatoshis: BigInt(params.escrowUtxo.satoshis),
-    privateKeyHex: params.sellerPrivateKeyHex,
-  });
+  const sourceOutputs: Output[] = utxos.map((u) => ({
+    lockingBytecode,
+    valueSatoshis: BigInt(u.satoshis),
+  }));
 
-  // ABI selector 0 = claim(sellerSig, preimage): push preimage, push sig, OP_0, push redeemScript
-  tx.inputs[0].unlockingBytecode = concatBytes(
-    encodeDataPush(preimage),
-    encodeDataPush(sigWithHashType),
-    new Uint8Array([0x00]), // OP_0 -> claim branch
-    encodeDataPush(redeemScript),
-  );
+  for (let i = 0; i < utxos.length; i++) {
+    const sigWithHashType = signEscrowInputSchnorr({
+      tx,
+      inputIndex: i,
+      sourceOutputs,
+      redeemScript,
+      privateKeyHex: params.sellerPrivateKeyHex,
+    });
+    // ABI selector 0 = claim(sellerSig, preimage): push preimage, push sig, OP_0, push redeemScript
+    tx.inputs[i].unlockingBytecode = concatBytes(
+      encodeDataPush(preimage),
+      encodeDataPush(sigWithHashType),
+      new Uint8Array([0x00]), // OP_0 -> claim branch
+      encodeDataPush(redeemScript),
+    );
+  }
 
   const encoded = encodeTransaction(tx);
   return {
     rawTxHex: binToHex(encoded),
     txid: computeTxId(encoded),
     payoutSats,
+    buyerChangeSats,
+    ...(buyerChangeAddress ? { buyerChangeAddress } : {}),
   };
 }
 
 /**
  * Pure browser-native CashScript `HashLockEscrow.refund(buyerSig)` transaction builder.
  * Uses BIP68 relative CSV (`sequenceNumber = refundTimeoutBlocks`) for unilateral buyer refunds.
+ * Supports refunding one or multiple matured UTXOs at the same escrow in a single transaction.
  */
 export function buildSignedRefundTxBrowser(params: {
   escrowParams: BrowserEscrowParams;
-  escrowUtxo: BrowserUtxo;
+  escrowUtxo?: BrowserUtxo;
+  escrowUtxos?: BrowserUtxo[];
   buyerPrivateKeyHex: string;
   refundAddress: string;
   feeSats?: number;
 }): { rawTxHex: string; txid: string; refundSats: number } {
-  const feeSats = params.feeSats ?? 450;
-  const refundSats = params.escrowUtxo.satoshis - feeSats;
+  const utxos =
+    params.escrowUtxos && params.escrowUtxos.length > 0
+      ? params.escrowUtxos
+      : params.escrowUtxo
+        ? [params.escrowUtxo]
+        : [];
+  if (utxos.length === 0) {
+    throw new Error('At least one escrow UTXO is required to build a refund transaction.');
+  }
+
+  const v2 = isV2EscrowParams(params.escrowParams);
+  const totalInSats = utxos.reduce((sum, u) => sum + u.satoshis, 0);
+  const feeSats = params.feeSats ?? (v2 ? 460 * utxos.length + 120 : 450 * utxos.length);
+  const refundSats = totalInSats - feeSats;
   if (refundSats < 546) {
     throw new Error(
-      `Escrow UTXO (${params.escrowUtxo.satoshis} sats) is too small to cover refund fee (${feeSats} sats)`,
+      `Escrow UTXO(s) (${totalInSats} sats) are too small to cover refund fee (${feeSats} sats)`,
     );
   }
 
@@ -449,14 +634,12 @@ export function buildSignedRefundTxBrowser(params: {
   const tx: Transaction = {
     version: 2,
     locktime: 0,
-    inputs: [
-      {
-        outpointTransactionHash: hexToBin(params.escrowUtxo.txid),
-        outpointIndex: params.escrowUtxo.vout,
-        sequenceNumber: params.escrowParams.refundTimeoutBlocks,
-        unlockingBytecode: new Uint8Array(),
-      },
-    ],
+    inputs: utxos.map((u) => ({
+      outpointTransactionHash: hexToBin(u.txid),
+      outpointIndex: u.vout,
+      sequenceNumber: params.escrowParams.refundTimeoutBlocks,
+      unlockingBytecode: new Uint8Array(),
+    })),
     outputs: [
       {
         lockingBytecode: refundLockingBytecode,
@@ -465,20 +648,26 @@ export function buildSignedRefundTxBrowser(params: {
     ],
   };
 
-  const sigWithHashType = signEscrowInputSchnorr({
-    tx,
-    escrowLockingBytecode: lockingBytecode,
-    redeemScript,
-    inputSatoshis: BigInt(params.escrowUtxo.satoshis),
-    privateKeyHex: params.buyerPrivateKeyHex,
-  });
+  const sourceOutputs: Output[] = utxos.map((u) => ({
+    lockingBytecode,
+    valueSatoshis: BigInt(u.satoshis),
+  }));
 
-  // ABI selector 1 = refund(buyerSig): push sig, OP_1, push redeemScript
-  tx.inputs[0].unlockingBytecode = concatBytes(
-    encodeDataPush(sigWithHashType),
-    new Uint8Array([0x51]), // OP_1 -> refund branch
-    encodeDataPush(redeemScript),
-  );
+  for (let i = 0; i < utxos.length; i++) {
+    const sigWithHashType = signEscrowInputSchnorr({
+      tx,
+      inputIndex: i,
+      sourceOutputs,
+      redeemScript,
+      privateKeyHex: params.buyerPrivateKeyHex,
+    });
+    // ABI selector 1 = refund(buyerSig): push sig, OP_1, push redeemScript
+    tx.inputs[i].unlockingBytecode = concatBytes(
+      encodeDataPush(sigWithHashType),
+      new Uint8Array([0x51]), // OP_1 -> refund branch
+      encodeDataPush(redeemScript),
+    );
+  }
 
   const encoded = encodeTransaction(tx);
   return {
@@ -670,5 +859,190 @@ export function buildUnsignedAnchorWcTx(params: {
     sourceOutputs,
     broadcast: true,
     userPrompt: `Anchor Hashwick listing "${params.listingTitle}" on Bitcoin Cash`,
+  };
+}
+
+/**
+ * Decode a raw `OP_RETURN` locking bytecode if it is a valid `HWK1` listing anchor:
+ * `OP_RETURN <4B "HWK1"> <20B creatorIdPrefix> <32B listingSha256>`.
+ */
+export function decodeAnchorOpReturnBrowser(
+  lockingBytecode: Uint8Array,
+): { magic: string; creatorIdPrefixHex: string; listingSha256Hex: string } | null {
+  if (lockingBytecode.length < 2 || lockingBytecode[0] !== 0x6a) return null;
+  const pushes = extractScriptPushesBrowser(lockingBytecode.slice(1));
+  if (pushes.length !== 3) return null;
+  const magic = String.fromCharCode(...pushes[0]);
+  if (magic !== 'HWK1' || pushes[1].length !== 20 || pushes[2].length !== 32) return null;
+  return {
+    magic,
+    creatorIdPrefixHex: binToHex(pushes[1]),
+    listingSha256Hex: binToHex(pushes[2]),
+  };
+}
+
+/** Compute an immutable SHA-256 fingerprint of the exact serialized unsigned BCH transaction. */
+export function hashUnsignedWcTransaction(wcTx: BrowserWcTransactionObject): string {
+  const raw = encodeTransaction(wcTx.transaction);
+  return binToHex(sha256.hash(raw));
+}
+
+export interface VerifiedDecodedWcTx {
+  unsignedTxHash: string;
+  inputs: Array<{
+    txid: string;
+    vout: number;
+    satoshis: number;
+    address: string | null;
+  }>;
+  outputs: Array<{
+    index: number;
+    satoshis: number;
+    lockingBytecodeHex: string;
+    address: string | null;
+    opReturn: {
+      rawHex: string;
+      anchor: { magic: string; creatorIdPrefixHex: string; listingSha256Hex: string } | null;
+    } | null;
+  }>;
+  totalInputSats: number;
+  totalOutputSats: number;
+  feeSats: number;
+  verifiedContract?: {
+    contractName: string;
+    source: string;
+    escrowAddress: string;
+    scriptHashHex: string;
+    outputIndex: number;
+  };
+}
+
+/**
+ * Decode and cryptographically verify an unsigned WalletConnect transaction object strictly from
+ * its serialized BCH bytes (`encodeTransaction` -> `decodeTransaction`), ensuring a transaction
+ * breakdown can never display inputs, outputs, addresses, amounts, or contract source different
+ * from what will actually be signed.
+ */
+export function verifyAndDecodeUnsignedWcTx(
+  wcTx: BrowserWcTransactionObject,
+  options: {
+    network?: BrowserBchNetwork;
+    escrowParams?: BrowserEscrowParams;
+    expectedAnchor?: { creatorIdPrefixHex: string; listingSha256Hex: string };
+  } = {},
+): VerifiedDecodedWcTx {
+  const network = options.network ?? 'chipnet';
+  const raw = encodeTransaction(wcTx.transaction);
+  const unsignedTxHash = binToHex(sha256.hash(raw));
+  const decoded = decodeTransaction(raw);
+  if (typeof decoded === 'string') {
+    throw new Error(`Invalid unsigned BCH transaction: ${decoded}`);
+  }
+  if (decoded.inputs.length !== wcTx.sourceOutputs.length) {
+    throw new Error(
+      `Unsigned transaction input count (${decoded.inputs.length}) does not match sourceOutputs (${wcTx.sourceOutputs.length}).`,
+    );
+  }
+
+  const inputs = decoded.inputs.map((inp, idx) => {
+    const src = wcTx.sourceOutputs[idx];
+    const txid = binToHex(inp.outpointTransactionHash);
+    const srcTxid = binToHex(src.outpointTransactionHash);
+    if (txid !== srcTxid || inp.outpointIndex !== src.outpointIndex) {
+      throw new Error(`Unsigned transaction input #${idx} does not match its sourceOutput.`);
+    }
+    const addrRes = lockingBytecodeToCashAddress({
+      bytecode: src.lockingBytecode,
+      prefix: networkPrefix(network),
+    });
+    return {
+      txid,
+      vout: inp.outpointIndex,
+      satoshis: Number(src.valueSatoshis),
+      address: typeof addrRes === 'string' ? null : addrRes.address,
+    };
+  });
+
+  const outputs = decoded.outputs.map((out, index) => {
+    const lockingBytecodeHex = binToHex(out.lockingBytecode);
+    if (out.lockingBytecode.length > 0 && out.lockingBytecode[0] === 0x6a) {
+      return {
+        index,
+        satoshis: Number(out.valueSatoshis),
+        lockingBytecodeHex,
+        address: null,
+        opReturn: {
+          rawHex: lockingBytecodeHex,
+          anchor: decodeAnchorOpReturnBrowser(out.lockingBytecode),
+        },
+      };
+    }
+    const addrRes = lockingBytecodeToCashAddress({
+      bytecode: out.lockingBytecode,
+      prefix: networkPrefix(network),
+    });
+    return {
+      index,
+      satoshis: Number(out.valueSatoshis),
+      lockingBytecodeHex,
+      address: typeof addrRes === 'string' ? null : addrRes.address,
+      opReturn: null,
+    };
+  });
+
+  const totalInputSats = inputs.reduce((sum, i) => sum + i.satoshis, 0);
+  const totalOutputSats = outputs.reduce((sum, o) => sum + o.satoshis, 0);
+  const feeSats = totalInputSats - totalOutputSats;
+  if (feeSats < 0) {
+    throw new Error(`Unsigned transaction outputs (${totalOutputSats}) exceed inputs (${totalInputSats}).`);
+  }
+
+  let verifiedContract: VerifiedDecodedWcTx['verifiedContract'];
+  if (options.escrowParams) {
+    const derived = deriveHashLockEscrowAddress({ ...options.escrowParams, network });
+    const expectedLockHex = binToHex(derived.lockingBytecode);
+    const matchOut = outputs.find((o) => o.lockingBytecodeHex === expectedLockHex);
+    if (!matchOut) {
+      throw new Error(
+        `Transaction output does not match compiled ${HASH_LOCK_ESCROW_CONTRACT_NAME} contract (${derived.escrowAddress}).`,
+      );
+    }
+    const scriptHashHex = binToHex(hash256(derived.redeemScript));
+    // P2SH32 locking bytecode is strictly OP_HASH256 (0xaa) PUSH32 (0x20) <32B hash256> OP_EQUAL (0x87)
+    const expectedP2sh32Hex = `aa20${scriptHashHex}87`;
+    if (matchOut.lockingBytecodeHex !== expectedP2sh32Hex) {
+      throw new Error('Verified escrow output is not a valid P2SH32 commitment to the redeem script.');
+    }
+    verifiedContract = {
+      contractName: HASH_LOCK_ESCROW_CONTRACT_NAME,
+      source: HASH_LOCK_ESCROW_SOURCE,
+      escrowAddress: derived.escrowAddress,
+      scriptHashHex,
+      outputIndex: matchOut.index,
+    };
+  }
+
+  if (options.expectedAnchor) {
+    const expectedPrefix = options.expectedAnchor.creatorIdPrefixHex.toLowerCase();
+    const expectedSha = options.expectedAnchor.listingSha256Hex.toLowerCase();
+    const anchorOut = outputs.find(
+      (o) =>
+        o.opReturn?.anchor &&
+        o.opReturn.anchor.creatorIdPrefixHex === expectedPrefix &&
+        o.opReturn.anchor.listingSha256Hex === expectedSha,
+    );
+    if (!anchorOut) {
+      throw new Error('Transaction OP_RETURN anchor output does not match the signed listing hash.');
+    }
+  }
+
+  return {
+    unsignedTxHash,
+    inputs,
+    outputs,
+    totalInputSats,
+    totalOutputSats,
+    feeSats,
+    verifiedContract,
   };
 }

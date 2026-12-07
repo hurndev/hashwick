@@ -217,7 +217,7 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
           <div className="space-y-1.5">
             <h2 className="text-xl font-bold tracking-[-0.02em] text-[var(--hw-ink)]">Random samples from the work itself</h2>
             <p className="max-w-3xl text-sm leading-relaxed text-[var(--hw-ink-muted)]">
-              A confirmed BCH block—not the seller—chooses samples from the committed files: book pages, comic panels, or slices of documents, audio, video, and other formats.
+              A confirmed BCH block—not the seller—picks partial samples from compatible files: audio or video clips, masked image bands, book or comic pages, and text excerpts.
             </p>
           </div>
         </div>
@@ -225,19 +225,16 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
           <div className="rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-4">
             <h3 className="text-sm font-bold text-[var(--hw-ink)]">Selection cannot be cherry-picked</h3>
             <p className="mt-1.5 text-sm leading-relaxed text-[var(--hw-ink-muted)]">
-              The listing commits to the work before its anchor block is known. That block&apos;s hash then selects the samples, preventing the seller from cherry-picking a misleading preview.
+              The listing commits to the files before its anchor block exists. That block&apos;s hash selects the samples fairly—never a whole file, and never cherry-picked.
             </p>
           </div>
           <div className="rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-4">
             <h3 className="text-sm font-bold text-[var(--hw-ink)]">Previews belong to the purchase</h3>
             <p className="mt-1.5 text-sm leading-relaxed text-[var(--hw-ink-muted)]">
-              The seller reveals only the selected slice keys with <code className="font-mono-code">pi_sample</code> proofs. Your browser recomputes the selection and verifies every proof and file hash locally, reducing trust in the seller without trusting the storefront.
+              The seller reveals only the selected slice keys with <code className="font-mono-code">pi_sample</code> proofs. Your browser verifies the selection, proofs, and file hashes locally before previewing inline.
             </p>
           </div>
         </div>
-        <p className="mt-4 text-sm leading-relaxed text-[var(--hw-ink-muted)]">
-          Samples verify the parts they reveal; they cannot judge the quality of the remaining work. Multi-file downloads, flexible pricing, mirrors, and encrypted 12-word purchase backups use the same self-custodial model.
-        </p>
       </section>
 
       <section>
@@ -321,7 +318,7 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
             actor="buyer"
             icon={Cpu}
             title="Verify the proof before paying"
-            body="The buyer’s browser opens the envelope, checks that the price and refund timeout match the listing, and verifies pi_wrap locally in WASM. If the proof or terms do not match h_master, checkout stops before any wallet prompt appears."
+            body="The buyer’s browser opens the envelope, checks that the agreed price and refund timeout match the order, and verifies pi_wrap locally in WASM. If the proof or terms do not match h_master, checkout stops before any wallet prompt appears."
             formula="verify_kkw(h_t, h_master, e, pi_wrap) == true"
           />
           <FlowStep
@@ -329,8 +326,8 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
             actor="bch"
             icon={Lock}
             title="Lock BCH in the escrow contract"
-            body="The buyer sends the listed amount from their BCH wallet (via QR code or connected wallet) to the deterministic P2SH32 HashLockEscrow address. The buyer’s local vault keeps the ephemeral refund keypair for this swap."
-            formula="HashLockEscrow(buyerPk, sellerPk, h_t, refundTimeoutBlocks)"
+            body="The buyer sends the agreed amount from their BCH wallet (via QR code or connected wallet) to the deterministic P2SH32 HashLockEscrow address. The contract enforces the full price on-chain, supports topping up across up to 4 UTXOs, and returns any overpayment to buyerChangePkh automatically. The buyer’s local vault keeps the ephemeral refund keypair for this swap."
+            formula="HashLockEscrow(buyerPk, sellerPk, h_t, refundTimeoutBlocks, priceSats, buyerChangePkh)"
           />
         </div>
 
@@ -342,8 +339,10 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
             </h3>
             <p className="mt-1 text-sm leading-relaxed text-[var(--hw-ink-muted)]">
               Public listings omit static BCH payout and escrow keys. Each offer derives a fresh{' '}
-              <code className="font-mono-code">sellerPk</code> and a fresh watch-only HD{' '}
-              <code className="font-mono-code">xpub</code> payout address inside the buyer&apos;s
+              <code className="font-mono-code">sellerPk</code> and seals the payout address—either
+              a fresh address derived from a watch-only HD{' '}
+              <code className="font-mono-code">xpub</code>/<code className="font-mono-code">tpub</code>{' '}
+              (Anonymous mode) or a standard BCH address (Transparent mode)—inside the buyer&apos;s
               ML-KEM-768 envelope, and the buyer&apos;s funding notice and seller&apos;s claim
               notice are encrypted end-to-end as well. The storefront never sees{' '}
               <code className="font-mono-code">e</code>,{' '}
@@ -377,7 +376,10 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
                     To spend the escrow, the seller&apos;s claim transaction must include a valid{' '}
                     <code className="font-mono-code">sellerSig</code> and the preimage{' '}
                     <code className="font-mono-code">t</code> satisfying{' '}
-                    <code className="font-mono-code">SHA256(t) == h_t</code>.
+                    <code className="font-mono-code">SHA256(t) == h_t</code>, while the contract
+                    verifies <code className="font-mono-code">priceSats</code> is met and routes
+                    any surplus change back to{' '}
+                    <code className="font-mono-code">buyerChangePkh</code>.
                   </p>
                 </div>
               </li>
@@ -390,8 +392,9 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
                     the claim transaction, recovers{' '}
                     <code className="font-mono-code">K_master</code> from{' '}
                     <code className="font-mono-code">e</code>, checks it against{' '}
-                    <code className="font-mono-code">h_master</code>, and decrypts the file in
-                    authenticated 1 MiB chunks.
+                    <code className="font-mono-code">h_master</code>, fetches the encrypted files
+                    from the storefront or mirrors, and decrypts them in authenticated 1 MiB
+                    chunks.
                   </p>
                 </div>
               </li>
@@ -446,8 +449,8 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
           {[
             ['ML-DSA-65', 'FIPS 204', 'Post-quantum signatures for creator IDs, listings, revisions, and online heartbeats.'],
             ['ML-KEM-768', 'FIPS 203', 'Post-quantum key encapsulation sealing each offer exclusively to one buyer.'],
-            ['KKW · pi_wrap', '128-bit PQ', 'Hash-based MPC-in-the-Head proof tying t and e to h_master with no trusted setup.'],
-            ['CashScript', 'BCH P2SH32', 'On-chain SHA-256 hash-lock claims, BIP68 CSV refunds, and 0-conf DSProof checks.'],
+            ['KKW · pi_wrap & pi_sample', '128-bit PQ', 'Hash-based MPC-in-the-Head proofs tying escrow keys and revealed samples to h_master with no trusted setup.'],
+            ['CashScript', 'BCH P2SH32', 'On-chain SHA-256 hash-lock claims, price and surplus-change covenants, BIP68 CSV refunds, and 0-conf DSProof checks.'],
           ].map(([name, tag, description]) => (
             <div key={name} className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-5">
               <div className="font-mono-code text-sm text-[var(--hw-accent)]">{tag}</div>

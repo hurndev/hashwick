@@ -122,7 +122,6 @@ test('Phase 2.2: BCH block-hash random sampling enforces confirmation, rejects c
         originalMimeType: 'application/epub+zip',
         sliceArtifactIds: artifacts.map((a) => a.id),
         sampleCount: 3,
-        spoilerWindowPercent: 80,
       },
       publishedAt: new Date().toISOString(),
     };

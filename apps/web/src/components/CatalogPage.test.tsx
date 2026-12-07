@@ -40,7 +40,6 @@ function listing(overrides: Partial<Listing>): Listing {
     formatSummary: 'FLAC',
     fulfillment: instantFulfillment,
     publishedAt: '2026-01-01',
-    coverVariant: 'amber-telemetry',
     description: 'Description',
     contents: ['file.flac'],
     protocol: {

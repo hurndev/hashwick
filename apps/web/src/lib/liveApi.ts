@@ -6,7 +6,6 @@ import {
   type BrowserBchNetwork,
 } from '@hashwick/contracts/browser';
 import type {
-  CoverVariant,
   FreePreviewKind,
   Listing,
   RandomSamplingInfo,
@@ -20,9 +19,22 @@ export const INDEXER_URL =
   (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_HASHWICK_INDEXER_URL ??
   'http://127.0.0.1:4787';
 
-export const WALLET_BRIDGE_URL =
-  (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_HASHWICK_WALLET_URL ??
-  'http://127.0.0.1:4789';
+/**
+ * Local-only dev wallet bridge (`:4789`). Never point production traffic at it.
+ *
+ * - An explicit `VITE_HASHWICK_WALLET_URL` wins, including an empty string (public deployments).
+ * - Otherwise only local Vite dev (`import.meta.env.DEV === true`) falls back to loopback.
+ * - Production builds without the env var use `''`, which disables every bridge call.
+ */
+export const WALLET_BRIDGE_URL: string = (() => {
+  const env = (
+    import.meta as unknown as { env?: { VITE_HASHWICK_WALLET_URL?: string; DEV?: boolean } }
+  ).env;
+  if (env?.VITE_HASHWICK_WALLET_URL !== undefined) {
+    return env.VITE_HASHWICK_WALLET_URL.trim();
+  }
+  return env?.DEV === true ? 'http://127.0.0.1:4789' : '';
+})();
 
 export const INSTANT_REFUND_TIMEOUT_BLOCKS = 2;
 export const INSTANT_OFFER_TIMEOUT_MS = 30_000;
@@ -407,17 +419,6 @@ export async function publishRandomSamplesLive(sampleSet: LiveSignedRandomSample
   }
 }
 
-const COVER_CYCLE: CoverVariant[] = [
-  'amber-telemetry',
-  'sovereign-notes',
-  'taktik-synth',
-  'maritime-ais',
-  'concrete-tape',
-  'mono-grid',
-  'vellum-type',
-  'substation-nocturnes',
-];
-
 function remoteSourceToMedia(
   source: { sha256: string; sizeBytes: number; mimeType: string; mirrors: string[] },
 ): SignedMediaSource {
@@ -465,11 +466,6 @@ export function mapRemoteRowToListing(row: RemoteSignedListingRow, index: number
         ? `An automatic seller client is online and waits for 1 BCH block. Storefront never sees your decryption key. Unilateral refund after ${refundAfterLabel}.`
         : `Request purchase with zero BCH locked. Once a seller client seals your post-quantum offer, pay and unlock. Unilateral refund after ${refundAfterLabel} if unclaimed.`;
 
-  const knownCover: Record<string, CoverVariant> = {
-    'amber-telemetry': 'amber-telemetry',
-    'sovereign-protocols': 'sovereign-notes',
-  };
-
   return {
     id: b.listingId,
     revision: row.revision,
@@ -512,7 +508,6 @@ export function mapRemoteRowToListing(row: RemoteSignedListingRow, index: number
     },
     featured: index === 0,
     publishedAt: b.publishedAt.slice(0, 10),
-    coverVariant: knownCover[b.listingId] ?? COVER_CYCLE[index % COVER_CYCLE.length],
     description: b.description,
     contents: b.contents,
     artifacts: b.artifacts?.map((item) => ({
@@ -578,6 +573,8 @@ export async function fetchCreatorDomainVerificationLive(
 }
 
 export async function fetchLiveWalletStatus(): Promise<LiveWalletStatus | null> {
+  // Public deployments have no wallet bridge; never poll the web origin for one.
+  if (!WALLET_BRIDGE_URL) return null;
   try {
     const res = await fetch(`${WALLET_BRIDGE_URL}/api/wallet/status`, {
       signal: AbortSignal.timeout(10_000),
@@ -628,6 +625,8 @@ export async function computeEscrowAddressLive(params: {
   sellerPubkeyHex: string;
   hashLockHex: string;
   refundTimeoutBlocks: number;
+  priceSats?: number;
+  buyerChangePkhHex?: string;
   network?: BrowserBchNetwork;
 }): Promise<{ escrowAddress: string; buyerPubkeyHex: string }> {
   // Pure browser-native deterministic CashScript P2SH32 derivation — zero trust in indexer!
@@ -636,6 +635,9 @@ export async function computeEscrowAddressLive(params: {
     sellerPubkeyHex: params.sellerPubkeyHex,
     hashLockHex: params.hashLockHex,
     refundTimeoutBlocks: params.refundTimeoutBlocks,
+    ...(params.priceSats && params.buyerChangePkhHex
+      ? { priceSats: params.priceSats, buyerChangePkhHex: params.buyerChangePkhHex }
+      : {}),
     network: params.network ?? cachedNetwork,
   });
   return {
@@ -647,10 +649,13 @@ export async function computeEscrowAddressLive(params: {
 export async function fetchEscrowUtxosLive(
   address: string,
 ): Promise<Array<{ txid: string; vout: number; satoshis: number }>> {
-  for (const url of [
-    `${INDEXER_URL}/api/chain/utxos?address=${encodeURIComponent(address)}`,
-    `${WALLET_BRIDGE_URL}/api/wallet/escrow-utxos?address=${encodeURIComponent(address)}`,
-  ]) {
+  const urls = [`${INDEXER_URL}/api/chain/utxos?address=${encodeURIComponent(address)}`];
+  if (WALLET_BRIDGE_URL) {
+    urls.push(
+      `${WALLET_BRIDGE_URL}/api/wallet/escrow-utxos?address=${encodeURIComponent(address)}`,
+    );
+  }
+  for (const url of urls) {
     try {
       const res = await fetch(url, { signal: AbortSignal.timeout(8_000) });
       if (res.ok) {
@@ -671,10 +676,9 @@ export async function fetchEscrowStatusLive(params: {
   fundTxId?: string;
   refundTimeoutBlocks: number;
 }): Promise<LiveEscrowStatus | null> {
-  for (const url of [
-    `${INDEXER_URL}/api/chain/escrow-status`,
-    `${WALLET_BRIDGE_URL}/api/wallet/escrow-status`,
-  ]) {
+  const urls = [`${INDEXER_URL}/api/chain/escrow-status`];
+  if (WALLET_BRIDGE_URL) urls.push(`${WALLET_BRIDGE_URL}/api/wallet/escrow-status`);
+  for (const url of urls) {
     try {
       const res = await fetch(url, {
         method: 'POST',
@@ -705,10 +709,9 @@ export async function extractPreimageLive(params: {
     );
     if (localPreimage) return localPreimage;
   }
-  for (const url of [
-    `${INDEXER_URL}/api/chain/extract-preimage`,
-    `${WALLET_BRIDGE_URL}/api/wallet/extract-preimage`,
-  ]) {
+  const urls = [`${INDEXER_URL}/api/chain/extract-preimage`];
+  if (WALLET_BRIDGE_URL) urls.push(`${WALLET_BRIDGE_URL}/api/wallet/extract-preimage`);
+  for (const url of urls) {
     try {
       const res = await fetch(url, {
         method: 'POST',
@@ -732,9 +735,13 @@ export async function claimRefundLive(params: {
   sellerPubkeyHex: string;
   hashLockHex: string;
   refundTimeoutBlocks: number;
+  priceSats?: number;
+  buyerChangePkhHex?: string;
   refundAddress?: string;
   fundTxId?: string;
   requestId?: string;
+  /** 64-char hex secret bound to the request at creation; required by secured storefronts. */
+  cancelToken?: string;
   network?: BrowserBchNetwork;
 }): Promise<{ refundTxId: string; refundTxHex: string; refundAddress: string }> {
   // 1. Pure browser-native CashScript refund signing (zero :4789 dev bridge needed!)
@@ -749,19 +756,24 @@ export async function claimRefundLive(params: {
       sellerPubkeyHex: params.sellerPubkeyHex,
       hashLockHex: params.hashLockHex,
       refundTimeoutBlocks: params.refundTimeoutBlocks,
+      ...(params.priceSats && params.buyerChangePkhHex
+        ? { priceSats: params.priceSats, buyerChangePkhHex: params.buyerChangePkhHex }
+        : {}),
       network,
     };
     const { escrowAddress } = deriveHashLockEscrowAddress(escrowParams);
     const utxos = await fetchEscrowUtxosLive(escrowAddress);
-    const targetUtxo =
-      (params.fundTxId ? utxos.find((u) => u.txid === params.fundTxId) : null) ?? utxos[0];
-    if (!targetUtxo) {
+    if (utxos.length === 0) {
       throw new Error('No unspent UTXO found at escrow address (already claimed or refunded).');
     }
+    // Prefer sweeping all UTXOs if none specifically requested, or try all UTXOs first (and fallback to target UTXO if one is still unmatured).
+    const preferredUtxo =
+      (params.fundTxId ? utxos.find((u) => u.txid === params.fundTxId) : null) ?? utxos[0];
+    const targetUtxos = utxos.length > 1 && !params.fundTxId ? utxos : [preferredUtxo];
 
     const signed = buildSignedRefundTxBrowser({
       escrowParams,
-      escrowUtxo: targetUtxo,
+      escrowUtxos: targetUtxos,
       buyerPrivateKeyHex: params.buyerPrivateKeyHex,
       refundAddress: cleanRefundAddr,
     });
@@ -791,7 +803,9 @@ export async function claimRefundLive(params: {
       void fetch(`${INDEXER_URL}/api/requests/${encodeURIComponent(params.requestId)}/refund`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({}),
+        body: JSON.stringify(
+          params.cancelToken ? { cancelToken: params.cancelToken } : {},
+        ),
       }).catch(() => {});
     }
 
@@ -804,6 +818,11 @@ export async function claimRefundLive(params: {
 
   // 2. Fallback to local dev wallet bridge if user didn't supply a refund address
   if (!params.refundAddress?.trim()) {
+    if (!WALLET_BRIDGE_URL) {
+      throw new Error(
+        'Enter a Default Refund Address in Purchases (or connect your BCH wallet) to broadcast a browser-native refund.',
+      );
+    }
     try {
       const res = await fetch(`${WALLET_BRIDGE_URL}/api/wallet/refund-escrow`, {
         method: 'POST',
@@ -895,6 +914,11 @@ export async function fetchAdminListingsLive(
     const json = (await res.json()) as { listings: RemoteSignedListingRow[] };
     return json.listings;
   }
+  if (!WALLET_BRIDGE_URL) {
+    throw new Error(
+      'Admin listing access requires a storefront admin token in public deployments (the local wallet bridge is disabled).',
+    );
+  }
   const res = await fetch(`${WALLET_BRIDGE_URL}/api/admin/listings`, {
     signal: AbortSignal.timeout(8_000),
   });
@@ -903,11 +927,21 @@ export async function fetchAdminListingsLive(
   return json.listings;
 }
 
+export interface ModerateListingResult {
+  purgedBlobCount?: number;
+}
+
 export async function moderateListingLive(
   listingId: string,
   approvalStatus: 'pending' | 'approved' | 'rejected',
   adminToken?: string,
-): Promise<void> {
+  purgeBlobs?: boolean,
+): Promise<ModerateListingResult> {
+  const moderationBody = {
+    approvalStatus,
+    ...(typeof purgeBlobs === 'boolean' ? { purgeBlobs } : {}),
+  };
+
   if (adminToken) {
     const res = await fetch(
       `${INDEXER_URL}/api/admin/listings/${encodeURIComponent(listingId)}/moderate`,
@@ -917,26 +951,149 @@ export async function moderateListingLive(
           'content-type': 'application/json',
           'x-admin-token': adminToken,
         },
-        body: JSON.stringify({ approvalStatus }),
+        body: JSON.stringify(moderationBody),
         signal: AbortSignal.timeout(10_000),
       },
     );
+    const json = (await res.json().catch(() => null)) as
+      | { purgedBlobCount?: number; error?: string }
+      | null;
     if (!res.ok) {
-      const json = (await res.json().catch(() => ({}))) as { error?: string };
-      throw new Error(json.error ?? `Moderation failed (${res.status})`);
+      throw new Error(json?.error ?? `Moderation failed (${res.status})`);
     }
-    return;
+    return typeof json?.purgedBlobCount === 'number'
+      ? { purgedBlobCount: json.purgedBlobCount }
+      : {};
+  }
+  if (!WALLET_BRIDGE_URL) {
+    throw new Error(
+      'Moderation requires a storefront admin token in public deployments (the local wallet bridge is disabled).',
+    );
   }
   const res = await fetch(`${WALLET_BRIDGE_URL}/api/admin/moderate`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ listingId, approvalStatus }),
+    body: JSON.stringify({ listingId, ...moderationBody }),
     signal: AbortSignal.timeout(10_000),
   });
+  const json = (await res.json().catch(() => null)) as
+    | { purgedBlobCount?: number; error?: string }
+    | null;
   if (!res.ok) {
-    const json = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(json.error ?? `Moderation failed (${res.status})`);
+    throw new Error(json?.error ?? `Moderation failed (${res.status})`);
   }
+  return typeof json?.purgedBlobCount === 'number'
+    ? { purgedBlobCount: json.purgedBlobCount }
+    : {};
+}
+
+/**
+ * Fetch a content-addressed blob through the storefront. Pending/rejected listing media is
+ * only readable with the admin token, so moderators pass it while the public catalog does not.
+ */
+export async function fetchAdminBlobObjectUrl(
+  sha256: string,
+  adminToken?: string,
+): Promise<string | null> {
+  try {
+    const res = await fetch(`${INDEXER_URL}/blobs/${sha256}`, {
+      headers: adminToken ? { 'x-admin-token': adminToken } : {},
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (!res.ok) return null;
+    return URL.createObjectURL(await res.blob());
+  } catch {
+    return null;
+  }
+}
+
+export interface LiveBannedCreator {
+  creatorId: string;
+  reason: string;
+  bannedAt: string;
+}
+
+export async function fetchBannedCreatorsLive(
+  adminToken: string,
+): Promise<LiveBannedCreator[]> {
+  const res = await fetch(`${INDEXER_URL}/api/admin/banned-creators`, {
+    headers: { 'x-admin-token': adminToken },
+    signal: AbortSignal.timeout(8_000),
+  });
+  const json = (await res.json().catch(() => null)) as
+    | { bannedCreators?: LiveBannedCreator[]; error?: string }
+    | null;
+  if (!res.ok) {
+    throw new Error(json?.error ?? `Banned creator fetch failed (${res.status})`);
+  }
+  return json?.bannedCreators ?? [];
+}
+
+export interface LiveCreatorBanResult {
+  banned: true;
+  creatorId: string;
+  rejectedListings: number;
+  purgedBlobCount: number;
+}
+
+export async function banCreatorLive(
+  creatorId: string,
+  adminToken: string,
+  reason?: string,
+): Promise<LiveCreatorBanResult> {
+  const res = await fetch(
+    `${INDEXER_URL}/api/admin/creators/${encodeURIComponent(creatorId)}/ban`,
+    {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-admin-token': adminToken,
+      },
+      body: JSON.stringify({
+        ...(reason?.trim() ? { reason: reason.trim() } : {}),
+        rejectListings: true,
+      }),
+      signal: AbortSignal.timeout(15_000),
+    },
+  );
+  const json = (await res.json().catch(() => null)) as
+    | {
+        creatorId?: string;
+        rejectedListings?: number;
+        purgedBlobCount?: number;
+        error?: string;
+      }
+    | null;
+  if (!res.ok) {
+    throw new Error(json?.error ?? `Creator ban failed (${res.status})`);
+  }
+  return {
+    banned: true,
+    creatorId: json?.creatorId ?? creatorId,
+    rejectedListings: json?.rejectedListings ?? 0,
+    purgedBlobCount: json?.purgedBlobCount ?? 0,
+  };
+}
+
+export async function unbanCreatorLive(
+  creatorId: string,
+  adminToken: string,
+): Promise<{ banned: false; creatorId: string }> {
+  const res = await fetch(
+    `${INDEXER_URL}/api/admin/creators/${encodeURIComponent(creatorId)}/unban`,
+    {
+      method: 'POST',
+      headers: { 'x-admin-token': adminToken },
+      signal: AbortSignal.timeout(10_000),
+    },
+  );
+  const json = (await res.json().catch(() => null)) as
+    | { creatorId?: string; error?: string }
+    | null;
+  if (!res.ok) {
+    throw new Error(json?.error ?? `Creator unban failed (${res.status})`);
+  }
+  return { banned: false, creatorId: json?.creatorId ?? creatorId };
 }
 
 export async function fetchLiveListings(): Promise<RemoteSignedListingRow[] | null> {
@@ -1071,6 +1228,8 @@ export async function markRequestFundedLive(
     | {
         sealedFundingEnvelope: WasmSealedEnvelope;
         refundTimeoutBlocks: number;
+        /** 64-char hex secret bound to the request at creation; required by secured storefronts. */
+        cancelToken?: string;
       }
     | {
         escrowAddress: string;
@@ -1080,6 +1239,8 @@ export async function markRequestFundedLive(
         hashLockHex: string;
         amountSats: number;
         refundTimeoutBlocks: number;
+        /** 64-char hex secret bound to the request at creation; required by secured storefronts. */
+        cancelToken?: string;
       },
 ): Promise<LivePurchaseRequest> {
   const res = await fetch(`${INDEXER_URL}/api/requests/${encodeURIComponent(requestId)}/fund`, {
@@ -1098,6 +1259,9 @@ export async function markRequestFundedLive(
 export async function toggleOutboundDaemonLive(
   enabled: boolean,
 ): Promise<{ outboundDaemonRunning: boolean }> {
+  if (!WALLET_BRIDGE_URL) {
+    throw new Error('Seller server controls are unavailable: the local wallet bridge is disabled.');
+  }
   const res = await fetch(`${WALLET_BRIDGE_URL}/api/seller/daemon-toggle`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -1112,6 +1276,9 @@ export async function toggleOutboundDaemonLive(
 }
 
 export async function approveManualRequestLive(requestId: string): Promise<LivePurchaseRequest> {
+  if (!WALLET_BRIDGE_URL) {
+    throw new Error('Seller approvals require the local wallet bridge, which is disabled here.');
+  }
   const res = await fetch(`${WALLET_BRIDGE_URL}/api/seller/approve-request`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -1130,6 +1297,9 @@ export async function claimManualRequestLive(requestId: string): Promise<{
   claimTxId: string;
   claimTxHex: string;
 }> {
+  if (!WALLET_BRIDGE_URL) {
+    throw new Error('Seller claims require the local wallet bridge, which is disabled here.');
+  }
   const res = await fetch(`${WALLET_BRIDGE_URL}/api/seller/claim-request`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -1332,6 +1502,11 @@ export async function publishListingLive(payload: {
   creatorId: string;
   sellerOnline?: boolean;
 }> {
+  if (!WALLET_BRIDGE_URL) {
+    throw new Error(
+      'Publishing through the local wallet bridge is disabled here. Connect a BCH wallet to publish instead.',
+    );
+  }
   const res = await fetch(`${WALLET_BRIDGE_URL}/api/seller/publish`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },

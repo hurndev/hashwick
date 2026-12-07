@@ -38,7 +38,7 @@ export const WalletConnectModal: React.FC<WalletConnectModalProps> = ({
   const [pairing, setPairing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copiedUri, setCopiedUri] = useState(false);
-  const [wcProjectId, setWcProjectId] = useState(() => getSavedWcProjectId());
+  const wcProjectId = getSavedWcProjectId();
   const cancelRef = useRef<(() => void) | null>(null);
 
   const stopPendingPairing = () => {
@@ -225,41 +225,29 @@ export const WalletConnectModal: React.FC<WalletConnectModalProps> = ({
               </button>
             </div>
 
-            {tab === 'wc2' && !qrUri && (
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  void startWc2(wcProjectId);
-                }}
-                className="space-y-3 rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] p-4"
+            {tab === 'wc2' && !qrUri && pairing && (
+              <div className="flex flex-col items-center justify-center rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-bg)] p-8 gap-3">
+                <Loader2 className="h-6 w-6 animate-spin text-[var(--hw-accent)]" />
+                <span className="text-sm text-[var(--hw-ink-muted)]">
+                  Generating WalletConnect QR code…
+                </span>
+              </div>
+            )}
+
+            {tab === 'wc2' && !qrUri && !pairing && !wcProjectId.trim() && (
+              <div className="rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] p-4 text-sm text-[var(--hw-ink-muted)]">
+                WalletConnect v2 is unavailable right now. Use WizardConnect instead.
+              </div>
+            )}
+
+            {tab === 'wc2' && !qrUri && !pairing && wcProjectId.trim() && (
+              <button
+                type="button"
+                onClick={() => void startWc2(wcProjectId)}
+                className="w-full rounded-xl px-4 py-2.5 text-sm font-semibold border border-[var(--hw-border-strong)] bg-[var(--hw-bg)] text-[var(--hw-ink)] hover:border-[var(--hw-accent)] cursor-pointer"
               >
-                <div className="space-y-1">
-                  <label className="block text-sm font-semibold text-[var(--hw-ink)]">
-                    WalletConnect / Reown Project ID
-                  </label>
-                  <p className="text-sm text-[var(--hw-ink-muted)] leading-relaxed">
-                    Compatible with Cashonize, Paytaca, and Zapit. Set{' '}
-                    <code className="font-mono-code">VITE_WC_PROJECT_ID</code> or paste your free
-                    Project ID below (or use WizardConnect with zero API key).
-                  </p>
-                </div>
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    value={wcProjectId}
-                    onChange={(e) => setWcProjectId(e.target.value)}
-                    placeholder="Paste Reown Project ID…"
-                    className="flex-1 rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface)] px-3 py-2 font-mono-code text-sm text-[var(--hw-ink)] focus:outline-none focus:border-[var(--hw-accent)]"
-                  />
-                  <button
-                    type="submit"
-                    disabled={pairing || !wcProjectId.trim()}
-                    className="rounded-xl px-4 py-2 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-50 cursor-pointer"
-                  >
-                    Pair
-                  </button>
-                </div>
-              </form>
+                Try again
+              </button>
             )}
 
             {qrUri && (
@@ -300,11 +288,6 @@ export const WalletConnectModal: React.FC<WalletConnectModalProps> = ({
                 {error}
               </div>
             )}
-
-            <p className="text-sm text-[var(--hw-ink-faint)] leading-relaxed">
-              No connection needed for QR checkout. Connect to add listings or enable 1-tap
-              payments.
-            </p>
           </div>
         )}
       </div>

@@ -14,11 +14,11 @@ Payment and file decryption happen atomically. Only the buyer gets the key, the 
 
 ### 0% sales cut
 
-Payments go straight from the buyer's escrow to the creator's cold wallet. Buyers pay the listed price plus the normal BCH network fee. A storefront may charge sellers a separately disclosed listing submission fee and ordinary network fee when anchoring a new listing.
+Payments go straight from the buyer's escrow to the creator's wallet. Buyers pay the listed price plus the normal BCH network fee. A storefront may charge sellers a separately disclosed listing submission fee and ordinary network fee when anchoring a new listing.
 
 ### Instant or Manual
 
-Sellers can approve orders manually whenever they open the app, or run a lightweight server for automatic instant delivery while online. Both modes use the same atomic swap and key-custody model.
+Sellers can approve orders manually whenever they open the app, or keep their seller dashboard or a lightweight server online for automatic instant delivery. Both modes use the same atomic swap and key-custody model.
 
 ### Open and permissionless
 
@@ -36,7 +36,7 @@ The buyer's browser sends a one-time post-quantum ML-KEM-768 key. If an authenti
 
 ### 3. The buyer verifies, then funds an atomic swap
 
-After verifying the proof and downloading the encrypted file, the buyer locks BCH into a temporary escrow contract. To collect payment, the seller must reveal the secret preimage on-chain, which immediately lets the buyer's browser decrypt the file locally.
+After verifying the proof, the buyer locks BCH into a temporary escrow contract. To collect payment, the seller must reveal the secret preimage on-chain—the buyer's browser then downloads the encrypted files, verifies their hashes, and decrypts them locally.
 
 ### 4. An unclaimed order refunds automatically
 
@@ -72,17 +72,15 @@ OP_RETURN "HWK1" <creator> <listing_hash>
 
 ## Know what you're buying before you pay
 
-Hashwick can randomly sample the actual files for sale: pages from a book, panels from a comic, text from a document, or slices of any other file type—including multi-file releases. This gives buyers a more representative preview with less need to trust the seller. Text and images preview inline; other formats are revealed as verifiable slices.
+Hashwick can randomly sample compatible files for sale—audio and video clips, masked image bands, book or comic pages, and text excerpts—including across multi-file releases. Every random sample and free preview is verified in the buyer's browser and displayed inline, never revealing a whole file.
 
 ### Selection cannot be cherry-picked
 
-The listing commits to the work before its BCH anchor block is known. Once that block confirms, its hash selects the samples. The seller therefore cannot know the selection in advance or showcase only the best parts.
+The listing commits to the files before its BCH anchor block exists. Once that block confirms, its hash selects the samples fairly—never a whole file, and never cherry-picked.
 
 ### Samples belong to the purchase
 
-The seller reveals the selected samples with `pi_sample` proofs. The buyer's browser independently checks the block-hash selection, proofs, and file hashes locally. Each sample is cryptographically tied to the exact package for sale, without requiring trust in the storefront.
-
-Samples verify the parts they reveal; they cannot judge the quality of the remaining work.
+The seller reveals only the selected slice keys with `pi_sample` proofs. The buyer's browser verifies the block-hash selection, proofs, and file hashes locally before previewing inline.
 
 ## During checkout: the same atomic swap, online or offline
 
@@ -116,7 +114,7 @@ envelope = ML-KEM-768.Seal(buyer_pk, { h_t, e, pi_wrap })
 
 ### Checkout step 3: the buyer verifies the proof before paying
 
-The buyer's browser opens the envelope, checks that the price and refund timeout match the listing, and verifies `pi_wrap` locally in WASM. If the proof or terms do not match `h_master`, checkout stops before any wallet prompt appears.
+The buyer's browser opens the envelope, checks that the agreed price and refund timeout match the order, and verifies `pi_wrap` locally in WASM. If the proof or terms do not match `h_master`, checkout stops before any wallet prompt appears.
 
 ```text
 verify_kkw(h_t, h_master, e, pi_wrap) == true
@@ -124,15 +122,15 @@ verify_kkw(h_t, h_master, e, pi_wrap) == true
 
 ### Checkout step 4: the buyer locks BCH in escrow
 
-The buyer sends the listed amount from their BCH wallet, using a QR code or connected wallet, to the deterministic P2SH32 `HashLockEscrow` address. The buyer's local vault keeps the ephemeral refund keypair for this swap.
+The buyer sends the agreed amount from their BCH wallet, using a QR code or connected wallet, to the deterministic P2SH32 `HashLockEscrow` address. The contract enforces the full price on-chain, allows topping up across up to 4 UTXOs, and returns any overpayment to `buyerChangePkh` automatically. The buyer's local vault keeps the ephemeral refund keypair for this swap.
 
 ```text
-HashLockEscrow(buyerPk, sellerPk, h_t, refundTimeoutBlocks)
+HashLockEscrow(buyerPk, sellerPk, h_t, refundTimeoutBlocks, priceSats, buyerChangePkh)
 ```
 
 ## Why the relay stays blind and sales stay unlinkable
 
-Public listings omit static BCH payout and escrow keys. Each offer derives a fresh `sellerPk` and a fresh watch-only HD `xpub` payout address inside the buyer's ML-KEM-768 envelope. The buyer's funding notice and seller's claim notice are encrypted end-to-end as well.
+Public listings omit static BCH payout and escrow keys. Each offer derives a fresh `sellerPk` and seals the payout address—either a fresh address derived from a watch-only HD `xpub`/`tpub` (Anonymous mode) or a standard BCH address (Transparent mode)—inside the buyer's ML-KEM-768 envelope. The buyer's funding notice and seller's claim notice are encrypted end-to-end as well.
 
 The storefront never sees `e`, `h_t`, or on-chain transaction IDs. Buyers can fund from CashFusion UTXOs, and sellers can consolidate fresh xpub payouts with CashFusion. Only a buyer-filed dispute reveals the creator-signed offer linking an escrow back to a listing.
 
@@ -144,13 +142,13 @@ Once BCH is locked in the contract, finishing the trade depends only on the scri
 
 ### Outcome 1: the seller claims and the buyer unlocks
 
-To spend the escrow, the seller's claim transaction must include a valid `sellerSig` and the preimage `t` satisfying `SHA256(t) == h_t`.
+To spend the escrow, the seller's claim transaction must include a valid `sellerSig` and the preimage `t` satisfying `SHA256(t) == h_t`, while the contract verifies `priceSats` is met and routes any surplus change back to `buyerChangePkh`.
 
 ```text
 claim(sellerSig, t) → seller paid
 ```
 
-The buyer's browser reads `t` from the claim transaction, recovers `K_master` from `e`, checks it against `h_master`, and decrypts the file in authenticated 1 MiB chunks.
+The buyer's browser reads `t` from the claim transaction, recovers `K_master` from `e`, checks it against `h_master`, downloads the encrypted files from the storefront or mirrors, and decrypts them in authenticated 1 MiB chunks.
 
 ### Outcome 2: the seller disappears and the buyer refunds
 
@@ -168,11 +166,14 @@ Hashwick also supports:
 
 - Multiple immutable files and formats in one listing, with selective downloads after one purchase.
 - Fiat-pegged prices, fixed BCH prices, pay-what-you-want pricing, and free releases.
+- Anonymous per-sale HD `xpub`/`tpub` payouts or transparent BCH address payouts (both kept off public listings and sealed inside each buyer's offer envelope).
+- On-chain `HashLockEscrow` price enforcement, up to 4 UTXO top-ups, and automatic overpayment change refunds.
 - Additional HTTPS and Arweave hosting mirrors with automatic fallback and resumable downloads.
-- Hand-selected previews cryptographically proven to belong to the committed package.
-- Optional BCH block-hash random samples from the work for sale.
-- Portable encrypted purchase backups in a single password-protected file, plus individual receipt files.
-- Additional-copy purchases without repeating the original escrow after the buyer already owns the master key.
+- Verified free previews (`pi_sample`) cryptographically proven to belong to the committed package and displayed inline.
+- Optional BCH block-hash random sampling across compatible formats (audio/video clips, 9-band masked images, PDF/EPUB/CBZ pages, and text excerpts) with equal per-file selection and a 50% per-file cap.
+- Creator profile pages with claimed domains, Nostr (`njump.me`) links, external profile links, and optional direct BCH tipping.
+- Portable encrypted purchase backups in a single password-protected file, plus individual `.hashwick-receipt` files.
+- Retroactive extra-copy purchases in a single direct BCH transaction once the buyer already owns the master key.
 
 These features use the same self-custodial model: the storefront does not take custody of buyer funds, seller files, or plaintext purchase keys.
 
@@ -184,7 +185,7 @@ With a direct crypto payment, every buyer has to trust that the seller stays onl
 
 ### Does Hashwick guarantee the file contains what is advertised?
 
-No cryptographic swap can judge artistic quality or inspect arbitrary contents before decryption. Buyers should still look to creator reputation, verified domains, previews, and signed buyer defect reports for the file itself. Random sampling can further reduce preview cherry-picking for supported listings.
+No cryptographic swap can judge artistic quality or inspect arbitrary contents before decryption. Buyers should still look to creator reputation, claimed/verified domains, Nostr profiles, free previews, random samples, and signed buyer defect reports for the file itself. Random sampling can further reduce preview cherry-picking for supported listings.
 
 Hashwick guarantees that every buyer receives the exact same key to the exact same committed file. A seller cannot selectively scam individual buyers, serve a tampered copy to one person, or take payment without delivering.
 
@@ -252,7 +253,7 @@ A proof system for tying an individually revealed preview slice and its item key
 
 ### CashScript — BCH P2SH32
 
-On-chain SHA-256 hash-lock claims, BIP68 CSV refunds, and 0-conf DSProof checks.
+On-chain SHA-256 hash-lock claims, price and surplus-change covenants, BIP68 CSV refunds, and 0-conf DSProof checks.
 
 ## Security scope
 

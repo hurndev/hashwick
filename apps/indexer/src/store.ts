@@ -40,6 +40,12 @@ export interface SellerPresenceRow {
   lastSeenMs: number;
 }
 
+export interface BannedCreatorRow {
+  creatorId: string;
+  reason: string;
+  bannedAt: string;
+}
+
 export class IndexerStore {
   private db: DatabaseSync;
 
@@ -146,6 +152,13 @@ export class IndexerStore {
         anchor_block_height INTEGER NOT NULL,
         signed_json TEXT NOT NULL,
         created_at TEXT NOT NULL
+      );
+
+      -- Creators banned by the storefront moderator. Banned creators cannot publish or revise.
+      CREATE TABLE IF NOT EXISTS banned_creators (
+        creator_id TEXT PRIMARY KEY,
+        reason TEXT NOT NULL,
+        banned_at TEXT NOT NULL
       );
     `);
 
@@ -365,6 +378,121 @@ export class IndexerStore {
     return null;
   }
 
+  /**
+   * Collect every content-addressed blob referenced by a listing body, including
+   * post-confirmation random sample proof blobs stored in the `random_sample_sets` sidecar.
+   */
+  collectListingBlobHashes(listing: StoredListingRow): string[] {
+    const hashes = new Set<string>();
+    const body = listing.signedListing.body;
+    const add = (value: string | null | undefined) => {
+      if (typeof value === 'string' && /^[0-9a-f]{64}$/i.test(value)) {
+        hashes.add(value.toLowerCase());
+      }
+    };
+    add(body.cover?.sha256);
+    for (const preview of body.previews ?? []) add(preview.source?.sha256);
+    add(body.archive?.sha256);
+    for (const artifact of body.artifacts ?? []) add(artifact.source?.sha256);
+    const sampleSet = this.getRandomSampleSet(listing.listingId);
+    if (sampleSet) {
+      for (const sample of sampleSet.body.samples ?? []) add(sample.piSampleSha256);
+    }
+    return [...hashes];
+  }
+
+  /**
+   * A blob is publicly readable only while it is referenced by at least one approved,
+   * active listing. Pending/rejected/delisted listing media stays private.
+   */
+  isBlobPubliclyAccessible(sha256: string): boolean {
+    const target = sha256.toLowerCase();
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM listings
+         WHERE approval_status = 'approved' AND status = 'active'`,
+      )
+      .all() as Array<Record<string, unknown>>;
+    return rows.some((row) =>
+      this.collectListingBlobHashes(this.mapListing(row)).includes(target),
+    );
+  }
+
+  /** Whether a blob is still referenced by any non-rejected listing other than `excludeListingId`. */
+  isBlobReferencedByOtherListing(sha256: string, excludeListingId: string): boolean {
+    const target = sha256.toLowerCase();
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM listings
+         WHERE approval_status != 'rejected' AND listing_id != ?`,
+      )
+      .all(excludeListingId) as Array<Record<string, unknown>>;
+    return rows.some((row) =>
+      this.collectListingBlobHashes(this.mapListing(row)).includes(target),
+    );
+  }
+
+  /** Every blob hash referenced by any non-rejected listing (used by the orphan reaper). */
+  getAllReferencedBlobHashes(): Set<string> {
+    const referenced = new Set<string>();
+    const rows = this.db
+      .prepare(`SELECT * FROM listings WHERE approval_status != 'rejected'`)
+      .all() as Array<Record<string, unknown>>;
+    for (const row of rows) {
+      for (const hash of this.collectListingBlobHashes(this.mapListing(row))) {
+        referenced.add(hash);
+      }
+    }
+    return referenced;
+  }
+
+  // --- Creator banlist ---
+
+  banCreator(creatorId: string, reason: string): BannedCreatorRow {
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO banned_creators (creator_id, reason, banned_at) VALUES (?, ?, ?)
+         ON CONFLICT(creator_id) DO UPDATE SET
+           reason = excluded.reason,
+           banned_at = excluded.banned_at`,
+      )
+      .run(creatorId, reason, now);
+    return { creatorId, reason, bannedAt: now };
+  }
+
+  unbanCreator(creatorId: string): boolean {
+    const result = this.db
+      .prepare(`DELETE FROM banned_creators WHERE creator_id = ?`)
+      .run(creatorId);
+    return Number(result.changes) > 0;
+  }
+
+  isCreatorBanned(creatorId: string): boolean {
+    const row = this.db
+      .prepare(`SELECT creator_id FROM banned_creators WHERE creator_id = ?`)
+      .get(creatorId) as { creator_id: string } | undefined;
+    return Boolean(row);
+  }
+
+  listBannedCreators(): BannedCreatorRow[] {
+    const rows = this.db
+      .prepare(`SELECT * FROM banned_creators ORDER BY banned_at DESC`)
+      .all() as Array<Record<string, unknown>>;
+    return rows.map((row) => ({
+      creatorId: String(row.creator_id),
+      reason: String(row.reason),
+      bannedAt: String(row.banned_at),
+    }));
+  }
+
+  listListingsByCreator(creatorId: string): StoredListingRow[] {
+    const rows = this.db
+      .prepare(`SELECT * FROM listings WHERE creator_id = ? ORDER BY updated_at DESC`)
+      .all(creatorId) as Array<Record<string, unknown>>;
+    return rows.map((row) => this.mapListing(row));
+  }
+
   getCreatorDomainMaterial(creatorId: string): {
     domain: string;
     creatorPublicKeyHex: string;
@@ -431,6 +559,14 @@ export class IndexerStore {
       .prepare(`SELECT * FROM purchase_requests WHERE request_id = ?`)
       .get(requestId) as Record<string, unknown> | undefined;
     return row ? this.mapPurchaseRequest(row) : null;
+  }
+
+  /** Stored SHA-256 hash of the buyer's cancel token, or null for legacy/tokenless requests. */
+  getRequestCancelTokenHash(requestId: string): string | null {
+    const row = this.db
+      .prepare(`SELECT cancel_token_hash FROM purchase_requests WHERE request_id = ?`)
+      .get(requestId) as { cancel_token_hash: string | null } | undefined;
+    return row?.cancel_token_hash ? String(row.cancel_token_hash) : null;
   }
 
   listPurchaseRequests(filters?: {

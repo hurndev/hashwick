@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -7,10 +7,7 @@ import {
   Download,
   Flag,
   Loader2,
-  Lock,
   MessageSquareReply,
-  Pause,
-  Play,
   ShieldCheck,
 } from 'lucide-react';
 import type { Listing, ProvableSampleItem } from '../data/catalog';
@@ -25,6 +22,8 @@ import { computeItemTag16Hex, wasmCrypto } from '../lib/wasmCrypto';
 import { CopyableHash } from './CopyableHash';
 import { RandomSamplesPanel } from './RandomSamplesPanel';
 
+const AUTO_LOAD_PREVIEW_MAX_BYTES = 25 * 1024 * 1024;
+
 function formatPreviewBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -33,8 +32,6 @@ function formatPreviewBytes(bytes: number): string {
 
 export const ListingAbout: React.FC<{ listing: Listing }> = ({ listing }) => {
   const [showProofs, setShowProofs] = useState(false);
-  const [playingTrack, setPlayingTrack] = useState<number | null>(null);
-  const [trackProgress, setTrackProgress] = useState(0);
   const [reports, setReports] = useState<LiveDefectReport[]>([]);
   const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
   const [replyBusyKey, setReplyBusyKey] = useState<string | null>(null);
@@ -90,15 +87,17 @@ export const ListingAbout: React.FC<{ listing: Listing }> = ({ listing }) => {
     }
   };
 
-  useEffect(() => {
-    return () => {
-      Object.values(sampleState).forEach((entry) => {
-        if (entry.objectUrl) URL.revokeObjectURL(entry.objectUrl);
-      });
-    };
-  }, [sampleState]);
+  const sampleUrlsRef = useRef<Record<string, string>>({});
+  const autoLoadedIdsRef = useRef<Set<string>>(new Set());
 
-  const handleVerifySample = async (sample: ProvableSampleItem) => {
+  useEffect(() => {
+    const urls = sampleUrlsRef.current;
+    return () => {
+      Object.values(urls).forEach((url) => URL.revokeObjectURL(url));
+    };
+  }, []);
+
+  const handleVerifySample = useCallback(async (sample: ProvableSampleItem) => {
     const artifact = listing.artifacts?.find((a) => a.id === sample.artifactId);
     if (!artifact || !artifact.mirrors[0]) {
       setSampleState((prev) => ({
@@ -142,9 +141,17 @@ export const ListingAbout: React.FC<{ listing: Listing }> = ({ listing }) => {
         undefined,
         artifact.plaintextSha256,
       );
-      const typedBlob = new Blob([decrypted.blob], { type: sample.mimeType });
-      await decrypted.dispose();
+      let plainBytes: Uint8Array;
+      try {
+        plainBytes = new Uint8Array(await decrypted.blob.arrayBuffer());
+      } finally {
+        await decrypted.dispose();
+      }
+      const typedBlob = new Blob([new Uint8Array(plainBytes)], { type: sample.mimeType });
+      const prevUrl = sampleUrlsRef.current[sample.artifactId];
+      if (prevUrl) URL.revokeObjectURL(prevUrl);
       const objectUrl = URL.createObjectURL(typedBlob);
+      sampleUrlsRef.current[sample.artifactId] = objectUrl;
       const textPreview =
         sample.mimeType.startsWith('text/') && typedBlob.size <= 64 * 1024
           ? await typedBlob.text()
@@ -162,15 +169,23 @@ export const ListingAbout: React.FC<{ listing: Listing }> = ({ listing }) => {
         },
       }));
     }
-  };
+  }, [listing.artifacts, listing.protocol.masterKeyCommitment]);
 
   useEffect(() => {
-    if (playingTrack === null) return;
-    const timer = window.setInterval(() => {
-      setTrackProgress((previous) => (previous >= 100 ? 0 : previous + 2));
-    }, 180);
-    return () => window.clearInterval(timer);
-  }, [playingTrack]);
+    autoLoadedIdsRef.current.clear();
+  }, [listing.id]);
+
+  useEffect(() => {
+    const samples = listing.provableSamples ?? [];
+    for (const sample of samples) {
+      if (autoLoadedIdsRef.current.has(sample.artifactId)) continue;
+      const artifact = listing.artifacts?.find((a) => a.id === sample.artifactId);
+      if (!artifact || !artifact.mirrors[0]) continue;
+      if (artifact.ciphertextSizeBytes > AUTO_LOAD_PREVIEW_MAX_BYTES) continue;
+      autoLoadedIdsRef.current.add(sample.artifactId);
+      void handleVerifySample(sample);
+    }
+  }, [handleVerifySample, listing.artifacts, listing.provableSamples]);
 
   return (
     <div className="space-y-6">
@@ -216,19 +231,12 @@ export const ListingAbout: React.FC<{ listing: Listing }> = ({ listing }) => {
               </div>
             )}
 
-            <RandomSamplesPanel listing={listing} />
-
             {listing.provableSamples && listing.provableSamples.length > 0 && (
               <div className="rounded-xl border border-[var(--hw-verified)]/30 bg-[var(--hw-verified-soft)]/20 p-4 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 text-sm font-semibold uppercase tracking-[0.08em] text-[var(--hw-verified)]">
-                    <ShieldCheck className="h-4 w-4" />
-                    Provable samples (pi_sample ZK)
-                  </span>
-                  <span className="text-sm text-[var(--hw-ink-muted)]">
-                    Decrypted directly from committed archive · zero K_master leakage
-                  </span>
-                </div>
+                <span className="inline-flex items-center gap-1.5 text-sm font-semibold uppercase tracking-[0.08em] text-[var(--hw-verified)]">
+                  <ShieldCheck className="h-4 w-4" />
+                  Free previews
+                </span>
                 {listing.provableSamples.map((sample) => {
                   const st = sampleState[sample.artifactId];
                   const artifact = listing.artifacts?.find((a) => a.id === sample.artifactId);
@@ -249,23 +257,26 @@ export const ListingAbout: React.FC<{ listing: Listing }> = ({ listing }) => {
                           )}
                         </div>
                         {st?.status === 'verified' ? (
-                          <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-[var(--hw-verified)]">
+                          <span
+                            className="inline-flex items-center gap-1.5 text-sm font-semibold text-[var(--hw-verified)]"
+                            title="Cryptographically verified against the listing archive"
+                          >
                             <CheckCircle2 className="h-4 w-4" />
-                            pi_sample verified ({st.verifyMs} ms)
+                            Verified
+                          </span>
+                        ) : st?.status === 'loading' ? (
+                          <span className="inline-flex items-center gap-1.5 text-sm text-[var(--hw-ink-muted)]">
+                            <Loader2 className="h-4 w-4 animate-spin text-[var(--hw-verified)]" />
+                            Loading preview…
                           </span>
                         ) : (
                           <button
                             type="button"
-                            disabled={st?.status === 'loading'}
                             onClick={() => void handleVerifySample(sample)}
-                            className="inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-sm font-bold bg-[var(--hw-verified)] text-[#09090d] hover:opacity-90 disabled:opacity-60 cursor-pointer"
+                            className="inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-sm font-bold bg-[var(--hw-verified)] text-[#09090d] hover:opacity-90 cursor-pointer"
                           >
-                            {st?.status === 'loading' ? (
-                              <Loader2 className="h-4 w-4 animate-spin" />
-                            ) : (
-                              <ShieldCheck className="h-4 w-4" />
-                            )}
-                            {st?.status === 'loading' ? 'Verifying & decrypting…' : 'Verify & preview'}
+                            <ShieldCheck className="h-4 w-4" />
+                            {st?.status === 'error' ? 'Retry preview' : 'Load preview'}
                           </button>
                         )}
                       </div>
@@ -275,9 +286,23 @@ export const ListingAbout: React.FC<{ listing: Listing }> = ({ listing }) => {
                       {st?.status === 'verified' && st.objectUrl && (
                         <div className="pt-1">
                           {sample.mimeType.startsWith('audio/') ? (
-                            <audio controls src={st.objectUrl} className="w-full">
+                            <audio controls controlsList="nodownload" src={st.objectUrl} className="w-full">
                               <track kind="captions" />
                             </audio>
+                          ) : sample.mimeType.startsWith('video/') ? (
+                            <video
+                              controls
+                              controlsList="nodownload"
+                              playsInline
+                              src={st.objectUrl}
+                              className="w-full max-h-96 rounded-lg border border-[var(--hw-border)] bg-black"
+                            />
+                          ) : sample.mimeType === 'application/pdf' ? (
+                            <iframe
+                              src={st.objectUrl}
+                              title={sample.title}
+                              className="w-full h-96 rounded-lg border border-[var(--hw-border)] bg-white"
+                            />
                           ) : sample.mimeType.startsWith('image/') ? (
                             <img
                               src={st.objectUrl}
@@ -333,7 +358,7 @@ export const ListingAbout: React.FC<{ listing: Listing }> = ({ listing }) => {
                       </span>
                     </div>
                     {preview.kind === 'audio' && preview.source.url && (
-                      <audio controls preload="metadata" src={preview.source.url} className="w-full">
+                      <audio controls controlsList="nodownload" preload="metadata" src={preview.source.url} className="w-full">
                         <track kind="captions" />
                       </audio>
                     )}
@@ -364,93 +389,16 @@ export const ListingAbout: React.FC<{ listing: Listing }> = ({ listing }) => {
               </div>
             )}
 
-            {listing.previewTracks && (
-              <div className="rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface-subtle)]/60 p-4 space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-sm font-semibold uppercase tracking-[0.08em] text-[var(--hw-ink-faint)]">
-                    Unencrypted Track Previews
-                  </span>
-                  <span className="text-sm text-[var(--hw-ink-faint)]">
-                    Free to audition before paying
-                  </span>
-                </div>
-                <div className="divide-y divide-[var(--hw-border)]">
-                  {listing.previewTracks.map((track, idx) => {
-                    const isPlaying = playingTrack === idx;
-                    return (
-                      <div
-                        key={track.title}
-                        className="py-2.5 flex items-center justify-between gap-3"
-                      >
-                        <div className="flex items-center gap-3 min-w-0">
-                          {track.freePreview ? (
-                            <button
-                              onClick={() => {
-                                setPlayingTrack(isPlaying ? null : idx);
-                                setTrackProgress(0);
-                              }}
-                              className="h-7 w-7 rounded-full flex items-center justify-center bg-[var(--hw-ink)] text-[var(--hw-bg)] hover:bg-[var(--hw-accent)] hover:text-white transition-colors shrink-0 cursor-pointer"
-                              aria-label={isPlaying ? 'Pause preview' : 'Play preview'}
-                            >
-                              {isPlaying ? (
-                                <Pause className="h-3 w-3" />
-                              ) : (
-                                <Play className="h-3 w-3 ml-0.5" />
-                              )}
-                            </button>
-                          ) : (
-                            <span className="h-7 w-7 rounded-full flex items-center justify-center bg-[var(--hw-surface)] border border-[var(--hw-border)] text-[var(--hw-ink-faint)] shrink-0">
-                              <Lock className="h-3 w-3" />
-                            </span>
-                          )}
-                          <div className="min-w-0">
-                            <div className="text-sm font-medium text-[var(--hw-ink)] truncate">
-                              {track.title}
-                            </div>
-                            {isPlaying && (
-                              <div className="mt-1 h-1 w-36 rounded-full bg-[var(--hw-border)] overflow-hidden">
-                                <div
-                                  className="h-full bg-[var(--hw-accent)] transition-all duration-150"
-                                  style={{ width: `${trackProgress}%` }}
-                                />
-                              </div>
-                            )}
-                          </div>
-                        </div>
-                        <span className="font-mono-code text-sm text-[var(--hw-ink-faint)]">
-                          {track.duration}
-                        </span>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            {listing.previewExcerpt && (
-              <div className="rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface-subtle)]/60 p-4 space-y-2">
-                <span className="text-sm font-semibold uppercase tracking-[0.08em] text-[var(--hw-ink-faint)]">
-                  Unencrypted Sample Preview
-                </span>
-                <pre className="whitespace-pre-wrap font-mono-code text-sm leading-relaxed text-[var(--hw-ink-muted)]">
-                  {listing.previewExcerpt}
-                </pre>
-              </div>
-            )}
+            <RandomSamplesPanel listing={listing} />
           </div>
 
           {/* Buyer-verified defect reports & signed creator replies */}
           {reports.length > 0 && (
             <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-6 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="inline-flex items-center gap-2 text-sm font-semibold uppercase tracking-[0.08em] text-[var(--hw-ink-faint)]">
-                  <Flag className="h-4 w-4 text-[var(--hw-warning)]" />
-                  Buyer reports ({reports.length})
-                </h3>
-                <span className="text-sm text-[var(--hw-ink-faint)]">
-                  Verified proof-of-purchase only · published {listing.publishedAt}
-                </span>
-              </div>
+              <h3 className="inline-flex items-center gap-2 text-sm font-semibold uppercase tracking-[0.08em] text-[var(--hw-ink-faint)]">
+                <Flag className="h-4 w-4 text-[var(--hw-warning)]" />
+                Buyer reports ({reports.length})
+              </h3>
               {replyError && (
                 <div className="rounded-xl bg-[var(--hw-warning-soft)] border border-[var(--hw-warning)]/30 px-3.5 py-2 text-sm text-[var(--hw-warning)]">
                   {replyError}

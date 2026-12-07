@@ -20,6 +20,7 @@ interface SellerVaultCardProps {
   vaultInitBusy: boolean;
   creatorNameDraft: string;
   payoutDraft: string;
+  tipAddressDraft: string;
   domainDraft: string;
   nostrNpubDraft: string;
   nostrBusy: boolean;
@@ -34,6 +35,7 @@ interface SellerVaultCardProps {
   onCreateVault: () => void;
   onCreatorNameChange: (value: string) => void;
   onPayoutChange: (value: string) => void;
+  onTipAddressChange: (value: string) => void;
   onDomainChange: (value: string) => void;
   onNostrNpubChange: (value: string) => void;
   onSignNostrNip07: () => void;
@@ -51,6 +53,7 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
   vaultInitBusy,
   creatorNameDraft,
   payoutDraft,
+  tipAddressDraft,
   domainDraft,
   nostrNpubDraft,
   nostrBusy,
@@ -64,6 +67,7 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
   onCreateVault,
   onCreatorNameChange,
   onPayoutChange,
+  onTipAddressChange,
   onDomainChange,
   onNostrNpubChange,
   onSignNostrNip07,
@@ -378,6 +382,22 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
                     className="hw-input w-full rounded-xl px-3.5 py-2.5 text-sm"
                   />
                 </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-sm font-medium text-[var(--hw-ink-muted)]">
+                  Public tip BCH address (optional)
+                </label>
+                <input
+                  type="text"
+                  value={tipAddressDraft}
+                  onChange={(event) => onTipAddressChange(event.target.value)}
+                  placeholder="bitcoincash:q... or bchtest:q..."
+                  className="hw-input w-full rounded-xl px-3.5 py-2.5 font-mono-code text-sm"
+                />
+                <p className="text-sm text-[var(--hw-ink-faint)]">
+                  Shown on your creator page for direct tips. Kept separate from your private sale payouts.
+                </p>
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[var(--hw-border)]">

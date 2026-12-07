@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,6 +10,7 @@ import {
   deriveHdPublicNode,
   encodeHdPublicKey,
 } from '@bitauth/libauth';
+import { secp256k1 } from '@noble/curves/secp256k1';
 import {
   canonicalDirectInvoiceBytes,
   canonicalJson,
@@ -286,17 +288,30 @@ test('Phase 1.3: upfront multi-copy escrow (3x) and existing-owner DirectPayment
     assert.equal(sigCheck.creator_id, creator.creator_id);
 
     // 3. Direct extra-copy receipt can also submit a valid PoP defect report!
+    const directReportCreatedAt = new Date().toISOString();
+    const directReportDetails = 'Verified direct extra-copy receipt PoP report';
+    const directReportEscrowTxId = '99'.repeat(32);
+    const directReportPayload = `${listingBody.listingId}|${directReportEscrowTxId}|0|other|${directReportDetails}|${directReportCreatedAt}`;
+    const directReportSignatureHex = Buffer.from(
+      secp256k1
+        .sign(
+          createHash('sha256').update(directReportPayload, 'utf8').digest(),
+          buyerEph.privateKey,
+          { lowS: true },
+        )
+        .toCompactRawBytes(),
+    ).toString('hex');
     const directReport: ProofOfPurchaseReport = {
       version: 1,
       listingId: listingBody.listingId,
       settlement: 'direct',
-      escrowTxId: '99'.repeat(32),
+      escrowTxId: directReportEscrowTxId,
       escrowVout: 0,
       buyerBchPubkeyHex: buyerEph.publicKeyHex,
       reason: 'other',
-      details: 'Verified direct extra-copy receipt PoP report',
-      createdAt: new Date().toISOString(),
-      buyerSignatureHex: 'bb'.repeat(64),
+      details: directReportDetails,
+      createdAt: directReportCreatedAt,
+      buyerSignatureHex: directReportSignatureHex,
       signedInvoice,
     };
     const reportRes = await fetch(`${indexer.baseUrl}/api/reports`, {

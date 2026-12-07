@@ -4,7 +4,9 @@
     { "name": "buyerPk", "type": "pubkey" },
     { "name": "sellerPk", "type": "pubkey" },
     { "name": "hashLock", "type": "bytes32" },
-    { "name": "refundTimeout", "type": "int" }
+    { "name": "refundTimeout", "type": "int" },
+    { "name": "priceSats", "type": "int" },
+    { "name": "buyerChangePkh", "type": "bytes20" }
   ],
   "abi": [
     {
@@ -21,20 +23,29 @@
       ]
     }
   ],
-  "bytecode": "OP_4 OP_PICK OP_0 OP_NUMEQUAL OP_IF OP_6 OP_ROLL OP_SIZE 20 OP_EQUALVERIFY OP_SHA256 OP_3 OP_ROLL OP_EQUALVERIFY OP_4 OP_ROLL OP_ROT OP_CHECKSIG OP_NIP OP_NIP OP_NIP OP_ELSE OP_4 OP_ROLL OP_1 OP_NUMEQUALVERIFY OP_3 OP_ROLL OP_CHECKSEQUENCEVERIFY OP_DROP OP_3 OP_ROLL OP_SWAP OP_CHECKSIG OP_NIP OP_NIP OP_ENDIF",
-  "source": "pragma cashscript ^0.14.0;\n\n// Hashwick post-quantum-compatible atomic payment-for-key escrow on Bitcoin Cash.\n//\n// - claim(): Seller reveals the 32-byte preimage `t` whose SHA-256 matches `hashLock`\n//   (verified off-chain via PQ ZK proof `pi_wrap` to unwrap `K_master`) and signs to claim BCH.\n// - refund(): If the seller does not claim within `refundTimeout` blocks (BIP68 relative CSV),\n//   the buyer unilaterally reclaims 100% of the escrowed BCH.\ncontract HashLockEscrow(\n    pubkey buyerPk,\n    pubkey sellerPk,\n    bytes32 hashLock,\n    int refundTimeout\n) {\n    function claim(sig sellerSig, bytes32 preimage) {\n        require(sha256(preimage) == hashLock);\n        require(checkSig(sellerSig, sellerPk));\n    }\n\n    function refund(sig buyerSig) {\n        require(this.age >= refundTimeout);\n        require(checkSig(buyerSig, buyerPk));\n    }\n}\n",
-  "fingerprint": "440ff0d2436100332e22994e602379d642468775edde729cef861d7b4cef6c9c",
+  "bytecode": "OP_6 OP_PICK OP_0 OP_NUMEQUAL OP_IF OP_8 OP_ROLL OP_SIZE 20 OP_EQUALVERIFY OP_SHA256 OP_3 OP_ROLL OP_EQUALVERIFY OP_6 OP_ROLL OP_ROT OP_CHECKSIGVERIFY OP_INPUTINDEX OP_0 OP_NUMEQUAL OP_IF OP_0 OP_UTXOBYTECODE OP_TXINPUTCOUNT OP_DUP OP_1 OP_GREATERTHANOREQUAL OP_OVER OP_4 OP_LESSTHANOREQUAL OP_BOOLAND OP_VERIFY OP_0 OP_UTXOVALUE OP_OVER OP_2 OP_GREATERTHANOREQUAL OP_IF OP_1 OP_UTXOBYTECODE OP_3 OP_PICK OP_EQUALVERIFY OP_DUP OP_1 OP_UTXOVALUE OP_ADD OP_NIP OP_ENDIF OP_OVER OP_3 OP_GREATERTHANOREQUAL OP_IF OP_2 OP_UTXOBYTECODE OP_3 OP_PICK OP_EQUALVERIFY OP_DUP OP_2 OP_UTXOVALUE OP_ADD OP_NIP OP_ENDIF OP_OVER OP_4 OP_NUMEQUAL OP_IF OP_3 OP_UTXOBYTECODE OP_3 OP_PICK OP_EQUALVERIFY OP_DUP OP_3 OP_UTXOVALUE OP_ADD OP_NIP OP_ENDIF OP_DUP OP_6 OP_PICK OP_GREATERTHANOREQUAL OP_VERIFY 2602 OP_2 OP_PICK OP_MUL fa00 OP_ADD OP_OVER OP_7 OP_PICK OP_SUB OP_DUP 2202 OP_3 OP_PICK OP_ADD OP_GREATERTHAN OP_IF OP_TXOUTPUTCOUNT OP_2 OP_GREATERTHANOREQUAL OP_VERIFY 76a914 OP_9 OP_PICK OP_CAT 88ac OP_CAT OP_1 OP_OUTPUTBYTECODE OP_OVER OP_EQUALVERIFY OP_0 OP_OUTPUTVALUE OP_9 OP_PICK OP_LESSTHANOREQUAL OP_VERIFY OP_1 OP_OUTPUTVALUE OP_2OVER OP_SWAP OP_SUB OP_GREATERTHANOREQUAL OP_VERIFY OP_DROP OP_ENDIF OP_2DROP OP_2DROP OP_DROP OP_ENDIF OP_2DROP OP_2DROP OP_DROP OP_1 OP_ELSE OP_6 OP_ROLL OP_1 OP_NUMEQUALVERIFY OP_3 OP_ROLL OP_CHECKSEQUENCEVERIFY OP_DROP OP_5 OP_ROLL OP_SWAP OP_CHECKSIGVERIFY OP_2DROP OP_2DROP OP_1 OP_ENDIF",
+  "source": "pragma cashscript ^0.14.0;\n\n// Hashwick post-quantum-compatible atomic payment-for-key escrow on Bitcoin Cash.\n//\n// - claim(): Seller reveals the 32-byte preimage `t` whose SHA-256 matches `hashLock`\n//   and signs to claim up to `priceSats`. Supports 1..4 combined escrow UTXOs (allowing\n//   buyers to top up an underpayment). If total escrowed inputs exceed `priceSats` by more\n//   than `546 + maxFee` (dust + claim fee allowance), the BCH VM enforces that the surplus\n//   is returned to `buyerChangePkh` in output 1 and caps output 0 at `priceSats`.\n// - refund(): After `refundTimeout` blocks (BIP68 relative CSV), the buyer unilaterally\n//   reclaims 100% of any escrowed UTXO(s).\ncontract HashLockEscrow(\n    pubkey buyerPk,\n    pubkey sellerPk,\n    bytes32 hashLock,\n    int refundTimeout,\n    int priceSats,\n    bytes20 buyerChangePkh\n) {\n    function claim(sig sellerSig, bytes32 preimage) {\n        require(sha256(preimage) == hashLock);\n        require(checkSig(sellerSig, sellerPk));\n\n        // Perform full-transaction accounting once (on input 0); every input still verifies preimage + sig.\n        if (this.activeInputIndex == 0) {\n            bytes myLock = tx.inputs[0].lockingBytecode;\n            int n = tx.inputs.length;\n            require(n >= 1 && n <= 4);\n\n            int totalIn = tx.inputs[0].value;\n            if (n >= 2) {\n                require(tx.inputs[1].lockingBytecode == myLock);\n                totalIn = totalIn + tx.inputs[1].value;\n            }\n            if (n >= 3) {\n                require(tx.inputs[2].lockingBytecode == myLock);\n                totalIn = totalIn + tx.inputs[2].value;\n            }\n            if (n == 4) {\n                require(tx.inputs[3].lockingBytecode == myLock);\n                totalIn = totalIn + tx.inputs[3].value;\n            }\n\n            // Combined escrowed inputs must meet the agreed offer price (blocks claiming partial UTXOs alone).\n            require(totalIn >= priceSats);\n\n            // Max miner fee budget for n P2SH32 inputs (~445B each) + 2 outputs (~80B): 550 * n + 250 sats.\n            int maxFee = 550 * n + 250;\n            int surplus = totalIn - priceSats;\n            if (surplus > 546 + maxFee) {\n                require(tx.outputs.length >= 2);\n                bytes25 changeLock = new LockingBytecodeP2PKH(buyerChangePkh);\n                require(tx.outputs[1].lockingBytecode == changeLock);\n                require(tx.outputs[0].value <= priceSats);\n                require(tx.outputs[1].value >= surplus - maxFee);\n            }\n        }\n    }\n\n    function refund(sig buyerSig) {\n        require(this.age >= refundTimeout);\n        require(checkSig(buyerSig, buyerPk));\n    }\n}\n",
+  "fingerprint": "5456ee82ed80af7befaa959377f73f6d476681dc0cadfbf0312372ff94aeb2a1",
   "debug": {
-    "bytecode": "5479009c63567a82012088a8537a88547a7bac77777767547a519d537ab275537a7cac777768",
-    "sourceMap": "15:4:18:5;;;;;:34:15:50;;;;;16:16:16:32:1;:36::44:0;;:8::46:1;17:25:17:34:0;;:36::44;:8::47:1;15:52:18:5;;;:4;20::23::0;;;;21:28:21:41;;:8::43:1;;22:25:22:33:0;;:35::42;:8::45:1;20:34:23:5;;9:0:24:1",
+    "bytecode": "5679009c63587a82012088a8537a88567a7badc0009c6300c7c37651a27854a19a6900c67852a26351c75379887651c69377687853a26352c75379887652c693776878549c6353c75379887653c6937768765679a26902260252799502fa00937857799476022202537993a063c452a2690376a91459797e0288ac7e51cd788800cc5979a16951cc707c94a26975686d6d75686d6d755167567a519d537ab275557a7cad6d6d5168",
+    "sourceMap": "20:4:58:5;;;;;:34:20:50;;;;;21:16:21:32:1;:36::44:0;;:8::46:1;22:25:22:34:0;;:36::44;:8::47:1;25:12:25:33:0;:37::38;:12:::1;:40:57:9:0;26:37:26:38;:27::55:1;27:20:27:36:0;28::28:21;:25::26;:20:::1;:30::31:0;:35::36;:30:::1;:20;:12::38;30:36:30:37:0;:26::44:1;31:16:31:17:0;:21::22;:16:::1;:24:34:13:0;32:34:32:35;:24::52:1;:56::62:0;;:16::64:1;33:26:33:33:0;:46::47;:36::54:1;:26;:16::55;31:24:34:13;35:16:35:17:0;:21::22;:16:::1;:24:38:13:0;36:34:36:35;:24::52:1;:56::62:0;;:16::64:1;37:26:37:33:0;:46::47;:36::54:1;:26;:16::55;35:24:38:13;39:16:39:17:0;:21::22;:16:::1;:24:42:13:0;40:34:40:35;:24::52:1;:56::62:0;;:16::64:1;41:26:41:33:0;:46::47;:36::54:1;:26;:16::55;39:24:42:13;45:20:45:27:0;:31::40;;:20:::1;:12::42;48:25:48:28:0;:31::32;;:25:::1;:35::38:0;:25:::1;49:26:49:33:0;:36::45;;:26:::1;50:16:50:23:0;:26::29;:32::38;;:26:::1;:16;:40:56:13:0;51:24:51:41;:45::46;:24:::1;:16::48;52:37:52:77:0;:62::76;;:37::77:1;;;53:35:53:36:0;:24::53:1;:57::67:0;:16::69:1;54:35:54:36:0;:24::43:1;:47::56:0;;:24:::1;:16::58;55:35:55:36:0;:24::43:1;:47::63:0;;::::1;:24;:16::65;50:40:56:13;;25::57:9;;;;20:52:58:5;;;;:4;60::63::0;;;;61:28:61:41;;:8::43:1;;62:25:62:33:0;;:35::42;:8::45:1;60:34:63:5;;;12:0:64:1",
     "logs": [],
     "requires": [
-      { "ip": 17, "line": 16 },
-      { "ip": 22, "line": 17 },
-      { "ip": 32, "line": 21 },
-      { "ip": 38, "line": 22 }
+      { "ip": 19, "line": 21 },
+      { "ip": 23, "line": 22 },
+      { "ip": 38, "line": 28 },
+      { "ip": 49, "line": 32 },
+      { "ip": 64, "line": 36 },
+      { "ip": 79, "line": 40 },
+      { "ip": 90, "line": 45 },
+      { "ip": 111, "line": 51 },
+      { "ip": 121, "line": 53 },
+      { "ip": 127, "line": 54 },
+      { "ip": 134, "line": 55 },
+      { "ip": 152, "line": 61 },
+      { "ip": 157, "line": 62 }
     ],
-    "sourceTags": "5:9:pv;18:20:sc;34:35:sc"
+    "sourceTags": "5:9:pv;129:129:sc;131:133:sc"
   },
   "compiler": {
     "name": "cashc",
@@ -44,5 +55,5 @@
       "enforceLocktimeGuard": true
     }
   },
-  "updatedAt": "2026-12-06T18:16:21.642Z"
+  "updatedAt": "2026-12-07T01:16:12.508Z"
 }

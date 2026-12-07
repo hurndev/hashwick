@@ -144,7 +144,6 @@ function buildFallbackListingFromSwap(swap: StoredBuyerSwap): Listing {
       usesServer: swap.fulfillmentKind !== 'manual',
     },
     publishedAt: swap.createdAt.slice(0, 10),
-    coverVariant: 'amber-telemetry',
     description: 'Recovered purchase from your browser self-custody vault.',
     contents: [swap.formatSummary],
     protocol: {
@@ -336,7 +335,7 @@ export const App: React.FC = () => {
                 setCatalogViewKey((key) => key + 1);
                 navigate({ page: 'catalog' });
               }}
-              className="rounded-lg cursor-pointer"
+              className="inline-flex items-center rounded-lg cursor-pointer"
               aria-label="Hashwick home"
             >
               <HashwickLogo />
@@ -476,6 +475,7 @@ export const App: React.FC = () => {
           <CreatorPage
             creatorId={route.creatorId}
             listings={catalog}
+            connectedWallet={connectedWallet}
             onOpenListing={(listingId) => navigate({ page: 'listing', listingId })}
             onBack={() => navigate({ page: 'catalog' })}
           />

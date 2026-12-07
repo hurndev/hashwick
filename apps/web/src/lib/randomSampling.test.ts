@@ -1,15 +1,69 @@
 import { describe, expect, it } from 'vitest';
+import { PDFDocument } from 'pdf-lib';
 import {
+  assignSliceFileGroups,
+  clampSampleCountForPackage,
+  classifyFileForRandomSampling,
+  computeSuggestedSampleCount,
+  estimateSuggestedSampleCount,
   extractSafeReadableBlocks,
   guessPreviewMimeType,
+  parseImageStripFilename,
   reassembleContainerFromSlices,
   reassembleRandomSampling,
   selectRandomSampleSlicesBrowser,
   sliceCbzForRandomSampling,
   sliceEpubForRandomSampling,
   sliceFilesForRandomSampling,
+  suggestSampleCountForPackage,
 } from './randomSampling';
+import {
+  decodePngPureJs,
+  encodeBmpPureJs,
+  encodePngPureJs,
+  isAnimatedGif,
+} from './slicers/imageSlicers';
 import { unzipEntries, zipEntries } from './zipArchive';
+
+async function makeTestPng(width: number, height: number): Promise<{ png: Uint8Array; rgba: Uint8Array }> {
+  const rgba = new Uint8Array(width * height * 4);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const idx = (y * width + x) * 4;
+      rgba[idx] = (x * 7 + y * 3) & 0xff;
+      rgba[idx + 1] = (y * 5 + 40) & 0xff;
+      rgba[idx + 2] = ((x ^ y) * 11) & 0xff;
+      rgba[idx + 3] = y % 5 === 0 ? 180 : 255;
+    }
+  }
+  const png = await encodePngPureJs(width, height, rgba);
+  return { png, rgba };
+}
+
+function makeTestWav(seconds: number, sampleRate = 8000): Uint8Array {
+  const totalSamples = Math.floor(seconds * sampleRate);
+  const dataSize = totalSamples * 2; // 16-bit mono
+  const out = new Uint8Array(44 + dataSize);
+  const view = new DataView(out.buffer);
+  out.set([0x52, 0x49, 0x46, 0x46], 0);
+  view.setUint32(4, 36 + dataSize, true);
+  out.set([0x57, 0x41, 0x56, 0x45], 8);
+  out.set([0x66, 0x6d, 0x74, 0x20], 12);
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true); // PCM
+  view.setUint16(22, 1, true); // mono
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  out.set([0x64, 0x61, 0x74, 0x61], 36);
+  view.setUint32(40, dataSize, true);
+  for (let i = 0; i < totalSamples; i++) {
+    const val = Math.round(Math.sin((2 * Math.PI * 440 * i) / sampleRate) * 16000);
+    view.setInt16(44 + i * 2, val, true);
+  }
+  return out;
+}
 
 describe('Phase 2.2 client-side ZIP, EPUB/CBZ slicing, reassembly & block-hash selection', () => {
   it('round-trips a real EPUB 3 archive through chapter slicing and lossless reassembly', async () => {
@@ -119,74 +173,217 @@ describe('Phase 2.2 client-side ZIP, EPUB/CBZ slicing, reassembly & block-hash s
       listingId: 'book-1',
       slices,
       sampleCount: 3,
-      spoilerWindowPercent: 100,
     });
     expect(picked.length).toBe(3);
     expect(picked.some((s) => s.artifactId === 'giant-fake')).toBe(true);
   });
 
-  it('classifies slice filenames into readable preview MIME types', () => {
+  it('classifies slice filenames into readable preview MIME types across audio, video, image, PDF, and text', () => {
     expect(guessPreviewMimeType('slice-001.html')).toBe('text/html');
     expect(guessPreviewMimeType('page-001.jpg')).toBe('image/jpeg');
-    expect(guessPreviewMimeType('page-002.png')).toBe('image/png');
+    expect(guessPreviewMimeType('f0-imgstrip-01of12-y0-h20-100x240.png')).toBe('image/png');
+    expect(guessPreviewMimeType('f0-audio-001.mp3')).toBe('audio/mpeg');
+    expect(guessPreviewMimeType('f0-audio-001.wav')).toBe('audio/wav');
+    expect(guessPreviewMimeType('f0-audio-001.flac')).toBe('audio/flac');
+    expect(guessPreviewMimeType('f0-audio-001.ogg')).toBe('audio/ogg');
+    expect(guessPreviewMimeType('f0-video-001.mp4')).toBe('video/mp4');
+    expect(guessPreviewMimeType('f0-video-001.webm')).toBe('video/webm');
+    expect(guessPreviewMimeType('f0-pdf-001.pdf')).toBe('application/pdf');
     expect(guessPreviewMimeType('notes-text-001.txt')).toBe('text/plain');
     expect(guessPreviewMimeType('app-bin-001.bin')).toBe('application/octet-stream');
   });
 
-  it('slices multi-file text/image/binary bundles and reassembles them losslessly', async () => {
+  it('splits PNG images into horizontal bars, excludes incompatible binaries from random slices, and reassembles everything losslessly', async () => {
     const encoder = new TextEncoder();
     const text = Array.from(
-      { length: 220 },
+      { length: 80 },
       (_, i) => `Line ${i + 1}: verifiable prose spanning multiple readable text lines.`,
     ).join('\n');
-    const image = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4, 5, 6, 7]);
-    const binary = new Uint8Array(2_500_000);
+    const { png, rgba } = await makeTestPng(80, 160);
+    const binary = new Uint8Array(64_000);
     for (let i = 0; i < binary.length; i++) binary[i] = i % 251;
 
     const sliced = await sliceFilesForRandomSampling([
       { filename: 'notes.md', mimeType: 'text/markdown', bytes: encoder.encode(text) },
-      { filename: 'cover.png', mimeType: 'image/png', bytes: image },
-      { filename: 'app.bin', mimeType: 'application/octet-stream', bytes: binary },
+      { filename: 'artwork.png', mimeType: 'image/png', bytes: png },
+      { filename: 'project.psd', mimeType: 'application/octet-stream', bytes: binary },
     ]);
 
     expect(sliced.containerFormat).toBe('bundle');
-    expect(sliced.sourceFiles.map((f) => f.filename)).toEqual(['notes.md', 'cover.png', 'app.bin']);
-    // Text splits into multiple readable slices; image is a single whole-file slice.
-    expect(sliced.slices.some((s) => s.id.startsWith('f0-text-'))).toBe(true);
-    expect(sliced.slices.filter((s) => s.id === 'f1-image-001').length).toBe(1);
-    // 2.5 MB binary → 1 MiB chunks → 3 slices.
-    expect(sliced.slices.filter((s) => s.id.startsWith('f2-bin-')).length).toBe(3);
+    expect(sliced.sourceFiles.map((f) => f.filename)).toEqual([
+      'notes.md',
+      'artwork.png',
+      'project.psd',
+    ]);
 
-    const sliceMap = new Map(sliced.slices.map((s) => [s.id, s.bytes]));
-    const rebuilt = await reassembleRandomSampling(sliced.containerShell.bytes, sliceMap);
+    // Text splits into multiple partial slices (never 1 whole file)
+    expect(sliced.slices.filter((s) => s.id.startsWith('f0-text-')).length).toBeGreaterThanOrEqual(2);
+
+    // PNG splits into 9 horizontal bands grouped into 3 interleaved 3-band slices (never the whole image)
+    const imgStrips = sliced.slices.filter((s) => s.id.startsWith('f1-imgstrip-'));
+    expect(imgStrips.length).toBe(3);
+    const parsedLayout = parseImageStripFilename(imgStrips[0].filename);
+    expect(parsedLayout).not.toBeNull();
+    expect(parsedLayout!.width).toBe(80);
+    expect(parsedLayout!.height).toBe(160);
+    expect(parsedLayout!.stripCount).toBe(3);
+    expect(parsedLayout!.totalBands).toBe(9);
+    expect(parsedLayout!.bands.map((b) => b.bandIndex)).toEqual([0, 3, 6]);
+
+    // Legacy single-band imgstrip filenames remain supported for older listings
+    const legacyLayout = parseImageStripFilename('f0-imgstrip-01of12-y0-h20-100x240.png');
+    expect(legacyLayout).not.toBeNull();
+    expect(legacyLayout!.totalBands).toBe(12);
+    expect(legacyLayout!.bands).toEqual([{ bandIndex: 0, y: 0, height: 20, srcY: 0 }]);
+
+    // Incompatible PSD is NOT in slices[], sits encrypted in extraArtifacts[], and is marked unsupported!
+    expect(sliced.slices.some((s) => s.id.startsWith('f2-'))).toBe(false);
+    expect(sliced.extraArtifacts.map((a) => a.id)).toEqual(['f2-raw']);
+    expect(sliced.fileStatuses).toEqual([
+      expect.objectContaining({ filename: 'notes.md', sampled: true, kind: 'text' }),
+      expect.objectContaining({ filename: 'artwork.png', sampled: true, kind: 'image-bars', sliceCount: 3 }),
+      expect.objectContaining({ filename: 'project.psd', sampled: false, kind: 'unsupported', sliceCount: 0 }),
+    ]);
+
+    // Reassembly decrypts all slices + extraArtifacts and restores pixel-identical PNG + exact PSD!
+    const allArtifacts = new Map([
+      ...sliced.slices.map((s) => [s.id, s.bytes] as const),
+      ...sliced.extraArtifacts.map((a) => [a.id, a.bytes] as const),
+    ]);
+    const rebuilt = await reassembleRandomSampling(sliced.containerShell.bytes, allArtifacts);
     expect(rebuilt.mimeType).toBe('application/zip');
     const unpacked = await unzipEntries(rebuilt.bytes);
     expect(new TextDecoder().decode(unpacked.get('notes.md')!)).toBe(text);
-    expect(Array.from(unpacked.get('cover.png')!)).toEqual(Array.from(image));
-    expect(Array.from(unpacked.get('app.bin')!)).toEqual(Array.from(binary));
+    expect(Array.from(unpacked.get('project.psd')!)).toEqual(Array.from(binary));
+
+    const rebuiltPng = await decodePngPureJs(unpacked.get('artwork.png')!);
+    expect(rebuiltPng).not.toBeNull();
+    expect(rebuiltPng!.width).toBe(80);
+    expect(rebuiltPng!.height).toBe(160);
+    expect(Array.from(rebuiltPng!.rgba)).toEqual(Array.from(rgba));
   });
 
-  it('returns a single non-container file directly instead of wrapping it in a ZIP', async () => {
-    const bytes = new Uint8Array([1, 2, 3, 4, 5]);
+  it('slices WAV audio into playable clips, returns single file directly, and reassembles bit-for-bit', async () => {
+    const wavBytes = makeTestWav(12, 8000);
     const sliced = await sliceFilesForRandomSampling([
-      { filename: 'clip.mp3', mimeType: 'audio/mpeg', bytes },
+      { filename: 'demo.wav', mimeType: 'audio/wav', bytes: wavBytes },
     ]);
     expect(sliced.containerFormat).toBe('bundle');
+    expect(sliced.slices.length).toBeGreaterThanOrEqual(3);
+    // Every slice starts with a valid standalone RIFF/WAVE header!
+    for (const s of sliced.slices) {
+      expect(s.filename.endsWith('.wav')).toBe(true);
+      expect(String.fromCharCode(...s.bytes.subarray(0, 4))).toBe('RIFF');
+      expect(String.fromCharCode(...s.bytes.subarray(8, 12))).toBe('WAVE');
+    }
+    // Single-file sample cap never reveals more than half the clips
+    expect(clampSampleCountForPackage(15, sliced)).toBeLessThanOrEqual(
+      Math.floor(sliced.slices.length / 2),
+    );
+
     const rebuilt = await reassembleRandomSampling(
       sliced.containerShell.bytes,
       new Map(sliced.slices.map((s) => [s.id, s.bytes])),
     );
-    expect(rebuilt.filename).toBe('clip.mp3');
-    expect(rebuilt.mimeType).toBe('audio/mpeg');
-    expect(Array.from(rebuilt.bytes)).toEqual([1, 2, 3, 4, 5]);
+    expect(rebuilt.filename).toBe('demo.wav');
+    expect(rebuilt.mimeType).toBe('audio/wav');
+    expect(Buffer.compare(Buffer.from(rebuilt.bytes), Buffer.from(wavBytes))).toBe(0);
   });
 
-  it('rebuilds an EPUB that sits inside a multi-file bundle', async () => {
+  it('slices BMP images into lossless horizontal PNG strips and reassembles pixel-identical BMP', async () => {
+    const width = 64;
+    const height = 96;
+    const rgba = new Uint8Array(width * height * 4);
+    for (let i = 0; i < width * height; i++) {
+      rgba[i * 4] = (i * 3) & 0xff;
+      rgba[i * 4 + 1] = (i * 5) & 0xff;
+      rgba[i * 4 + 2] = (i * 7) & 0xff;
+      rgba[i * 4 + 3] = 255;
+    }
+    const bmp = encodeBmpPureJs(width, height, rgba, 24);
+    const sliced = await sliceFilesForRandomSampling([
+      { filename: 'sprite.bmp', mimeType: 'image/bmp', bytes: bmp },
+    ]);
+    expect(sliced.slices.length).toBe(3);
+    const rebuilt = await reassembleRandomSampling(
+      sliced.containerShell.bytes,
+      new Map(sliced.slices.map((s) => [s.id, s.bytes])),
+    );
+    expect(rebuilt.filename).toBe('sprite.bmp');
+    expect(Buffer.compare(Buffer.from(rebuilt.bytes), Buffer.from(bmp))).toBe(0);
+  });
+
+  it('slices multi-page PDFs by page and excludes single-page PDFs so whole files are never leaked', async () => {
+    const multiDoc = await PDFDocument.create();
+    for (let i = 0; i < 4; i++) multiDoc.addPage([400, 600]);
+    const multiBytes = await multiDoc.save();
+
+    const singleDoc = await PDFDocument.create();
+    singleDoc.addPage([400, 600]);
+    const singleBytes = await singleDoc.save();
+
+    const sliced = await sliceFilesForRandomSampling([
+      { filename: 'manual.pdf', mimeType: 'application/pdf', bytes: multiBytes },
+      { filename: 'flyer.pdf', mimeType: 'application/pdf', bytes: singleBytes },
+    ]);
+
+    expect(sliced.slices.length).toBe(4);
+    expect(sliced.slices.every((s) => s.filename.endsWith('.pdf'))).toBe(true);
+    expect(sliced.extraArtifacts.map((a) => a.filename)).toEqual(['flyer.pdf']);
+    expect(sliced.fileStatuses[1]).toEqual(
+      expect.objectContaining({ filename: 'flyer.pdf', sampled: false, kind: 'unsupported' }),
+    );
+
+    const allArtifacts = new Map([
+      ...sliced.slices.map((s) => [s.id, s.bytes] as const),
+      ...sliced.extraArtifacts.map((a) => [a.id, a.bytes] as const),
+    ]);
+    const rebuilt = await reassembleRandomSampling(sliced.containerShell.bytes, allArtifacts);
+    const unpacked = await unzipEntries(rebuilt.bytes);
+    const reloadedMulti = await PDFDocument.load(unpacked.get('manual.pdf')!);
+    expect(reloadedMulti.getPageCount()).toBe(4);
+    expect(Buffer.compare(Buffer.from(unpacked.get('flyer.pdf')!), Buffer.from(singleBytes))).toBe(0);
+  });
+
+  it('respects manual full-file previews and excludes them from random sampling', async () => {
+    const wav1 = makeTestWav(10, 8000);
+    const wav2 = makeTestWav(10, 8000);
+    const sliced = await sliceFilesForRandomSampling([
+      { filename: 'track1.wav', mimeType: 'audio/wav', bytes: wav1, manualPreview: true },
+      { filename: 'track2.wav', mimeType: 'audio/wav', bytes: wav2, manualPreview: false },
+    ]);
+    expect(sliced.slices.every((s) => s.id.startsWith('f1-'))).toBe(true);
+    expect(sliced.extraArtifacts).toHaveLength(1);
+    expect(sliced.extraArtifacts[0].provableSample).toBe(true);
+    expect(sliced.fileStatuses[0]).toEqual(
+      expect.objectContaining({ filename: 'track1.wav', sampled: false, kind: 'manual-preview' }),
+    );
+  });
+
+  it('detects animated GIFs and classifies incompatible formats accurately', () => {
+    // Minimal 2-frame GIF89a header + 2 Image Descriptors (0x2C)
+    const animGif = new Uint8Array([
+      0x47, 0x49, 0x46, 0x38, 0x39, 0x61, // GIF89a
+      0x02, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, // 2x2, no GCT
+      0x2c, 0, 0, 0, 0, 2, 0, 2, 0, 0, 2, 0, // frame 1
+      0x2c, 0, 0, 0, 0, 2, 0, 2, 0, 0, 2, 0, // frame 2
+      0x3b,
+    ]);
+    expect(isAnimatedGif(animGif)).toBe(true);
+    expect(classifyFileForRandomSampling('archive.zip', 'application/zip').compatible).toBe(false);
+    expect(classifyFileForRandomSampling('vector.svg', 'image/svg+xml').compatible).toBe(false);
+    expect(classifyFileForRandomSampling('song.mp3', 'audio/mpeg').kind).toBe('audio');
+    expect(classifyFileForRandomSampling('movie.mp4', 'video/mp4').kind).toBe('video');
+    expect(classifyFileForRandomSampling('painting.png', 'image/png').kind).toBe('image-bars');
+    expect(classifyFileForRandomSampling('tiny.txt', 'text/plain', 40).compatible).toBe(false);
+  });
+
+  it('rebuilds an EPUB that sits inside a multi-file bundle alongside an incompatible file', async () => {
     const encoder = new TextEncoder();
     const chapter =
       '<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ch 1</title></head><body><h1>Bundled Chapter</h1>' +
       Array.from(
-        { length: 20 },
+        { length: 40 },
         (_, i) =>
           `<p>Paragraph ${i + 1}: bundled ebook prose that must survive slicing and namespaced shell storage intact.</p>`,
       ).join('\n') +
@@ -207,22 +404,137 @@ describe('Phase 2.2 client-side ZIP, EPUB/CBZ slicing, reassembly & block-hash s
       },
       { name: 'OEBPS/ch01.xhtml', data: encoder.encode(chapter) },
     ]);
-    const art = new Uint8Array([9, 8, 7]);
+    const extraBlob = new Uint8Array([9, 8, 7]);
 
     const sliced = await sliceFilesForRandomSampling([
       { filename: 'book.epub', mimeType: 'application/epub+zip', bytes: book },
-      { filename: 'art.png', mimeType: 'image/png', bytes: art },
+      { filename: 'bonus.bin', mimeType: 'application/octet-stream', bytes: extraBlob },
     ]);
     expect(sliced.containerFormat).toBe('bundle');
 
-    const sliceMap = new Map(sliced.slices.map((s) => [s.id, s.bytes]));
-    const rebuilt = await reassembleRandomSampling(sliced.containerShell.bytes, sliceMap);
+    const allArtifacts = new Map([
+      ...sliced.slices.map((s) => [s.id, s.bytes] as const),
+      ...sliced.extraArtifacts.map((a) => [a.id, a.bytes] as const),
+    ]);
+    const rebuilt = await reassembleRandomSampling(sliced.containerShell.bytes, allArtifacts);
     const unpacked = await unzipEntries(rebuilt.bytes);
     const rebuiltEpub = unpacked.get('book.epub');
     expect(rebuiltEpub).toBeTruthy();
     const epubEntries = await unzipEntries(rebuiltEpub!);
     expect(new TextDecoder().decode(epubEntries.get('mimetype')!)).toBe('application/epub+zip');
     expect(new TextDecoder().decode(epubEntries.get('OEBPS/ch01.xhtml')!)).toBe(chapter);
-    expect(Array.from(unpacked.get('art.png')!)).toEqual([9, 8, 7]);
+    expect(Array.from(unpacked.get('bonus.bin')!)).toEqual([9, 8, 7]);
+  });
+
+  it('gives each file equal odds in per-file mode, picks distinct files first, and caps image reveals to 3 of 9 bands', async () => {
+    const encoder = new TextEncoder();
+    const wavBytes = makeTestWav(12, 8000); // large audio
+    const { png } = await makeTestPng(90, 180); // smaller PNG (3 interleaved slices)
+    const text = Array.from(
+      { length: 60 },
+      (_, i) => `Line ${i + 1}: lyric line for mixed album equal-per-file test.`,
+    ).join('\n');
+
+    const sliced = await sliceFilesForRandomSampling([
+      { filename: 'track.wav', mimeType: 'audio/wav', bytes: wavBytes },
+      { filename: 'cover.png', mimeType: 'image/png', bytes: png },
+      { filename: 'lyrics.txt', mimeType: 'text/plain', bytes: encoder.encode(text) },
+    ]);
+
+    const fileGroups = assignSliceFileGroups(
+      sliced.slices.map((s) => s.id),
+      sliced.fileStatuses,
+    );
+    const sliceInputs = sliced.slices.map((s, idx) => ({
+      id: s.id,
+      plaintextSizeBytes: s.bytes.byteLength,
+      fileGroup: fileGroups[idx],
+    }));
+
+    const blockHash = '000000000000000002a9f4c8e1d7b3a560f9c2e4a7d183b5c9e0142738495a6b';
+    const picked3 = selectRandomSampleSlicesBrowser({
+      anchorBlockHash: blockHash,
+      listingId: 'mixed-release',
+      slices: sliceInputs,
+      sampleCount: 3,
+      selectionMode: 'per-file',
+    });
+
+    // With 3 samples across 3 files, all 3 files get 1 pick regardless of huge WAV vs tiny TXT
+    expect(picked3.length).toBe(3);
+    expect(picked3.filter((s) => s.artifactId.startsWith('f0-')).length).toBe(1);
+    expect(picked3.filter((s) => s.artifactId.startsWith('f1-')).length).toBe(1);
+    expect(picked3.filter((s) => s.artifactId.startsWith('f2-')).length).toBe(1);
+
+    // Even at high sampleCount, the 3-slice image is capped at 1 slice (3 of 9 bands)
+    const maxSafe = clampSampleCountForPackage(15, sliced);
+    const pickedMax = selectRandomSampleSlicesBrowser({
+      anchorBlockHash: blockHash,
+      listingId: 'mixed-release',
+      slices: sliceInputs,
+      sampleCount: maxSafe,
+      selectionMode: 'per-file',
+    });
+    expect(pickedMax.length).toBe(maxSafe);
+    expect(pickedMax.filter((s) => s.artifactId.startsWith('f1-')).length).toBe(1);
+  });
+
+  it('suggests sensible default sample counts scaled to release size (~10% target, 1..6)', () => {
+    // 1 single 3-minute MP3 (~10 slices) -> 1 sample (~10%), NOT 3 (~30%)
+    expect(computeSuggestedSampleCount(10, 5)).toBe(1);
+    // 1 single image (3 slices, maxSafe 1) -> 1 sample
+    expect(computeSuggestedSampleCount(3, 1)).toBe(1);
+    // 1 longer 6-min track / 20-page PDF (20 slices) -> 2 samples (~10%)
+    expect(computeSuggestedSampleCount(20, 10)).toBe(2);
+    // 3-track EP (~35 slices) -> 3 samples (~8.6%)
+    expect(computeSuggestedSampleCount(35, 15)).toBe(3);
+    // 10-track album (~115 slices) -> capped at 6 samples
+    expect(computeSuggestedSampleCount(115, 15)).toBe(6);
+
+    // Pre-slice size-based estimator matches real-world expectations
+    const singleMp3 = estimateSuggestedSampleCount([
+      { filename: 'single.mp3', mimeType: 'audio/mpeg', sizeBytes: 4_500_000 },
+    ]);
+    expect(singleMp3.suggestedCount).toBe(1);
+
+    const tenTrackAlbum = estimateSuggestedSampleCount(
+      Array.from({ length: 10 }, (_, i) => ({
+        filename: `track-${i + 1}.mp3`,
+        mimeType: 'audio/mpeg',
+        sizeBytes: 5_000_000,
+      })),
+    );
+    expect(tenTrackAlbum.suggestedCount).toBe(6);
+
+    const tenImagePack = estimateSuggestedSampleCount(
+      Array.from({ length: 10 }, (_, i) => ({
+        filename: `art-${i + 1}.png`,
+        mimeType: 'image/png',
+        sizeBytes: 1_200_000,
+      })),
+    );
+    expect(tenImagePack.suggestedCount).toBe(3);
+    expect(tenImagePack.maxSafe).toBe(10);
+
+    // Exact package helper honors per-file 50% cap
+    const singleImagePkg = {
+      slices: [0, 1, 2].map((i) => ({
+        id: `f0-imgbands-${i + 1}of3`,
+        label: '',
+        filename: '',
+        mimeType: 'image/png',
+        bytes: new Uint8Array(100),
+      })),
+      fileStatuses: [
+        {
+          filename: 'cover.png',
+          mimeType: 'image/png',
+          kind: 'image-bars' as const,
+          sampled: true,
+          sliceCount: 3,
+        },
+      ],
+    };
+    expect(suggestSampleCountForPackage(singleImagePkg)).toBe(1);
   });
 });

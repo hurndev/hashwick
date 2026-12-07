@@ -4,6 +4,7 @@ import {
   createWriteStream,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -14,13 +15,34 @@ import {
 import { join } from 'node:path';
 import { finished } from 'node:stream/promises';
 
+/** Thrown when writing a new blob would exceed the configured total disk quota. */
+export class BlobQuotaExceededError extends Error {
+  constructor(readonly maxTotalBytes: number) {
+    super(`Blob store total quota exceeded (${maxTotalBytes} bytes)`);
+    this.name = 'BlobQuotaExceededError';
+  }
+}
+
 /** Content-addressed local HTTP blob store keyed by exact 64-char SHA-256 hex digest. */
 export class BlobStore {
+  private totalBytes = 0;
+
   constructor(
     private readonly rootDir: string,
     private readonly maxBytes: number,
+    private readonly maxTotalBytes?: number,
   ) {
     mkdirSync(rootDir, { recursive: true });
+    for (const entry of readdirSync(rootDir)) {
+      // Never count in-flight upload temp files toward the committed quota.
+      if (entry.startsWith('.upload-')) continue;
+      try {
+        const info = statSync(join(rootDir, entry));
+        if (info.isFile()) this.totalBytes += info.size;
+      } catch {
+        // Ignore files that disappear or are not regular files during startup.
+      }
+    }
   }
 
   put(data: Uint8Array): { sha256: string; sizeBytes: number } {
@@ -30,7 +52,14 @@ export class BlobStore {
     const sha256 = createHash('sha256').update(data).digest('hex');
     const dest = this.pathFor(sha256);
     if (!existsSync(dest)) {
+      if (
+        this.maxTotalBytes !== undefined &&
+        this.totalBytes + data.byteLength > this.maxTotalBytes
+      ) {
+        throw new BlobQuotaExceededError(this.maxTotalBytes);
+      }
       writeFileSync(dest, data);
+      this.totalBytes += data.byteLength;
     }
     return { sha256, sizeBytes: data.byteLength };
   }
@@ -67,7 +96,14 @@ export class BlobStore {
       const sha256 = hasher.digest('hex');
       const dest = this.pathFor(sha256);
       if (!existsSync(dest)) {
+        if (
+          this.maxTotalBytes !== undefined &&
+          this.totalBytes + total > this.maxTotalBytes
+        ) {
+          throw new BlobQuotaExceededError(this.maxTotalBytes);
+        }
         renameSync(tempPath, dest);
+        this.totalBytes += total;
       } else {
         rmSync(tempPath, { force: true });
       }
@@ -84,6 +120,53 @@ export class BlobStore {
     const dest = this.pathFor(sha256);
     if (!existsSync(dest)) return null;
     return readFileSync(dest);
+  }
+
+  /** Remove a stored blob from disk and release its quota. Returns false if it was not present. */
+  delete(sha256: string): boolean {
+    if (!/^[0-9a-f]{64}$/.test(sha256)) return false;
+    const dest = this.pathFor(sha256);
+    let sizeBytes: number;
+    try {
+      const info = statSync(dest);
+      if (!info.isFile()) return false;
+      sizeBytes = info.size;
+    } catch {
+      return false;
+    }
+    try {
+      rmSync(dest, { force: true });
+    } catch {
+      return false;
+    }
+    this.totalBytes = Math.max(0, this.totalBytes - sizeBytes);
+    return true;
+  }
+
+  /**
+   * Delete stale content-addressed blobs that no non-rejected listing references.
+   * In-flight `.upload-*` temp files and non-64-hex entries are always skipped.
+   * Returns the number of blobs removed.
+   */
+  pruneOrphans(referencedHashes: Set<string>, maxAgeMs: number): number {
+    const cutoff = Date.now() - maxAgeMs;
+    let removed = 0;
+    for (const entry of readdirSync(this.rootDir)) {
+      if (entry.startsWith('.upload-')) continue;
+      if (!/^[0-9a-f]{64}$/.test(entry)) continue;
+      if (referencedHashes.has(entry)) continue;
+      const dest = join(this.rootDir, entry);
+      try {
+        const info = statSync(dest);
+        if (!info.isFile() || info.mtimeMs >= cutoff) continue;
+        rmSync(dest, { force: true });
+        this.totalBytes = Math.max(0, this.totalBytes - info.size);
+        removed += 1;
+      } catch {
+        // Ignore files that disappear or cannot be statted/removed between scans.
+      }
+    }
+    return removed;
   }
 
   stat(sha256: string): { sizeBytes: number } | null {

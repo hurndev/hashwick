@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
@@ -44,8 +44,9 @@ import {
   type BchNetwork,
 } from '@hashwick/contracts';
 import { deriveHashLockEscrowAddress } from '@hashwick/contracts/browser';
+import { secp256k1 } from '@noble/curves/secp256k1';
 import type { ElectrumNetworkProvider, NetworkProvider } from 'cashscript';
-import { BlobStore } from './blobs.js';
+import { BlobQuotaExceededError, BlobStore } from './blobs.js';
 import { verifyMutualNostrAttestation } from './nostr.js';
 import { clientKey, FixedWindowRateLimiter } from './rateLimit.js';
 import { IndexerStore, type ApprovalStatus, type StoredListingRow } from './store.js';
@@ -61,6 +62,10 @@ export interface IndexerServerOptions {
   approvalRequired: boolean;
   adminToken: string;
   maxUploadBytes?: number;
+  /** Optional total disk quota for stored blobs (bytes). New uploads beyond it are rejected. */
+  maxTotalBlobBytes?: number;
+  /** Trust `x-forwarded-for` / `x-real-ip` for rate limiting (enable only behind a trusted proxy). */
+  trustProxy?: boolean;
   /** Optional BCH NetworkProvider enabling public stateless chain helpers (/api/chain/*). */
   provider?: NetworkProvider;
   /** Bind address (default '127.0.0.1'; set '0.0.0.0' for Docker/public deployment). */
@@ -73,6 +78,22 @@ export interface IndexerServerOptions {
   requestRatePerMinute?: number;
   /** Max blob uploads per client IP per minute (default 2400 to support large sliced listings). */
   blobUploadRatePerMinute?: number;
+  /** Max /api/chain/* calls per client IP per minute (default 120). */
+  chainRatePerMinute?: number;
+  /** Max live creator domain verification checks per client IP per minute (default 15). */
+  domainVerifyRatePerMinute?: number;
+  /** Max listing submissions per client IP per minute (default 20). */
+  listingSubmitRatePerMinute?: number;
+  /** Max defect report submissions and replies per client IP per minute (default 15). */
+  reportRatePerMinute?: number;
+  /** Max seller heartbeat requests per client IP per minute (default 60). */
+  heartbeatRatePerMinute?: number;
+  /** Max concurrent seller/buyer SSE connections per client IP (default 10). */
+  maxSsePerIp?: number;
+  /** Max concurrent SSE connections across all clients (default 500). */
+  maxSseTotal?: number;
+  /** Age after which an unreferenced blob is eligible for orphan reaping (default 1 hour). */
+  orphanBlobTtlMs?: number;
   /** Cancel unfunded requested/offered requests older than this (default 7 days). */
   staleRequestTtlMs?: number;
   /** Optional static fiat rates override for offline dev or deterministic tests. */
@@ -108,6 +129,40 @@ function sendJson(
     ...extraHeaders,
   });
   res.end(payload);
+}
+
+/**
+ * Non-scriptable media types that are safe to render inline from this origin.
+ * Anything else (notably `image/svg+xml`, `text/html`, `application/xhtml+xml`, or JS)
+ * is forced to an attachment with an opaque content type.
+ */
+const SAFE_INLINE_BLOB_MIMES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+  'image/avif',
+  'image/bmp',
+  'audio/mpeg',
+  'audio/wav',
+  'audio/ogg',
+  'audio/flac',
+  'audio/aac',
+  'audio/mp4',
+  'audio/webm',
+  'video/mp4',
+  'video/webm',
+  'application/pdf',
+  'text/plain',
+]);
+
+/** Constant-time comparison for admin bearer-style tokens, tolerating length mismatches. */
+function adminTokenMatches(provided: string | string[] | undefined, expected: string): boolean {
+  const value = Array.isArray(provided) ? provided[0] : provided;
+  if (typeof value !== 'string') return false;
+  const providedDigest = createHash('sha256').update(value, 'utf8').digest();
+  const expectedDigest = createHash('sha256').update(expected, 'utf8').digest();
+  return timingSafeEqual(providedDigest, expectedDigest);
 }
 
 const DEFAULT_FALLBACK_FIAT_RATES: Record<FiatCurrencyCode, number> = {
@@ -224,11 +279,49 @@ export async function startIndexerServer(
 ): Promise<RunningIndexer> {
   const maxUploadBytes = opts.maxUploadBytes ?? 2 * 1024 * 1024 * 1024;
   const presenceTtlMs = opts.presenceTtlMs ?? 45_000;
+  const trustProxy = opts.trustProxy ?? process.env.HASHWICK_TRUST_PROXY === 'true';
   const store = new IndexerStore(opts.dbPath);
-  const blobs = new BlobStore(opts.blobDir, maxUploadBytes);
+  const blobs = new BlobStore(opts.blobDir, maxUploadBytes, opts.maxTotalBlobBytes);
   const requestLimiter = new FixedWindowRateLimiter(opts.requestRatePerMinute ?? 30, 60_000);
   const blobLimiter = new FixedWindowRateLimiter(opts.blobUploadRatePerMinute ?? 2_400, 60_000);
+  const chainLimiter = new FixedWindowRateLimiter(opts.chainRatePerMinute ?? 120, 60_000);
+  const domainVerifyLimiter = new FixedWindowRateLimiter(
+    opts.domainVerifyRatePerMinute ?? 15,
+    60_000,
+  );
+  const listingSubmitLimiter = new FixedWindowRateLimiter(
+    opts.listingSubmitRatePerMinute ?? 20,
+    60_000,
+  );
+  const reportLimiter = new FixedWindowRateLimiter(opts.reportRatePerMinute ?? 15, 60_000);
+  const heartbeatLimiter = new FixedWindowRateLimiter(opts.heartbeatRatePerMinute ?? 60, 60_000);
   const staleRequestTtlMs = opts.staleRequestTtlMs ?? 7 * 24 * 60 * 60 * 1000;
+  const maxSsePerIp = opts.maxSsePerIp ?? 10;
+  const maxSseTotal = opts.maxSseTotal ?? 500;
+  const orphanBlobTtlMs = opts.orphanBlobTtlMs ?? 60 * 60 * 1000;
+
+  // Short-lived domain verification cache so repeated UI checks don't hammer creator domains.
+  const domainVerifyCache = new Map<string, { body: unknown; expiresAt: number }>();
+  const DOMAIN_VERIFY_CACHE_MS = 5 * 60 * 1000;
+
+  // Live SSE connection accounting (per-IP and global caps prevent socket exhaustion).
+  const sseCountsByIp = new Map<string, number>();
+  let sseTotal = 0;
+
+  const acquireSseSlot = (ip: string): boolean => {
+    const current = sseCountsByIp.get(ip) ?? 0;
+    if (current >= maxSsePerIp || sseTotal >= maxSseTotal) return false;
+    sseCountsByIp.set(ip, current + 1);
+    sseTotal += 1;
+    return true;
+  };
+
+  const releaseSseSlot = (ip: string): void => {
+    const current = sseCountsByIp.get(ip) ?? 0;
+    if (current <= 1) sseCountsByIp.delete(ip);
+    else sseCountsByIp.set(ip, current - 1);
+    sseTotal = Math.max(0, sseTotal - 1);
+  };
 
   // Live SSE subscriber registries (outbound-only seller servers + waiting buyers)
   const sellerStreams = new Map<string, Set<ServerResponse>>();
@@ -303,6 +396,16 @@ export async function startIndexerServer(
     store.expireExpiredInstantRequests();
   }, 60_000);
   staleRequestCleanup.unref();
+
+  // Reclaim disk from abandoned uploads/unreferenced blobs (e.g. failed listing submissions).
+  const orphanBlobReaper = setInterval(() => {
+    try {
+      blobs.pruneOrphans(store.getAllReferencedBlobHashes(), orphanBlobTtlMs);
+    } catch {
+      // Never let a transient filesystem error crash the indexer.
+    }
+  }, 10 * 60 * 1000);
+  orphanBlobReaper.unref();
 
   const enrichListing = (row: StoredListingRow) => {
     const presence = store.getPresence(row.listingId);
@@ -499,6 +602,19 @@ export async function startIndexerServer(
       const url = new URL(req.url ?? '/', 'http://localhost');
       const path = url.pathname;
 
+      // Expensive outbound chain helpers are rate-limited as a group before any provider work.
+      if (path.startsWith('/api/chain/')) {
+        if (!chainLimiter.consume(clientKey(req, trustProxy)).allowed) {
+          sendJson(
+            res,
+            429,
+            { error: 'Chain helper rate limit exceeded; retry in a minute' },
+            { 'retry-after': '60' },
+          );
+          return;
+        }
+      }
+
       // 1. Storefront discovery & fee policy
       if (req.method === 'GET' && path === '/api/indexer-info') {
         sendJson(res, 200, info);
@@ -529,19 +645,29 @@ export async function startIndexerServer(
           return;
         }
         const raw = await readBody(req, 64 * 1024);
-        const { buyerPubkeyHex, sellerPubkeyHex, hashLockHex, refundTimeoutBlocks } = JSON.parse(
-          raw.toString('utf8'),
-        ) as {
+        const {
+          buyerPubkeyHex,
+          sellerPubkeyHex,
+          hashLockHex,
+          refundTimeoutBlocks,
+          priceSats,
+          buyerChangePkhHex,
+        } = JSON.parse(raw.toString('utf8')) as {
           buyerPubkeyHex: string;
           sellerPubkeyHex: string;
           hashLockHex: string;
           refundTimeoutBlocks: number;
+          priceSats?: number;
+          buyerChangePkhHex?: string;
         };
         const escrow = createHashLockEscrow(opts.provider, {
           buyerPubkey: buyerPubkeyHex,
           sellerPubkey: sellerPubkeyHex,
           hashLock: hashLockHex,
           refundTimeoutBlocks,
+          ...(priceSats !== undefined && buyerChangePkhHex !== undefined
+            ? { priceSats, buyerChangePkh: buyerChangePkhHex }
+            : {}),
         });
         sendJson(res, 200, { escrowAddress: escrow.address, buyerPubkeyHex });
         return;
@@ -657,7 +783,7 @@ export async function startIndexerServer(
 
       // 2. Content-addressed encrypted blob upload & download (opaque AES-256-GCM ciphertext only)
       if (req.method === 'POST' && path === '/api/blobs') {
-        if (!blobLimiter.consume(clientKey(req)).allowed) {
+        if (!blobLimiter.consume(clientKey(req, trustProxy)).allowed) {
           sendJson(
             res,
             429,
@@ -666,7 +792,18 @@ export async function startIndexerServer(
           );
           return;
         }
-        const stored = await blobs.putStream(req, maxUploadBytes);
+        let stored: { sha256: string; sizeBytes: number };
+        try {
+          stored = await blobs.putStream(req, maxUploadBytes);
+        } catch (err) {
+          if (err instanceof BlobQuotaExceededError) {
+            sendJson(res, 507, {
+              error: 'Blob storage quota exceeded; try again after the storefront operator frees space',
+            });
+            return;
+          }
+          throw err;
+        }
         sendJson(res, 201, stored);
         return;
       }
@@ -674,20 +811,37 @@ export async function startIndexerServer(
       const blobMatch = path.match(/^\/blobs\/([0-9a-f]{64})$/);
       if ((req.method === 'GET' || req.method === 'HEAD') && blobMatch) {
         const sha256 = blobMatch[1];
+        // Public media is only readable while referenced by an approved, active listing.
+        // Moderators may inspect pending/rejected listing media with the admin token.
+        const isAdmin = adminTokenMatches(req.headers['x-admin-token'], opts.adminToken);
+        if (!isAdmin && !store.isBlobPubliclyAccessible(sha256)) {
+          sendJson(res, 404, { error: 'Blob not found' }, {
+            'x-content-type-options': 'nosniff',
+            'content-security-policy': "default-src 'none'; sandbox",
+          });
+          return;
+        }
         const meta = blobs.stat(sha256);
         if (!meta) {
-          sendJson(res, 404, { error: 'Blob not found' });
+          sendJson(res, 404, { error: 'Blob not found' }, {
+            'x-content-type-options': 'nosniff',
+            'content-security-policy': "default-src 'none'; sandbox",
+          });
           return;
         }
         const total = meta.sizeBytes;
         const publicMimeType = store.findBlobMimeType(sha256);
+        const normalizedMime = publicMimeType?.split(';')[0]?.trim().toLowerCase() ?? null;
+        const safeInline = normalizedMime !== null && SAFE_INLINE_BLOB_MIMES.has(normalizedMime);
         const baseHeaders: Record<string, string> = {
-          'content-type': publicMimeType ?? 'application/octet-stream',
+          'content-type': safeInline ? normalizedMime! : 'application/octet-stream',
+          'content-disposition': safeInline ? 'inline' : 'attachment',
+          'x-content-type-options': 'nosniff',
+          'content-security-policy': "default-src 'none'; sandbox",
           'accept-ranges': 'bytes',
           'cache-control': 'public, max-age=31536000, immutable',
           'access-control-allow-origin': '*',
           'access-control-expose-headers': 'content-range, accept-ranges, content-length',
-          ...(publicMimeType ? { 'content-disposition': 'inline' } : {}),
         };
 
         const rangeHeader = req.headers.range;
@@ -745,7 +899,7 @@ export async function startIndexerServer(
 
       // 3. Browse listings (dynamically enriched with live Instant <-> Manual seller presence)
       if (req.method === 'GET' && path === '/api/listings') {
-        const isAdmin = req.headers['x-admin-token'] === opts.adminToken;
+        const isAdmin = adminTokenMatches(req.headers['x-admin-token'], opts.adminToken);
         const modeFilter = url.searchParams.get('mode') ?? undefined;
         const rows = store.listListings({
           includePending: isAdmin && url.searchParams.get('includePending') === 'true',
@@ -763,6 +917,15 @@ export async function startIndexerServer(
 
       // 4. Submit & anchor a PQ-signed listing (or revision/delist)
       if (req.method === 'POST' && path === '/api/listings') {
+        if (!listingSubmitLimiter.consume(clientKey(req, trustProxy)).allowed) {
+          sendJson(
+            res,
+            429,
+            { error: 'Listing submission rate limit exceeded; retry in a minute' },
+            { 'retry-after': '60' },
+          );
+          return;
+        }
         const raw = await readBody(req, 16 * 1024 * 1024);
         const body = JSON.parse(raw.toString('utf8')) as {
           signedListing: SignedListing;
@@ -792,6 +955,10 @@ export async function startIndexerServer(
         }
         if (sigCheck.creator_id !== signedListing.body.creatorId) {
           sendJson(res, 400, { error: 'creatorId does not match ML-DSA-65 public key' });
+          return;
+        }
+        if (store.isCreatorBanned(sigCheck.creator_id)) {
+          sendJson(res, 403, { error: 'Creator is banned on this storefront' });
           return;
         }
 
@@ -937,12 +1104,12 @@ export async function startIndexerServer(
             return;
           }
           if (
-            !Number.isInteger(rs.spoilerWindowPercent) ||
-            rs.spoilerWindowPercent < 10 ||
-            rs.spoilerWindowPercent > 100
+            rs.selectionMode !== undefined &&
+            rs.selectionMode !== 'byte-weighted' &&
+            rs.selectionMode !== 'per-file'
           ) {
             sendJson(res, 400, {
-              error: 'randomSampling.spoilerWindowPercent must be an integer between 10 and 100',
+              error: 'randomSampling.selectionMode must be "byte-weighted" or "per-file"',
             });
             return;
           }
@@ -1022,7 +1189,15 @@ export async function startIndexerServer(
           sendJson(res, 400, { error: 'anchorTxHex is required' });
           return;
         }
-        const parsedAnchor = parseAnchorTxHex(anchorTxHex, opts.network);
+        let parsedAnchor: ReturnType<typeof parseAnchorTxHex>;
+        try {
+          parsedAnchor = parseAnchorTxHex(anchorTxHex, opts.network);
+        } catch (err) {
+          sendJson(res, 400, {
+            error: `Invalid anchorTxHex: ${err instanceof Error ? err.message : String(err)}`,
+          });
+          return;
+        }
         const matchingAnchor = parsedAnchor.anchors.find(
           (a) => a.listingSha256Hex === listingSha256,
         );
@@ -1031,6 +1206,40 @@ export async function startIndexerServer(
             error: 'Transaction does not contain a matching HWK1 OP_RETURN anchor for this listing',
           });
           return;
+        }
+
+        const txid =
+          body.anchorTxId ??
+          createHash('sha256')
+            .update(createHash('sha256').update(Buffer.from(anchorTxHex, 'hex')).digest())
+            .digest()
+            .reverse()
+            .toString('hex');
+
+        // When a chain provider is configured, prove the anchor actually exists on-chain or in
+        // the mempool. If not, try broadcasting the signed transaction first so a legitimate
+        // listing whose anchor has not been relayed yet still succeeds.
+        if (opts.provider) {
+          let anchorVerified = false;
+          try {
+            anchorVerified = Boolean(await opts.provider.getRawTransaction(txid));
+          } catch {
+            anchorVerified = false;
+          }
+          if (!anchorVerified) {
+            try {
+              await opts.provider.sendRawTransaction(anchorTxHex);
+              anchorVerified = true;
+            } catch {
+              anchorVerified = false;
+            }
+          }
+          if (!anchorVerified) {
+            sendJson(res, 400, {
+              error: 'Anchor transaction is not valid or could not be verified/broadcast on-chain',
+            });
+            return;
+          }
         }
 
         let feePaidSats = 0;
@@ -1047,16 +1256,10 @@ export async function startIndexerServer(
           }
         }
 
-        const txid =
-          body.anchorTxId ??
-          createHash('sha256')
-            .update(createHash('sha256').update(Buffer.from(anchorTxHex, 'hex')).digest())
-            .digest()
-            .reverse()
-            .toString('hex');
-
         const approvalStatus: ApprovalStatus = existing
-          ? existing.approvalStatus
+          ? opts.approvalRequired && signedListing.body.status !== 'delisted'
+            ? 'pending'
+            : existing.approvalStatus
           : opts.approvalRequired
             ? 'pending'
             : 'approved';
@@ -1279,30 +1482,113 @@ export async function startIndexerServer(
       // 5. Moderation approval / rejection endpoint
       const modMatch = path.match(/^\/api\/admin\/listings\/([^/]+)\/moderate$/);
       if (req.method === 'POST' && modMatch) {
-        if (req.headers['x-admin-token'] !== opts.adminToken) {
+        if (!adminTokenMatches(req.headers['x-admin-token'], opts.adminToken)) {
           sendJson(res, 401, { error: 'Unauthorized' });
           return;
         }
         const raw = await readBody(req, 64 * 1024);
-        const { approvalStatus } = JSON.parse(raw.toString('utf8')) as {
+        const { approvalStatus, purgeBlobs } = JSON.parse(raw.toString('utf8')) as {
           approvalStatus: ApprovalStatus;
+          purgeBlobs?: boolean;
         };
         if (!['pending', 'approved', 'rejected'].includes(approvalStatus)) {
           sendJson(res, 400, { error: 'Invalid approvalStatus' });
           return;
         }
-        const updated = store.setApprovalStatus(decodeURIComponent(modMatch[1]), approvalStatus);
+        const listingId = decodeURIComponent(modMatch[1]);
+        const existing = store.getListing(listingId);
+        if (!existing) {
+          sendJson(res, 404, { error: 'Listing not found' });
+          return;
+        }
+        const updated = store.setApprovalStatus(listingId, approvalStatus);
         if (!updated) {
           sendJson(res, 404, { error: 'Listing not found' });
           return;
         }
-        sendJson(res, 200, { listing: enrichListing(updated) });
+        let purgedBlobCount = 0;
+        if (approvalStatus === 'rejected' && purgeBlobs !== false) {
+          for (const hash of store.collectListingBlobHashes(updated)) {
+            if (!store.isBlobReferencedByOtherListing(hash, listingId) && blobs.delete(hash)) {
+              purgedBlobCount += 1;
+            }
+          }
+        }
+        sendJson(res, 200, { listing: enrichListing(updated), purgedBlobCount });
+        return;
+      }
+
+      // 5a. Creator banlist administration (moderator token required)
+      if (req.method === 'GET' && path === '/api/admin/banned-creators') {
+        if (!adminTokenMatches(req.headers['x-admin-token'], opts.adminToken)) {
+          sendJson(res, 401, { error: 'Unauthorized' });
+          return;
+        }
+        sendJson(res, 200, { bannedCreators: store.listBannedCreators() });
+        return;
+      }
+
+      const creatorBanMatch = path.match(/^\/api\/admin\/creators\/([^/]+)\/ban$/);
+      if (req.method === 'POST' && creatorBanMatch) {
+        if (!adminTokenMatches(req.headers['x-admin-token'], opts.adminToken)) {
+          sendJson(res, 401, { error: 'Unauthorized' });
+          return;
+        }
+        const creatorId = decodeURIComponent(creatorBanMatch[1]);
+        const raw = await readBody(req, 64 * 1024);
+        let banBody: { reason?: string; rejectListings?: boolean } = {};
+        if (raw.length > 0) {
+          banBody = JSON.parse(raw.toString('utf8') || '{}') as typeof banBody;
+        }
+        const reason = banBody.reason?.trim() || 'Banned by storefront moderator';
+        store.banCreator(creatorId, reason);
+        let rejectedListings = 0;
+        let purgedBlobCount = 0;
+        if (banBody.rejectListings !== false) {
+          const listings = store.listListingsByCreator(creatorId);
+          for (const listing of listings) {
+            if (listing.approvalStatus === 'rejected') continue;
+            const updated = store.setApprovalStatus(listing.listingId, 'rejected');
+            if (!updated) continue;
+            rejectedListings += 1;
+            for (const hash of store.collectListingBlobHashes(updated)) {
+              if (
+                !store.isBlobReferencedByOtherListing(hash, listing.listingId) &&
+                blobs.delete(hash)
+              ) {
+                purgedBlobCount += 1;
+              }
+            }
+          }
+        }
+        sendJson(res, 200, { banned: true, creatorId, rejectedListings, purgedBlobCount });
+        return;
+      }
+
+      const creatorUnbanMatch = path.match(/^\/api\/admin\/creators\/([^/]+)\/unban$/);
+      if (req.method === 'POST' && creatorUnbanMatch) {
+        if (!adminTokenMatches(req.headers['x-admin-token'], opts.adminToken)) {
+          sendJson(res, 401, { error: 'Unauthorized' });
+          return;
+        }
+        const creatorId = decodeURIComponent(creatorUnbanMatch[1]);
+        store.unbanCreator(creatorId);
+        sendJson(res, 200, { banned: false, creatorId });
         return;
       }
 
       // 5b. Live `.well-known` creator domain verification
       const creatorVerifyMatch = path.match(/^\/api\/creators\/([^/]+)\/verify-domain$/);
       if (req.method === 'GET' && creatorVerifyMatch) {
+        if (!domainVerifyLimiter.consume(clientKey(req, trustProxy)).allowed) {
+          sendJson(
+            res,
+            429,
+            { error: 'Domain verification rate limit exceeded; retry in a minute' },
+            { 'retry-after': '60' },
+          );
+          return;
+        }
         const creatorId = decodeURIComponent(creatorVerifyMatch[1]);
         const material = store.getCreatorDomainMaterial(creatorId);
         if (!material) {
@@ -1316,6 +1602,19 @@ export async function startIndexerServer(
           });
           return;
         }
+        const cacheKey = `${creatorId}:${material.domain}`;
+        const cached = domainVerifyCache.get(cacheKey);
+        if (cached && cached.expiresAt > Date.now()) {
+          sendJson(res, 200, cached.body);
+          return;
+        }
+        const respond = (body: unknown) => {
+          domainVerifyCache.set(cacheKey, {
+            body,
+            expiresAt: Date.now() + DOMAIN_VERIFY_CACHE_MS,
+          });
+          sendJson(res, 200, body);
+        };
         const wellKnownUrl = `https://${material.domain}/.well-known/hashwick.json`;
         try {
           if (!opts.allowPrivateDomainVerification) {
@@ -1327,7 +1626,7 @@ export async function startIndexerServer(
             signal: AbortSignal.timeout(10_000),
           });
           if (!response.ok) {
-            sendJson(res, 200, {
+            respond({
               status: 'unreachable',
               domain: material.domain,
               creatorId,
@@ -1353,7 +1652,7 @@ export async function startIndexerServer(
             attestation.body.domain?.toLowerCase() !== material.domain ||
             attestation.creatorPublicKeyHex !== material.creatorPublicKeyHex
           ) {
-            sendJson(res, 200, {
+            respond({
               status: 'invalid',
               domain: material.domain,
               creatorId,
@@ -1369,7 +1668,7 @@ export async function startIndexerServer(
             attestation.signatureHex,
           );
           if (!sigCheck.valid || sigCheck.creator_id !== creatorId) {
-            sendJson(res, 200, {
+            respond({
               status: 'invalid',
               domain: material.domain,
               creatorId,
@@ -1379,7 +1678,7 @@ export async function startIndexerServer(
             });
             return;
           }
-          sendJson(res, 200, {
+          respond({
             status: 'verified',
             domain: material.domain,
             creatorId,
@@ -1389,7 +1688,7 @@ export async function startIndexerServer(
           });
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
-          sendJson(res, 200, {
+          respond({
             status: 'unreachable',
             domain: material.domain,
             creatorId,
@@ -1403,6 +1702,15 @@ export async function startIndexerServer(
 
       // 6. Outbound Seller Presence Heartbeat (ML-DSA-65 signed; zero port forwarding!)
       if (req.method === 'POST' && path === '/api/seller/heartbeat') {
+        if (!heartbeatLimiter.consume(clientKey(req, trustProxy)).allowed) {
+          sendJson(
+            res,
+            429,
+            { error: 'Seller heartbeat rate limit exceeded; retry in a minute' },
+            { 'retry-after': '60' },
+          );
+          return;
+        }
         const raw = await readBody(req, 256 * 1024);
         const hb = JSON.parse(raw.toString('utf8')) as SignedSellerHeartbeat;
         if (!hb?.body || !hb.creatorPublicKeyHex || !hb.signatureHex) {
@@ -1460,23 +1768,40 @@ export async function startIndexerServer(
           sendJson(res, 400, { error: 'creatorId query param required' });
           return;
         }
+        const sseIp = clientKey(req, trustProxy);
+        if (!acquireSseSlot(sseIp)) {
+          sendJson(
+            res,
+            429,
+            { error: 'Too many concurrent event stream connections' },
+            { 'retry-after': '60' },
+          );
+          return;
+        }
+        let sseReleased = false;
+        const releaseSse = () => {
+          if (sseReleased) return;
+          sseReleased = true;
+          releaseSseSlot(sseIp);
+          removeStream(sellerStreams, creatorId, res);
+        };
+        req.on('close', releaseSse);
+        res.on('close', releaseSse);
         res.writeHead(200, {
           'content-type': 'text/event-stream; charset=utf-8',
           'cache-control': 'no-cache, no-transform',
           connection: 'keep-alive',
+          'x-accel-buffering': 'no',
           'access-control-allow-origin': '*',
         });
         addStream(sellerStreams, creatorId, res);
         writeSseEvent(res, 'connected', { creatorId, ts: Date.now() });
-        req.on('close', () => {
-          removeStream(sellerStreams, creatorId, res);
-        });
         return;
       }
 
       // 8. Blind PQ-Sealed Mailbox: Buyer creates purchase request (ML-KEM-768 pubkey only)
       if (req.method === 'POST' && path === '/api/requests') {
-        if (!requestLimiter.consume(clientKey(req)).allowed) {
+        if (!requestLimiter.consume(clientKey(req, trustProxy)).allowed) {
           sendJson(res, 429, { error: 'Purchase request rate limit exceeded; retry in a minute' });
           return;
         }
@@ -1524,6 +1849,10 @@ export async function startIndexerServer(
         const listing = store.getListing(listingId);
         if (!listing) {
           sendJson(res, 404, { error: 'Listing not found' });
+          return;
+        }
+        if (listing.approvalStatus !== 'approved' || listing.status !== 'active') {
+          sendJson(res, 403, { error: 'Listing is not currently available for purchase' });
           return;
         }
         const listingBody = listing.signedListing.body;
@@ -1622,17 +1951,34 @@ export async function startIndexerServer(
           sendJson(res, 404, { error: 'Purchase request not found' });
           return;
         }
+        const sseIp = clientKey(req, trustProxy);
+        if (!acquireSseSlot(sseIp)) {
+          sendJson(
+            res,
+            429,
+            { error: 'Too many concurrent event stream connections' },
+            { 'retry-after': '60' },
+          );
+          return;
+        }
+        let sseReleased = false;
+        const releaseSse = () => {
+          if (sseReleased) return;
+          sseReleased = true;
+          releaseSseSlot(sseIp);
+          removeStream(requestStreams, requestId, res);
+        };
+        req.on('close', releaseSse);
+        res.on('close', releaseSse);
         res.writeHead(200, {
           'content-type': 'text/event-stream; charset=utf-8',
           'cache-control': 'no-cache, no-transform',
           connection: 'keep-alive',
+          'x-accel-buffering': 'no',
           'access-control-allow-origin': '*',
         });
         addStream(requestStreams, requestId, res);
         writeSseEvent(res, 'request_updated', { request: current });
-        req.on('close', () => {
-          removeStream(requestStreams, requestId, res);
-        });
         return;
       }
 
@@ -1744,7 +2090,7 @@ export async function startIndexerServer(
           return;
         }
         const raw = await readBody(req, 256 * 1024);
-        const body = JSON.parse(raw.toString('utf8')) as {
+        let body: {
           sealedFundingEnvelope?: SealedEnvelope;
           escrowAddress?: string;
           escrowTxId?: string;
@@ -1753,7 +2099,26 @@ export async function startIndexerServer(
           hashLockHex?: string;
           amountSats?: number;
           refundTimeoutBlocks: number;
+          cancelToken?: string;
         };
+        try {
+          body = JSON.parse(raw.toString('utf8') || '{}') as typeof body;
+        } catch {
+          sendJson(res, 400, { error: 'Invalid JSON funding body' });
+          return;
+        }
+        const requiredCancelTokenHash = store.getRequestCancelTokenHash(requestId);
+        if (requiredCancelTokenHash) {
+          const provided = body.cancelToken;
+          const validFormat = typeof provided === 'string' && /^[0-9a-f]{64}$/i.test(provided);
+          const providedHash = validFormat
+            ? createHash('sha256').update(provided, 'utf8').digest('hex')
+            : null;
+          if (!providedHash || providedHash !== requiredCancelTokenHash) {
+            sendJson(res, 403, { error: 'Valid buyer cancelToken required' });
+            return;
+          }
+        }
         if (
           existing.purchaseMode === 'instant' &&
           body.refundTimeoutBlocks !== INSTANT_REFUND_TIMEOUT_BLOCKS
@@ -1810,12 +2175,56 @@ export async function startIndexerServer(
       const reqWaitMatch = path.match(/^\/api\/requests\/([^/]+)\/waiting-confirm$/);
       if (req.method === 'POST' && reqWaitMatch) {
         const requestId = decodeURIComponent(reqWaitMatch[1]);
+        const existing = store.getPurchaseRequest(requestId);
+        if (!existing) {
+          sendJson(res, 404, { error: 'Purchase request not found' });
+          return;
+        }
         const raw = await readBody(req, 64 * 1024);
-        const { statusNote } = JSON.parse(raw.toString('utf8')) as { statusNote?: string };
-        const updated = store.markRequestWaitingConfirm(
-          requestId,
-          statusNote ?? 'Waiting for 1 BCH block confirmation before seller claims escrow…',
+        let waitBody: {
+          statusNote?: string;
+          creatorPublicKeyHex?: string;
+          signatureHex?: string;
+          timestampMs?: number;
+        };
+        try {
+          waitBody = JSON.parse(raw.toString('utf8') || '{}') as typeof waitBody;
+        } catch {
+          sendJson(res, 403, {
+            error: 'Valid creator ML-DSA-65 waiting-confirm signature required',
+          });
+          return;
+        }
+        const { statusNote, creatorPublicKeyHex, signatureHex, timestampMs } = waitBody;
+        const effectiveNote =
+          statusNote ?? 'Waiting for 1 BCH block confirmation before seller claims escrow…';
+        const timestamp = Number(timestampMs);
+        if (
+          !creatorPublicKeyHex ||
+          !signatureHex ||
+          !Number.isFinite(timestamp) ||
+          Math.abs(Date.now() - timestamp) > 120_000
+        ) {
+          sendJson(res, 403, {
+            error: 'Valid creator ML-DSA-65 waiting-confirm signature required',
+          });
+          return;
+        }
+        const sigCheck = await pqCrypto.verifySignature(
+          creatorPublicKeyHex,
+          Buffer.from(
+            `hashwick:waiting-confirm:v1:${requestId}:${timestamp}:${effectiveNote}`,
+            'utf8',
+          ),
+          signatureHex,
         );
+        if (!sigCheck.valid || sigCheck.creator_id !== existing.creatorId) {
+          sendJson(res, 403, {
+            error: 'Valid creator ML-DSA-65 waiting-confirm signature required',
+          });
+          return;
+        }
+        const updated = store.markRequestWaitingConfirm(requestId, effectiveNote);
         if (!updated) {
           sendJson(res, 404, { error: 'Purchase request not found' });
           return;
@@ -1908,9 +2317,27 @@ export async function startIndexerServer(
       if (req.method === 'POST' && reqRefundMatch) {
         const requestId = decodeURIComponent(reqRefundMatch[1]);
         const raw = await readBody(req, 64 * 1024);
-        const { refundTxId } = raw.length
-          ? (JSON.parse(raw.toString('utf8')) as { refundTxId?: string })
-          : { refundTxId: undefined };
+        let refundBody: { refundTxId?: string; cancelToken?: string } = {};
+        if (raw.length > 0) {
+          try {
+            refundBody = JSON.parse(raw.toString('utf8')) as typeof refundBody;
+          } catch {
+            sendJson(res, 400, { error: 'Invalid JSON refund body' });
+            return;
+          }
+        }
+        const { refundTxId, cancelToken } = refundBody;
+        const requiredCancelTokenHash = store.getRequestCancelTokenHash(requestId);
+        if (requiredCancelTokenHash) {
+          const validFormat = typeof cancelToken === 'string' && /^[0-9a-f]{64}$/i.test(cancelToken);
+          const providedHash = validFormat
+            ? createHash('sha256').update(cancelToken, 'utf8').digest('hex')
+            : null;
+          if (!providedHash || providedHash !== requiredCancelTokenHash) {
+            sendJson(res, 403, { error: 'Valid buyer cancelToken required' });
+            return;
+          }
+        }
         const updated = store.markRequestRefunded(requestId, refundTxId);
         if (!updated) {
           sendJson(res, 404, { error: 'Purchase request not found' });
@@ -1935,6 +2362,15 @@ export async function startIndexerServer(
 
       // 9. Buyer-verified defect reports (with dispute-only disclosure of signedOffer)
       if (req.method === 'POST' && path === '/api/reports') {
+        if (!reportLimiter.consume(clientKey(req, trustProxy)).allowed) {
+          sendJson(
+            res,
+            429,
+            { error: 'Defect report rate limit exceeded; retry in a minute' },
+            { 'retry-after': '60' },
+          );
+          return;
+        }
         const raw = await readBody(req, 16 * 1024 * 1024);
         const report = JSON.parse(raw.toString('utf8')) as ProofOfPurchaseReport;
         if (
@@ -1951,6 +2387,47 @@ export async function startIndexerServer(
           sendJson(res, 404, { error: 'Listing not found for defect report' });
           return;
         }
+
+        // Verify the buyer's compact ECDSA proof-of-purchase signature over the same
+        // canonical payload produced by apps/web `signProofOfPurchaseMessage`.
+        const proofPayload = `${report.listingId}|${report.escrowTxId}|${report.escrowVout}|${report.reason}|${report.details}|${report.createdAt}`;
+        let buyerSignatureValid = false;
+        if (
+          /^[0-9a-f]{128}$/i.test(report.buyerSignatureHex) &&
+          /^[0-9a-f]{66}$/i.test(report.buyerBchPubkeyHex)
+        ) {
+          try {
+            const digest = createHash('sha256').update(proofPayload, 'utf8').digest();
+            buyerSignatureValid = secp256k1.verify(
+              Buffer.from(report.buyerSignatureHex, 'hex'),
+              digest,
+              Buffer.from(report.buyerBchPubkeyHex, 'hex'),
+            );
+          } catch {
+            buyerSignatureValid = false;
+          }
+        }
+        if (!buyerSignatureValid) {
+          sendJson(res, 403, { error: 'Invalid buyer proof-of-purchase signature' });
+          return;
+        }
+
+        // When a chain provider is available, reject reports for escrows that do not exist.
+        if (opts.provider) {
+          let escrowExists = false;
+          try {
+            escrowExists = Boolean(await opts.provider.getRawTransaction(report.escrowTxId));
+          } catch {
+            escrowExists = false;
+          }
+          if (!escrowExists) {
+            sendJson(res, 400, {
+              error: 'escrowTxId does not exist on the configured BCH network',
+            });
+            return;
+          }
+        }
+
         if (
           !listing.signedListing.body.sellerBchPubkeyHex &&
           !report.signedOffer &&
@@ -2134,6 +2611,15 @@ export async function startIndexerServer(
 
       // 9b. Creator ML-DSA-65 signed reply on a buyer defect report
       if (req.method === 'POST' && path === '/api/reports/reply') {
+        if (!reportLimiter.consume(clientKey(req, trustProxy)).allowed) {
+          sendJson(
+            res,
+            429,
+            { error: 'Defect report reply rate limit exceeded; retry in a minute' },
+            { 'retry-after': '60' },
+          );
+          return;
+        }
         const raw = await readBody(req, 128 * 1024);
         const reply = JSON.parse(raw.toString('utf8')) as SignedSellerReportReply;
         if (
@@ -2174,7 +2660,7 @@ export async function startIndexerServer(
 
       // 9c. Opt-in moderator inspection: admin decrypts buyer-attached K_master sealed to moderatorKem
       if (req.method === 'POST' && path === '/api/admin/reports/decrypt-key') {
-        if (req.headers['x-admin-token'] !== opts.adminToken) {
+        if (!adminTokenMatches(req.headers['x-admin-token'], opts.adminToken)) {
           sendJson(res, 401, { error: 'Unauthorized' });
           return;
         }
@@ -2211,7 +2697,7 @@ export async function startIndexerServer(
       // 10. Optional blind end-to-end encrypted buyer library sync (opaque AES-256-GCM blob)
       const syncMatch = path.match(/^\/api\/library-sync\/([0-9a-f]{64})$/);
       if (syncMatch && req.method === 'PUT') {
-        if (!requestLimiter.consume(clientKey(req)).allowed) {
+        if (!requestLimiter.consume(clientKey(req, trustProxy)).allowed) {
           sendJson(res, 429, { error: 'Library sync rate limit exceeded; retry shortly' });
           return;
         }
@@ -2291,6 +2777,7 @@ export async function startIndexerServer(
     close: async () => {
       clearInterval(sseKeepAlive);
       clearInterval(staleRequestCleanup);
+      clearInterval(orphanBlobReaper);
       for (const set of sellerStreams.values()) {
         for (const r of set) {
           try {

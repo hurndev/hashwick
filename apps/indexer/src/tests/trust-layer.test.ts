@@ -1,11 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MockNetworkProvider } from 'cashscript';
 import { binToHex } from '@bitauth/libauth';
 import { schnorr } from '@noble/curves/secp256k1';
+import { secp256k1 } from '@noble/curves/secp256k1';
 import {
   canonicalJson,
   canonicalListingBytes,
@@ -37,6 +39,22 @@ test('Phase 1.6 Trust Layer: Nostr mutual verification, objective fraud proofs, 
     const funder = generateBchKeypair('chipnet');
     const buyer = generateBchKeypair('chipnet');
     const sellerBch = generateBchKeypair('chipnet');
+
+    // Match apps/web `signProofOfPurchaseMessage`: compact low-S ECDSA over SHA-256(payload).
+    const signBuyerReport = (fields: {
+      listingId: string;
+      escrowTxId: string;
+      escrowVout: number;
+      reason: ProofOfPurchaseReport['reason'];
+      details: string;
+      createdAt: string;
+    }): string => {
+      const payload = `${fields.listingId}|${fields.escrowTxId}|${fields.escrowVout}|${fields.reason}|${fields.details}|${fields.createdAt}`;
+      const digest = createHash('sha256').update(payload, 'utf8').digest();
+      return Buffer.from(
+        secp256k1.sign(digest, buyer.privateKey, { lowS: true }).toCompactRawBytes(),
+      ).toString('hex');
+    };
 
     indexer = await startIndexerServer({
       dbPath: join(workDir, 'indexer.sqlite'),
@@ -220,6 +238,7 @@ test('Phase 1.6 Trust Layer: Nostr mutual verification, objective fraud proofs, 
 
     // 2. False fraud proof on an HONEST archive MUST be rejected with 400!
     const honestOffer = await signOffer('honest-listing', kMasterValid);
+    const falseFraudCreatedAt = new Date().toISOString();
     const falseFraudRes = await fetch(`${indexer.baseUrl}/api/reports`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -231,8 +250,15 @@ test('Phase 1.6 Trust Layer: Nostr mutual verification, objective fraud proofs, 
         buyerBchPubkeyHex: buyer.publicKeyHex,
         reason: 'corrupted_archive',
         details: 'False claim',
-        createdAt: new Date().toISOString(),
-        buyerSignatureHex: 'cc'.repeat(64),
+        createdAt: falseFraudCreatedAt,
+        buyerSignatureHex: signBuyerReport({
+          listingId: 'honest-listing',
+          escrowTxId: 'aa'.repeat(32),
+          escrowVout: 0,
+          reason: 'corrupted_archive',
+          details: 'False claim',
+          createdAt: falseFraudCreatedAt,
+        }),
         signedOffer: honestOffer.signedOffer,
         fraudProof: {
           preimageTHex: honestOffer.preimageTHex,
@@ -248,6 +274,8 @@ test('Phase 1.6 Trust Layer: Nostr mutual verification, objective fraud proofs, 
       info.moderatorKemPubkeyHex,
       Buffer.from(JSON.stringify({ kMasterHex: kMasterBad, listingId: 'corrupted-listing' }), 'utf8'),
     );
+    const genuineFraudCreatedAt = new Date().toISOString();
+    const genuineFraudDetails = 'GCM tag authentication failed on chunk 0.';
     const genuineFraudRes = await fetch(`${indexer.baseUrl}/api/reports`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -258,9 +286,16 @@ test('Phase 1.6 Trust Layer: Nostr mutual verification, objective fraud proofs, 
         escrowVout: 0,
         buyerBchPubkeyHex: buyer.publicKeyHex,
         reason: 'corrupted_archive',
-        details: 'GCM tag authentication failed on chunk 0.',
-        createdAt: new Date().toISOString(),
-        buyerSignatureHex: 'dd'.repeat(64),
+        details: genuineFraudDetails,
+        createdAt: genuineFraudCreatedAt,
+        buyerSignatureHex: signBuyerReport({
+          listingId: 'corrupted-listing',
+          escrowTxId: 'bb'.repeat(32),
+          escrowVout: 0,
+          reason: 'corrupted_archive',
+          details: genuineFraudDetails,
+          createdAt: genuineFraudCreatedAt,
+        }),
         signedOffer: badOffer.signedOffer,
         fraudProof: {
           preimageTHex: badOffer.preimageTHex,

@@ -17,6 +17,7 @@ import {
   derivePayoutAddressFromXpub,
   derivePerOfferSellerKeypair,
   isValidHdXpub,
+  MAX_ESCROW_CLAIM_INPUTS,
   type BchNetwork,
   type ZeroConfElectrumClient,
 } from '@hashwick/contracts';
@@ -270,9 +271,10 @@ export async function startSellerDaemon(
 
       // Phase 4: Buyer notifies funded escrow; daemon validates & claims BCH to cold payout address
       if (req.method === 'POST' && path === '/escrow') {
-        const { offerId, buyerPubkeyHex, escrowTxId } = await readJson<{
+        const { offerId, buyerPubkeyHex, buyerChangePkhHex, escrowTxId } = await readJson<{
           offerId: string;
           buyerPubkeyHex: string;
+          buyerChangePkhHex?: string;
           escrowTxId?: string;
         }>(req);
 
@@ -300,79 +302,101 @@ export async function startSellerDaemon(
         const sellerPrivkeyHex = session.sellerBchPrivKeyHex || opts.sellerBchPrivateKeyHex;
         const payoutAddress = session.payoutAddress || opts.payoutAddress;
 
-        // Reconstruct deterministic HashLockEscrow and verify funded UTXO >= priceSats
+        // Reconstruct deterministic HashLockEscrow (v1 or v2) and verify funded UTXO(s) >= priceSats
         const escrow = createHashLockEscrow(opts.provider, {
           buyerPubkey: buyerPubkeyHex,
           sellerPubkey: sellerPubkeyHex,
           hashLock: session.hashLockHex,
           refundTimeoutBlocks: session.refundTimeoutBlocks,
+          ...(buyerChangePkhHex
+            ? { priceSats: session.priceSats, buyerChangePkh: buyerChangePkhHex }
+            : {}),
         });
 
         const utxos = await escrow.getUtxos();
-        const fundingUtxo = utxos.find(
-          (u) =>
-            u.satoshis >= BigInt(session.priceSats) &&
-            (!escrowTxId || u.txid === escrowTxId),
-        );
-        if (!fundingUtxo) {
+        const targetPrice = BigInt(session.priceSats);
+        const singleUtxo =
+          (escrowTxId
+            ? utxos.find((u) => u.txid === escrowTxId && u.satoshis >= targetPrice)
+            : null) ?? utxos.find((u) => u.satoshis >= targetPrice);
+        let claimUtxos = singleUtxo ? [singleUtxo] : [];
+        if (claimUtxos.length === 0 && utxos.length > 0) {
+          const sorted = [...utxos].sort((a, b) => (b.satoshis > a.satoshis ? 1 : -1));
+          let sum = 0n;
+          const picked = [];
+          for (const u of sorted) {
+            if (picked.length >= MAX_ESCROW_CLAIM_INPUTS) break;
+            picked.push(u);
+            sum += u.satoshis;
+            if (sum >= targetPrice) {
+              claimUtxos = picked;
+              break;
+            }
+          }
+        }
+        if (claimUtxos.length === 0) {
           sendJson(res, 409, {
-            error: `No funded escrow UTXO >= ${session.priceSats} sats found at ${escrow.address}`,
+            error: `No funded escrow UTXO(s) >= ${session.priceSats} sats found at ${escrow.address}`,
             escrowAddress: escrow.address,
           });
           return;
         }
 
-        // Apply 0-conf DSProof or 1-conf check when connected to live Electrum/Fulcrum
+        // Apply 0-conf DSProof or 1-conf check to every selected input UTXO when connected to live Electrum/Fulcrum
         if (opts.electrumClient) {
-          if (item.fulfillmentMode === 'instant') {
-            const safety = await checkZeroConfSafety(opts.electrumClient, fundingUtxo.txid, {
-              dsProofWaitMs: opts.dsProofWaitMs ?? 3500,
-            });
-            if (!safety.safe) {
-              // If the only issue is an unconfirmed parent input (e.g. external wallet spent 0-conf change),
-              // return HTTP 202 so the buyer UI can smoothly auto-retry once 1 block confirms!
-              if (!safety.hasDoubleSpendProof && !safety.allParentInputsConfirmed) {
-                sendJson(res, 202, {
-                  status: 'waiting_confirmation',
-                  retryable: true,
-                  message:
-                    'Your wallet spent an unconfirmed input — waiting for 1 BCH confirmation before releasing key',
-                  reason: safety.reason,
+          const uniqueTxIds = [...new Set(claimUtxos.map((u) => u.txid))];
+          for (const txid of uniqueTxIds) {
+            if (item.fulfillmentMode === 'instant') {
+              const safety = await checkZeroConfSafety(opts.electrumClient, txid, {
+                dsProofWaitMs: opts.dsProofWaitMs ?? 3500,
+              });
+              if (!safety.safe) {
+                if (!safety.hasDoubleSpendProof && !safety.allParentInputsConfirmed) {
+                  sendJson(res, 202, {
+                    status: 'waiting_confirmation',
+                    retryable: true,
+                    message:
+                      'Your wallet spent an unconfirmed input — waiting for 1 BCH confirmation before releasing key',
+                    reason: safety.reason,
+                    safety,
+                  });
+                  return;
+                }
+                sendJson(res, 409, {
+                  error: `0-conf safety check rejected: ${safety.reason}`,
                   safety,
                 });
                 return;
               }
-              sendJson(res, 409, {
-                error: `0-conf safety check rejected: ${safety.reason}`,
-                safety,
-              });
-              return;
-            }
-          } else {
-            const txInfo = (await opts.electrumClient.request(
-              'blockchain.transaction.get',
-              fundingUtxo.txid,
-              true,
-            )) as { confirmations?: number };
-            if ((txInfo?.confirmations ?? 0) < 1) {
-              sendJson(res, 202, {
-                status: 'waiting_confirmation',
-                retryable: true,
-                message: 'Waiting for 1 BCH block confirmation before claiming',
-              });
-              return;
+            } else {
+              const txInfo = (await opts.electrumClient.request(
+                'blockchain.transaction.get',
+                txid,
+                true,
+              )) as { confirmations?: number };
+              if ((txInfo?.confirmations ?? 0) < 1) {
+                sendJson(res, 202, {
+                  status: 'waiting_confirmation',
+                  retryable: true,
+                  message: 'Waiting for 1 BCH block confirmation before claiming',
+                });
+                return;
+              }
             }
           }
         }
 
-        // Broadcast atomic claim(sellerSig, preimage) -> per-offer payout address!
+        // Broadcast atomic claim(sellerSig, preimage) -> per-offer payout address (+ surplus change output on v2)!
         const claimDetails = await buildClaimEscrowTx({
           provider: opts.provider,
           escrow,
-          escrowUtxo: fundingUtxo,
+          escrowUtxos: claimUtxos,
           sellerPrivateKey: sellerPrivkeyHex,
           preimage: session.preimageTHex,
           payoutAddress,
+          ...(buyerChangePkhHex
+            ? { priceSats: session.priceSats, buyerChangePkh: buyerChangePkhHex, network: opts.network }
+            : {}),
         }).send();
 
         store.markClaimed(offerId, claimDetails.txid, claimDetails.hex);

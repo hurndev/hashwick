@@ -3,18 +3,58 @@ pragma cashscript ^0.14.0;
 // Hashwick post-quantum-compatible atomic payment-for-key escrow on Bitcoin Cash.
 //
 // - claim(): Seller reveals the 32-byte preimage `t` whose SHA-256 matches `hashLock`
-//   (verified off-chain via PQ ZK proof `pi_wrap` to unwrap `K_master`) and signs to claim BCH.
-// - refund(): If the seller does not claim within `refundTimeout` blocks (BIP68 relative CSV),
-//   the buyer unilaterally reclaims 100% of the escrowed BCH.
+//   and signs to claim up to `priceSats`. Supports 1..4 combined escrow UTXOs (allowing
+//   buyers to top up an underpayment). If total escrowed inputs exceed `priceSats` by more
+//   than `546 + maxFee` (dust + claim fee allowance), the BCH VM enforces that the surplus
+//   is returned to `buyerChangePkh` in output 1 and caps output 0 at `priceSats`.
+// - refund(): After `refundTimeout` blocks (BIP68 relative CSV), the buyer unilaterally
+//   reclaims 100% of any escrowed UTXO(s).
 contract HashLockEscrow(
     pubkey buyerPk,
     pubkey sellerPk,
     bytes32 hashLock,
-    int refundTimeout
+    int refundTimeout,
+    int priceSats,
+    bytes20 buyerChangePkh
 ) {
     function claim(sig sellerSig, bytes32 preimage) {
         require(sha256(preimage) == hashLock);
         require(checkSig(sellerSig, sellerPk));
+
+        // Perform full-transaction accounting once (on input 0); every input still verifies preimage + sig.
+        if (this.activeInputIndex == 0) {
+            bytes myLock = tx.inputs[0].lockingBytecode;
+            int n = tx.inputs.length;
+            require(n >= 1 && n <= 4);
+
+            int totalIn = tx.inputs[0].value;
+            if (n >= 2) {
+                require(tx.inputs[1].lockingBytecode == myLock);
+                totalIn = totalIn + tx.inputs[1].value;
+            }
+            if (n >= 3) {
+                require(tx.inputs[2].lockingBytecode == myLock);
+                totalIn = totalIn + tx.inputs[2].value;
+            }
+            if (n == 4) {
+                require(tx.inputs[3].lockingBytecode == myLock);
+                totalIn = totalIn + tx.inputs[3].value;
+            }
+
+            // Combined escrowed inputs must meet the agreed offer price (blocks claiming partial UTXOs alone).
+            require(totalIn >= priceSats);
+
+            // Max miner fee budget for n P2SH32 inputs (~445B each) + 2 outputs (~80B): 550 * n + 250 sats.
+            int maxFee = 550 * n + 250;
+            int surplus = totalIn - priceSats;
+            if (surplus > 546 + maxFee) {
+                require(tx.outputs.length >= 2);
+                bytes25 changeLock = new LockingBytecodeP2PKH(buyerChangePkh);
+                require(tx.outputs[1].lockingBytecode == changeLock);
+                require(tx.outputs[0].value <= priceSats);
+                require(tx.outputs[1].value >= surplus - maxFee);
+            }
+        }
     }
 
     function refund(sig buyerSig) {

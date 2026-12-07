@@ -336,6 +336,7 @@ async function main() {
           refundAddress,
           fundTxId,
           requestId,
+          cancelToken,
         } = await readJson<{
           buyerPrivateKeyHex?: string;
           sellerPubkeyHex: string;
@@ -344,6 +345,7 @@ async function main() {
           refundAddress?: string;
           fundTxId?: string;
           requestId?: string;
+          cancelToken?: string;
         }>(req);
 
         const buyerKey = buyerPrivateKeyHex
@@ -392,7 +394,10 @@ async function main() {
           await fetch(`${indexer.baseUrl}/api/requests/${requestId}/refund`, {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ refundTxId: refundTx.txid }),
+            body: JSON.stringify({
+              refundTxId: refundTx.txid,
+              ...(cancelToken ? { cancelToken } : {}),
+            }),
           }).catch(() => {});
         }
 

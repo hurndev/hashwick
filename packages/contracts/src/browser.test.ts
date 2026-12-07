@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { MockNetworkProvider } from 'cashscript';
 import {
   binToHex,
@@ -13,22 +16,34 @@ import {
   hexToBin,
 } from '@bitauth/libauth';
 import {
+  HASH_LOCK_ESCROW_ARTIFACT,
+  buildClaimEscrowTx,
+  buildRefundEscrowTx,
   createHashLockEscrow,
   extractPreimageFromClaimTx,
 } from './escrow.js';
 import { parseAnchorTxHex } from './anchor.js';
 import { derivePerOfferSellerKeypair } from './wallet.js';
 import {
+  HASH_LOCK_ESCROW_CONTRACT_NAME,
+  HASH_LOCK_ESCROW_SOURCE,
+  addressToPkhHex,
   buildSignedClaimTxBrowser,
   buildSignedRefundTxBrowser,
   buildUnsignedAnchorWcTx,
+  buildUnsignedFundWcTx,
   deriveHashLockEscrowAddress,
   derivePayoutAddressFromXpub,
   derivePerOfferSellerKeypairBrowser,
   derivePubkeyHex,
   extractPreimageFromClaimTxBrowser,
+  hashUnsignedWcTransaction,
   isValidHdXpub,
+  pkhHexToCashAddress,
   pubkeyToCashAddress,
+  pubkeyToPkhHex,
+  selectEscrowClaimUtxos,
+  verifyAndDecodeUnsignedWcTx,
 } from './browser.js';
 
 test('browser escrow derivation matches CashScript P2SH32 address and claim/refund pass CashVM', async () => {
@@ -189,4 +204,252 @@ test('payout derivation accepts both account-level and chain-level (WizardConnec
       derivePayoutAddressFromXpub(accountEncoded.hdPublicKey, index, 'chipnet'),
     );
   }
+});
+
+test('HashLockEscrow: enforces trustless surplus refund, supports multi-UTXO top-ups, and blocks underpaid claims on CashVM', async () => {
+  const provider = new MockNetworkProvider();
+  const buyerPrivHex = '22'.repeat(32);
+  const sellerPrivHex = '33'.repeat(32);
+  const buyerPubHex = derivePubkeyHex(buyerPrivHex);
+  const sellerPubHex = derivePubkeyHex(sellerPrivHex);
+  const buyerChangeAddr = pubkeyToCashAddress(buyerPubHex, 'chipnet');
+  const buyerChangePkhHex = addressToPkhHex(buyerChangeAddr)!;
+  assert.equal(buyerChangePkhHex, pubkeyToPkhHex(buyerPubHex));
+  assert.equal(pkhHexToCashAddress(buyerChangePkhHex, 'chipnet'), buyerChangeAddr);
+
+  const preimageHex = 'ab'.repeat(32);
+  const hashLockHex = createHash('sha256').update(hexToBin(preimageHex)).digest('hex');
+  const priceSats = 10_000;
+  const refundTimeoutBlocks = 2;
+
+  const v2Params = {
+    buyerPubkeyHex: buyerPubHex,
+    sellerPubkeyHex: sellerPubHex,
+    hashLockHex,
+    refundTimeoutBlocks,
+    priceSats,
+    buyerChangePkhHex,
+    network: 'chipnet' as const,
+  };
+
+  // 1. Browser P2SH32 address must match CashScript HashLockEscrow byte-for-byte!
+  const csEscrow = createHashLockEscrow(provider, {
+    buyerPubkey: buyerPubHex,
+    sellerPubkey: sellerPubHex,
+    hashLock: hashLockHex,
+    refundTimeoutBlocks,
+    priceSats,
+    buyerChangePkh: buyerChangePkhHex,
+  });
+  const browserEscrow = deriveHashLockEscrowAddress(v2Params);
+  assert.equal(browserEscrow.escrowAddress, csEscrow.address);
+
+  const sellerAddr = pubkeyToCashAddress(sellerPubHex, 'chipnet');
+
+  // 2. Single-UTXO overpayment (25,000 sats for 10,000 sat offer):
+  //    Seller claim MUST return 15,000 sat surplus to buyerChangeAddr!
+  const overpaidUtxo = { txid: '11'.repeat(32), vout: 0, satoshis: 25_000 };
+  provider.addUtxo(csEscrow.address, {
+    txid: overpaidUtxo.txid,
+    vout: overpaidUtxo.vout,
+    satoshis: BigInt(overpaidUtxo.satoshis),
+  });
+  const overpaidClaim = buildSignedClaimTxBrowser({
+    escrowParams: v2Params,
+    escrowUtxo: overpaidUtxo,
+    sellerPrivateKeyHex: sellerPrivHex,
+    preimageTHex: preimageHex,
+    payoutAddress: sellerAddr,
+  });
+  assert.equal(overpaidClaim.buyerChangeSats, 15_000);
+  assert.equal(overpaidClaim.buyerChangeAddress, buyerChangeAddr);
+  const overpaidTxId = await provider.sendRawTransaction(overpaidClaim.rawTxHex);
+  assert.equal(overpaidTxId, overpaidClaim.txid);
+  const buyerChangeUtxos = await provider.getUtxos(buyerChangeAddr);
+  assert.equal(buyerChangeUtxos.some((u) => u.satoshis === 15_000n), true);
+
+  // 3. SECURITY CHECK: Malicious seller tries to pocket the overpayment (omitting change output) -> CashVM REJECTS!
+  const stolenUtxo = { txid: '22'.repeat(32), vout: 0, satoshis: 25_000 };
+  provider.addUtxo(csEscrow.address, {
+    txid: stolenUtxo.txid,
+    vout: stolenUtxo.vout,
+    satoshis: BigInt(stolenUtxo.satoshis),
+  });
+  const escrowLockHex = binToHex(browserEscrow.lockingBytecode);
+  // Deliberately build a 1-output claim using CashScript TransactionBuilder (no change output)
+  const evilTx = buildClaimEscrowTx({
+    provider,
+    escrow: csEscrow,
+    escrowUtxo: { txid: stolenUtxo.txid, vout: 0, satoshis: 25_000n, lockingBytecode: escrowLockHex },
+    sellerPrivateKey: sellerPrivHex,
+    preimage: preimageHex,
+    payoutAddress: sellerAddr,
+    // Omit priceSats/buyerChangePkh to simulate a malicious seller skipping output[1]
+  });
+  await assert.rejects(() => evilTx.send());
+
+  // 4. Multi-UTXO top-up (6,000 + 6,000 = 12,000 sats for 10,000 sat offer):
+  //    Claiming 6,000 alone MUST FAIL CashVM; claiming both together returns 2,000 sat surplus and PASSES!
+  const part1 = { txid: '33'.repeat(32), vout: 0, satoshis: 6_000 };
+  const part2 = { txid: '44'.repeat(32), vout: 0, satoshis: 6_000 };
+  provider.addUtxo(csEscrow.address, { txid: part1.txid, vout: 0, satoshis: 6_000n });
+  provider.addUtxo(csEscrow.address, { txid: part2.txid, vout: 0, satoshis: 6_000n });
+
+  const aloneTx = buildClaimEscrowTx({
+    provider,
+    escrow: csEscrow,
+    escrowUtxo: { txid: part1.txid, vout: 0, satoshis: 6_000n, lockingBytecode: escrowLockHex },
+    sellerPrivateKey: sellerPrivHex,
+    preimage: preimageHex,
+    payoutAddress: sellerAddr,
+  });
+  await assert.rejects(() => aloneTx.send());
+
+  const selected = selectEscrowClaimUtxos([part1, part2], priceSats);
+  assert.equal(selected?.length, 2);
+  const topUpClaim = buildSignedClaimTxBrowser({
+    escrowParams: v2Params,
+    escrowUtxos: selected!,
+    sellerPrivateKeyHex: sellerPrivHex,
+    preimageTHex: preimageHex,
+    payoutAddress: sellerAddr,
+  });
+  assert.equal(topUpClaim.buyerChangeSats, 2_000);
+  const topUpTxId = await provider.sendRawTransaction(topUpClaim.rawTxHex);
+  assert.equal(topUpTxId, topUpClaim.txid);
+
+  // 5. Multi-UTXO refund: buyer sweeps 2 partial UTXOs in one refund transaction!
+  const ref1 = { txid: '55'.repeat(32), vout: 0, satoshis: 4_000 };
+  const ref2 = { txid: '66'.repeat(32), vout: 0, satoshis: 3_000 };
+  provider.addUtxo(csEscrow.address, { txid: ref1.txid, vout: 0, satoshis: 4_000n });
+  provider.addUtxo(csEscrow.address, { txid: ref2.txid, vout: 0, satoshis: 3_000n });
+  const multiRefund = buildSignedRefundTxBrowser({
+    escrowParams: v2Params,
+    escrowUtxos: [ref1, ref2],
+    buyerPrivateKeyHex: buyerPrivHex,
+    refundAddress: buyerChangeAddr,
+  });
+  assert.ok(multiRefund.refundSats > 5_500);
+  const refundTxId = await provider.sendRawTransaction(multiRefund.rawTxHex);
+  assert.equal(refundTxId, multiRefund.txid);
+
+  // 6. CashScript node-side buildClaimEscrowTx + buildRefundEscrowTx also pass CashVM for v2!
+  const nodeOverpaid = { txid: '77'.repeat(32), vout: 0, satoshis: 18_000n, lockingBytecode: escrowLockHex };
+  provider.addUtxo(csEscrow.address, { txid: nodeOverpaid.txid, vout: 0, satoshis: 18_000n });
+  const nodeClaim = await buildClaimEscrowTx({
+    provider,
+    escrow: csEscrow,
+    escrowUtxo: nodeOverpaid,
+    sellerPrivateKey: sellerPrivHex,
+    preimage: preimageHex,
+    payoutAddress: sellerAddr,
+    priceSats,
+    buyerChangePkh: buyerChangePkhHex,
+  }).send();
+  assert.ok(nodeClaim.txid.length === 64);
+
+  const nodeRef = { txid: '88'.repeat(32), vout: 0, satoshis: 4_000n, lockingBytecode: escrowLockHex };
+  provider.addUtxo(csEscrow.address, { txid: nodeRef.txid, vout: 0, satoshis: 4_000n });
+  const nodeRefund = await buildRefundEscrowTx({
+    provider,
+    escrow: csEscrow,
+    escrowUtxo: nodeRef,
+    buyerPrivateKey: buyerPrivHex,
+    refundAddress: buyerChangeAddr,
+    refundTimeoutBlocks,
+  }).send();
+  assert.ok(nodeRefund.txid.length === 64);
+});
+
+test('verifyAndDecodeUnsignedWcTx proves displayed contract source and outputs match exact unsigned tx bytes', () => {
+  // 1. Contract source embedded in compiled artifact matches contracts/HashLockEscrow.cash byte-for-byte
+  const here = dirname(fileURLToPath(import.meta.url));
+  const diskSource = readFileSync(resolve(here, '../contracts/HashLockEscrow.cash'), 'utf8');
+  assert.equal(HASH_LOCK_ESCROW_CONTRACT_NAME, 'HashLockEscrow');
+  assert.equal(HASH_LOCK_ESCROW_ARTIFACT.contractName, 'HashLockEscrow');
+  assert.equal(HASH_LOCK_ESCROW_ARTIFACT.source, diskSource);
+  assert.equal(HASH_LOCK_ESCROW_SOURCE, diskSource);
+
+  // 2. Escrow funding tx verification
+  const buyerPubHex = derivePubkeyHex('11'.repeat(32));
+  const sellerPubHex = derivePubkeyHex('22'.repeat(32));
+  const walletAddr = pubkeyToCashAddress(buyerPubHex, 'chipnet');
+  const buyerChangePkhHex = addressToPkhHex(walletAddr);
+  assert.ok(buyerChangePkhHex, 'expected valid P2PKH change address');
+  const hashLockHex = createHash('sha256').update(new Uint8Array(32).fill(0x99)).digest('hex');
+  const escrowParams = {
+    buyerPubkeyHex: buyerPubHex,
+    sellerPubkeyHex: sellerPubHex,
+    hashLockHex,
+    refundTimeoutBlocks: 2,
+    priceSats: 25_000,
+    buyerChangePkhHex,
+    network: 'chipnet' as const,
+  };
+  const derived = deriveHashLockEscrowAddress(escrowParams);
+  const wcFund = buildUnsignedFundWcTx({
+    walletAddress: walletAddr,
+    walletUtxos: [{ txid: 'ab'.repeat(32), vout: 1, satoshis: 100_000 }],
+    escrowAddress: derived.escrowAddress,
+    amountSats: 25_000,
+    listingTitle: 'Proof Test Listing',
+  });
+
+  const verifiedFund = verifyAndDecodeUnsignedWcTx(wcFund, {
+    network: 'chipnet',
+    escrowParams,
+  });
+  assert.equal(verifiedFund.unsignedTxHash, hashUnsignedWcTransaction(wcFund));
+  assert.equal(verifiedFund.outputs[0].address, derived.escrowAddress);
+  assert.equal(verifiedFund.outputs[0].satoshis, 25_000);
+  assert.equal(verifiedFund.outputs[1].address, walletAddr);
+  assert.equal(verifiedFund.feeSats, verifiedFund.totalInputSats - verifiedFund.totalOutputSats);
+  assert.equal(verifiedFund.verifiedContract?.contractName, 'HashLockEscrow');
+  assert.equal(verifiedFund.verifiedContract?.source, diskSource);
+  assert.equal(verifiedFund.verifiedContract?.outputIndex, 0);
+
+  // Tampering with contract params (e.g. wrong priceSats) MUST fail verification!
+  assert.throws(
+    () =>
+      verifyAndDecodeUnsignedWcTx(wcFund, {
+        network: 'chipnet',
+        escrowParams: { ...escrowParams, priceSats: 25_001 },
+      }),
+    /does not match compiled HashLockEscrow/,
+  );
+
+  // 3. Listing anchor OP_RETURN tx verification
+  const creatorIdPrefixHex = 'cc'.repeat(20);
+  const listingSha256Hex = 'dd'.repeat(32);
+  const feeAddr = pubkeyToCashAddress(sellerPubHex, 'chipnet');
+  const wcAnchor = buildUnsignedAnchorWcTx({
+    walletAddress: walletAddr,
+    walletUtxos: [{ txid: 'ef'.repeat(32), vout: 0, satoshis: 500_000 }],
+    creatorIdPrefixHex,
+    listingSha256Hex,
+    listingTitle: 'Anchor Proof Test',
+    storefrontFeeAddress: feeAddr,
+    storefrontFeeSats: 10_000,
+  });
+  const verifiedAnchor = verifyAndDecodeUnsignedWcTx(wcAnchor, {
+    network: 'chipnet',
+    expectedAnchor: { creatorIdPrefixHex, listingSha256Hex },
+  });
+  assert.equal(verifiedAnchor.unsignedTxHash, hashUnsignedWcTransaction(wcAnchor));
+  assert.equal(verifiedAnchor.outputs[0].opReturn?.anchor?.magic, 'HWK1');
+  assert.equal(verifiedAnchor.outputs[0].opReturn?.anchor?.creatorIdPrefixHex, creatorIdPrefixHex);
+  assert.equal(verifiedAnchor.outputs[0].opReturn?.anchor?.listingSha256Hex, listingSha256Hex);
+  assert.equal(verifiedAnchor.outputs[1].address, feeAddr);
+  assert.equal(verifiedAnchor.outputs[1].satoshis, 10_000);
+  assert.equal(verifiedAnchor.outputs[2].address, walletAddr);
+
+  // Tampering with expected listing hash MUST fail verification!
+  assert.throws(
+    () =>
+      verifyAndDecodeUnsignedWcTx(wcAnchor, {
+        network: 'chipnet',
+        expectedAnchor: { creatorIdPrefixHex, listingSha256Hex: 'ee'.repeat(32) },
+      }),
+    /OP_RETURN anchor output does not match/,
+  );
 });

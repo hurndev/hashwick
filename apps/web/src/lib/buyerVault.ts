@@ -187,6 +187,8 @@ export interface StoredBuyerSwap {
   escrowAddress: string;
   buyerPrivKeyHex: string;
   buyerPubKeyHex: string;
+  /** Optional 20-byte P2PKH hash160 for HashLockEscrowV2 trustless surplus refund (undefined on v1 swaps). */
+  buyerChangePkhHex?: string;
   sellerPubKeyHex: string;
   hashLockHex: string;
   wrappedKeyHex: string;

@@ -94,7 +94,7 @@ export const ListingOverview: React.FC<ListingOverviewProps> = ({
         <div className="lg:col-span-5 space-y-5 lg:sticky lg:top-24">
           <div className="overflow-hidden rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] aspect-[4/3] shadow-sm">
             <CoverArt
-              variant={listing.coverVariant}
+              category={listing.category}
               imageUrl={listing.cover?.url ?? null}
               altText={`${listing.title} cover art`}
             />
@@ -104,14 +104,50 @@ export const ListingOverview: React.FC<ListingOverviewProps> = ({
             <h3 className="text-sm font-semibold uppercase tracking-[0.08em] text-[var(--hw-ink-faint)]">
               Included files
             </h3>
-            <ul className="space-y-2.5 text-sm text-[var(--hw-ink-muted)]">
-              {listing.contents.map((item) => (
-                <li key={item} className="flex items-start gap-2.5">
-                  <span className="mt-2 h-1.5 w-1.5 rounded-full bg-[var(--hw-accent)] shrink-0" />
-                  <span>{item}</span>
-                </li>
-              ))}
-            </ul>
+            {listing.randomSampling?.fileStatuses && listing.randomSampling.fileStatuses.length > 0 ? (
+              <ul className="space-y-2.5 text-sm text-[var(--hw-ink-muted)]">
+                {listing.randomSampling.fileStatuses.map((file, idx) => (
+                  <li key={`${file.filename}-${idx}`} className="flex flex-col gap-1">
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="flex items-start gap-2.5 min-w-0">
+                        <span
+                          className={`mt-2 h-1.5 w-1.5 rounded-full shrink-0 ${
+                            file.sampled
+                              ? 'bg-[var(--hw-verified)]'
+                              : file.kind === 'manual-preview'
+                                ? 'bg-[var(--hw-accent)]'
+                                : 'bg-[var(--hw-ink-faint)]'
+                          }`}
+                        />
+                        <span className="break-all">{file.filename}</span>
+                      </span>
+                      {!file.sampled && (
+                        <span
+                          className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium border ${
+                            file.kind === 'manual-preview'
+                              ? 'border-[var(--hw-accent)]/30 bg-[var(--hw-accent)]/10 text-[var(--hw-accent)]'
+                              : 'border-[var(--hw-border-strong)] bg-[var(--hw-bg)] text-[var(--hw-ink-faint)]'
+                          }`}
+                        >
+                          {file.kind === 'manual-preview'
+                            ? 'Free preview'
+                            : 'Excluded from sample'}
+                        </span>
+                      )}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <ul className="space-y-2.5 text-sm text-[var(--hw-ink-muted)]">
+                {listing.contents.map((item) => (
+                  <li key={item} className="flex items-start gap-2.5">
+                    <span className="mt-2 h-1.5 w-1.5 rounded-full bg-[var(--hw-accent)] shrink-0" />
+                    <span>{item}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
           </div>
 
           <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-5 space-y-3 text-sm">
@@ -242,18 +278,13 @@ export const ListingOverview: React.FC<ListingOverviewProps> = ({
                       )}
                     </div>
                   ) : isOwnListing ? (
-                    <div className="flex w-full flex-col gap-1.5 sm:w-auto sm:items-end">
-                      <button
-                        onClick={() => onOpenSellerDash?.()}
-                        className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-xl px-6 py-3 text-sm font-bold border border-[var(--hw-border-strong)] bg-[var(--hw-surface)] text-[var(--hw-ink)] hover:border-[var(--hw-accent)] transition-colors cursor-pointer"
-                      >
-                        <ShieldCheck className="h-4 w-4" />
-                        Manage this listing
-                      </button>
-                      <span className="text-sm text-[var(--hw-ink-muted)]">
-                        This is your own listing.
-                      </span>
-                    </div>
+                    <button
+                      onClick={() => onOpenSellerDash?.()}
+                      className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-xl px-6 py-3 text-sm font-bold border border-[var(--hw-border-strong)] bg-[var(--hw-surface)] text-[var(--hw-ink)] hover:border-[var(--hw-accent)] transition-colors cursor-pointer"
+                    >
+                      <ShieldCheck className="h-4 w-4" />
+                      Manage this listing
+                    </button>
                   ) : ownedSwapId ? (
                     <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
                       <a
@@ -275,20 +306,6 @@ export const ListingOverview: React.FC<ListingOverviewProps> = ({
                         <Copy className="h-4 w-4" />
                         Buy extra copies
                       </button>
-                      {(listing.tipAddress || listing.payoutAddress) && (
-                        <button
-                          type="button"
-                          onClick={onToggleSupportPanel}
-                          className={`flex-1 sm:flex-none inline-flex items-center justify-center gap-2 rounded-xl px-5 py-3 text-sm font-semibold border transition-colors cursor-pointer ${
-                            showSupportPanel
-                              ? 'border-[var(--hw-accent)] bg-[var(--hw-accent-soft)] text-[var(--hw-accent)]'
-                              : 'border-[var(--hw-border-strong)] bg-[var(--hw-surface)] text-[var(--hw-ink)] hover:border-[var(--hw-accent)]'
-                          }`}
-                        >
-                          <Heart className="h-4 w-4" />
-                          Tip creator
-                        </button>
-                      )}
                     </div>
                   ) : (
                     <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">

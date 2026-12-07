@@ -5,6 +5,7 @@ services:
       args:
         VITE_HASHWICK_INDEXER_URL: ${VITE_HASHWICK_INDEXER_URL:-http://localhost:4787}
         VITE_HASHWICK_WALLET_URL: ${VITE_HASHWICK_WALLET_URL:-}
+        VITE_WC_PROJECT_ID: ${VITE_WC_PROJECT_ID:-}
     command: ["node", "apps/indexer/dist/cli.js"]
     environment:
       HASHWICK_HOST: 0.0.0.0
@@ -17,6 +18,9 @@ services:
       HASHWICK_MIN_FEE_SATS: ${HASHWICK_MIN_FEE_SATS:-2000}
       HASHWICK_APPROVAL_REQUIRED: ${HASHWICK_APPROVAL_REQUIRED:-false}
       HASHWICK_ADMIN_TOKEN: ${HASHWICK_ADMIN_TOKEN:-change-me-admin}
+      HASHWICK_MAX_UPLOAD_BYTES: ${HASHWICK_MAX_UPLOAD_BYTES:-262144000}
+      HASHWICK_MAX_TOTAL_BLOB_BYTES: ${HASHWICK_MAX_TOTAL_BLOB_BYTES:-21474836480}
+      HASHWICK_TRUST_PROXY: ${HASHWICK_TRUST_PROXY:-true}
       HASHWICK_DATA_DIR: /data/indexer
     ports:
       - "4787:4787"
@@ -47,6 +51,7 @@ services:
       args:
         VITE_HASHWICK_INDEXER_URL: ${VITE_HASHWICK_INDEXER_URL:-http://localhost:4787}
         VITE_HASHWICK_WALLET_URL: ${VITE_HASHWICK_WALLET_URL:-}
+        VITE_WC_PROJECT_ID: ${VITE_WC_PROJECT_ID:-}
     command: ["npm", "run", "preview", "--workspace=apps/web", "--", "--host", "0.0.0.0", "--port", "4173"]
     ports:
       - "4173:4173"

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Check,
   FileArchive,
   Shuffle,
   Upload,
@@ -26,14 +27,31 @@ import {
   suggestArtifactLabel,
   type BrowserPreparedListing,
   type BrowserSignedListing,
+  type SellerVault,
 } from '../lib/sellerVault';
-import { bchWalletConnector, type ConnectedWalletState } from '../lib/walletConnector';
+import {
+  bchWalletConnector,
+  type ConnectedWalletState,
+  type PreparedWalletTransaction,
+} from '../lib/walletConnector';
 import { wasmCrypto } from '../lib/wasmCrypto';
-import { sliceFilesForRandomSampling } from '../lib/randomSampling';
+import {
+  clampSampleCountForPackage,
+  classifyFileForRandomSampling,
+  estimateSuggestedSampleCount,
+  inspectFileSamplingCompatibility,
+  sliceFilesForRandomSampling,
+  type FileSamplingClassification,
+} from '../lib/randomSampling';
 import { BackButton } from './BackButton';
 import { OrderFulfillmentFields } from './OrderFulfillmentFields';
 import { PublishSuccess } from './PublishSuccess';
 import { PublishSummary } from './PublishSummary';
+import {
+  RandomSamplingGuideAndPreview,
+  type SamplePackageAnalysis,
+} from './RandomSamplingGuideAndPreview';
+import { TransactionBreakdown } from './TransactionBreakdown';
 
 interface PublishPageProps {
   liveMode?: boolean;
@@ -59,6 +77,14 @@ interface PublishCheckpoint {
   fingerprint: string;
   prepared: BrowserPreparedListing;
   anchor?: { anchorTxHex: string; anchorTxId: string };
+}
+
+interface PendingAnchorReview {
+  kind: 'publish' | 'revision';
+  vault: SellerVault;
+  prepared: BrowserPreparedListing;
+  preparedTx: PreparedWalletTransaction;
+  checkpoint?: PublishCheckpoint;
 }
 
 interface PublishDraft {
@@ -136,6 +162,22 @@ export const PublishPage: React.FC<PublishPageProps> = ({
       connectedWallet?.address ||
       '',
   );
+  const [payoutMode, setPayoutMode] = useState<'anonymous' | 'transparent'>(() => {
+    const initial =
+      sellerPayoutDisplayValue(loadSellerVault()) ||
+      editBody?.payoutAddress ||
+      initialDraft?.payoutAddress ||
+      '';
+    if (initial) return isValidHdXpub(initial) ? 'anonymous' : 'transparent';
+    const xpub = connectedWallet ? bchWalletConnector.getReceiveXpub() : null;
+    return xpub && isValidHdXpub(xpub) ? 'anonymous' : 'transparent';
+  });
+  const [savedXpubDraft, setSavedXpubDraft] = useState(() =>
+    isValidHdXpub(payoutAddress) ? payoutAddress : '',
+  );
+  const [savedAddressDraft, setSavedAddressDraft] = useState(() =>
+    payoutAddress && !isValidHdXpub(payoutAddress) ? payoutAddress : '',
+  );
   const [category, setCategory] = useState<Exclude<Category, 'All'>>(() => {
     const raw = editBody?.category ?? initialDraft?.category ?? 'Music';
     return PUBLISH_CATEGORIES.includes(raw as Exclude<Category, 'All'>)
@@ -185,10 +227,12 @@ export const PublishPage: React.FC<PublishPageProps> = ({
   const [selectedFiles, setSelectedFiles] = useState<
     Array<{ file: File; label: string; provableSample: boolean }>
   >([]);
+  const [fileCompatMap, setFileCompatMap] = useState<Record<string, FileSamplingClassification>>({});
   const selectedFile = selectedFiles[0]?.file ?? null;
   const [randomSamplingEnabled, setRandomSamplingEnabled] = useState(false);
-  const [randomSampleCount, setRandomSampleCount] = useState(3);
-  const [spoilerWindowPercent, setSpoilerWindowPercent] = useState(85);
+  const [randomSampleCount, setRandomSampleCount] = useState(1);
+  const [sampleCountManuallyEdited, setSampleCountManuallyEdited] = useState(false);
+  const [exactSampleAnalysis, setExactSampleAnalysis] = useState<SamplePackageAnalysis | null>(null);
   const [coverFile, setCoverFile] = useState<File | null>(null);
   const [submitted, setSubmitted] = useState(false);
   const [working, setWorking] = useState(false);
@@ -202,6 +246,8 @@ export const PublishPage: React.FC<PublishPageProps> = ({
   } | null>(null);
   const [publishError, setPublishError] = useState<string | null>(null);
   const [publishCheckpoint, setPublishCheckpoint] = useState<PublishCheckpoint | null>(null);
+  const [pendingAnchorReview, setPendingAnchorReview] = useState<PendingAnchorReview | null>(null);
+  const [showAnchorReview, setShowAnchorReview] = useState(false);
   const [livePublish, setLivePublish] = useState<{
     listingId?: string;
     revision?: number;
@@ -231,14 +277,42 @@ export const PublishPage: React.FC<PublishPageProps> = ({
 
   useEffect(() => {
     if (!connectedWallet) return;
-    const preferred = walletPayoutXpub ?? connectedWallet.address;
-    if (!preferred) return;
-    setPayoutAddress((current) => {
-      const trimmed = current.trim();
-      // Fill when empty, or upgrade the static-address fallback to the wallet's private xpub.
-      return !trimmed || trimmed === connectedWallet.address ? preferred : current;
-    });
-  }, [connectedWallet, walletPayoutXpub]);
+    if (payoutMode === 'anonymous') {
+      if (walletPayoutXpub) {
+        setPayoutAddress((current) => {
+          const trimmed = current.trim();
+          return !trimmed || trimmed === connectedWallet.address ? walletPayoutXpub : current;
+        });
+      }
+    } else if (connectedWallet.address) {
+      setPayoutAddress((current) => (!current.trim() ? connectedWallet.address : current));
+    }
+  }, [connectedWallet, walletPayoutXpub, payoutMode]);
+
+  const handleSelectPayoutMode = (nextMode: 'anonymous' | 'transparent') => {
+    if (nextMode === payoutMode) return;
+    const trimmed = payoutAddress.trim();
+    if (payoutMode === 'anonymous' && trimmed) setSavedXpubDraft(trimmed);
+    if (payoutMode === 'transparent' && trimmed) setSavedAddressDraft(trimmed);
+    setPayoutMode(nextMode);
+    if (nextMode === 'anonymous') {
+      setPayoutAddress(savedXpubDraft || walletPayoutXpub || '');
+    } else {
+      setPayoutAddress(savedAddressDraft || connectedWallet?.address || '');
+    }
+  };
+
+  const handlePayoutInputChange = (value: string) => {
+    setPayoutAddress(value);
+    const trimmed = value.trim();
+    if (isValidHdXpub(trimmed)) {
+      setSavedXpubDraft(trimmed);
+      if (payoutMode !== 'anonymous') setPayoutMode('anonymous');
+    } else if (/^(?:bitcoincash|bchtest):[qp][a-z0-9]{20,}$/i.test(trimmed)) {
+      setSavedAddressDraft(trimmed);
+      if (payoutMode !== 'transparent') setPayoutMode('transparent');
+    }
+  };
 
   useEffect(() => {
     if (submitted || isEditing) return;
@@ -283,17 +357,88 @@ export const PublishPage: React.FC<PublishPageProps> = ({
         ? 0
         : STOREFRONT_INFO.listingFeeBch;
 
-  const randomSamplingSupported = selectedFiles.length > 0 && pricingMode !== 'free';
+  const fileKeyFor = (file: File) => `${file.name}:${file.size}:${file.lastModified}`;
+
+  useEffect(() => {
+    let cancelled = false;
+    if (selectedFiles.length === 0) return;
+    void Promise.all(
+      selectedFiles.map(async ({ file }) => {
+        const key = fileKeyFor(file);
+        const info = await inspectFileSamplingCompatibility(file);
+        return [key, info] as const;
+      }),
+    ).then((entries) => {
+      if (cancelled) return;
+      setFileCompatMap((prev) => {
+        const next = { ...prev };
+        for (const [k, v] of entries) next[k] = v;
+        return next;
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedFiles]);
+
+  const getFileCompat = (file: File): FileSamplingClassification =>
+    fileCompatMap[fileKeyFor(file)] ??
+    classifyFileForRandomSampling(file.name, file.type || '', file.size);
+
+  const eligibleForRandomFiles = selectedFiles.filter(
+    (entry) => !entry.provableSample && getFileCompat(entry.file).compatible,
+  );
+  const eligibleFilesSignature = JSON.stringify(
+    eligibleForRandomFiles.map((e) => [e.file.name, e.file.size, e.file.lastModified]),
+  );
+  const estimatedSampleGuidance = estimateSuggestedSampleCount(
+    eligibleForRandomFiles.map((e) => ({
+      filename: e.file.name,
+      mimeType: e.file.type || 'application/octet-stream',
+      sizeBytes: e.file.size,
+    })),
+  );
+  const sampleGuidance = exactSampleAnalysis
+    ? {
+        suggestedCount: exactSampleAnalysis.suggestedCount,
+        maxSafe: exactSampleAnalysis.maxSafe,
+      }
+    : {
+        suggestedCount: estimatedSampleGuidance.suggestedCount,
+        maxSafe: estimatedSampleGuidance.maxSafe,
+      };
+
+  useEffect(() => {
+    setExactSampleAnalysis(null);
+    if (eligibleForRandomFiles.length === 0) {
+      setSampleCountManuallyEdited(false);
+      setRandomSampleCount(1);
+      return;
+    }
+    if (!sampleCountManuallyEdited) {
+      setRandomSampleCount(estimatedSampleGuidance.suggestedCount);
+    } else {
+      setRandomSampleCount((prev) => Math.max(1, Math.min(estimatedSampleGuidance.maxSafe, prev)));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [eligibleFilesSignature]);
+
+  const incompatibleSelectedFiles = selectedFiles.filter(
+    (entry) => !entry.provableSample && !getFileCompat(entry.file).compatible,
+  );
+  const randomSamplingSupported =
+    pricingMode !== 'free' && eligibleForRandomFiles.length > 0;
 
   useEffect(() => {
     if (!randomSamplingSupported) setRandomSamplingEnabled(false);
   }, [randomSamplingSupported]);
 
-  const handlePublish = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const runPublishFlow = async (mode: 'publish' | 'review') => {
     setWorking(true);
     setPublishError(null);
-    let preparedCheckpointReady = false;
+    if (mode === 'review') {
+      setWorkingLabel('Building transaction review…');
+    }
     try {
       const cleanTitle = title.trim();
       const isFreeRelease = pricingMode === 'free';
@@ -361,16 +506,35 @@ export const PublishPage: React.FC<PublishPageProps> = ({
           },
         });
 
+        const preparedTx =
+          pendingAnchorReview?.kind === 'revision' &&
+          pendingAnchorReview.prepared.listingSha256 === prepared.listingSha256
+            ? pendingAnchorReview.preparedTx
+            : await bchWalletConnector.prepareAnchorWithConnectedWallet({
+                creatorIdPrefixHex: prepared.creatorIdPrefixHex,
+                listingSha256Hex: prepared.listingSha256,
+                listingTitle: prepared.signedListing.body.title,
+              });
+
+        if (mode === 'review') {
+          setPendingAnchorReview({
+            kind: 'revision',
+            vault,
+            prepared,
+            preparedTx,
+          });
+          setShowAnchorReview(true);
+          return;
+        }
+
         setWalletConfirmationPending(true);
         setWorkingLabel(
           `Confirm revision #${prepared.signedListing.body.revision} in ${connectedWallet.walletName}…`,
         );
-        const anchored = await bchWalletConnector.anchorListingWithConnectedWallet({
-          creatorIdPrefixHex: prepared.creatorIdPrefixHex,
-          listingSha256Hex: prepared.listingSha256,
-          listingTitle: prepared.signedListing.body.title,
-        });
+        const anchored = await bchWalletConnector.signPreparedWalletTransaction(preparedTx);
         setWalletConfirmationPending(false);
+        setPendingAnchorReview(null);
+        setShowAnchorReview(false);
 
         setWorkingLabel('Submitting revision to storefront…');
         const submittedRes = await finalizeBrowserListingSubmission({
@@ -425,13 +589,14 @@ export const PublishPage: React.FC<PublishPageProps> = ({
         | Array<{ filename: string; mimeType: string }>
         | undefined;
       if (useRandomSampling) {
-        setWorkingLabel('Slicing files into verifiable slices…');
+        setWorkingLabel('Slicing files into verifiable partial samples…');
         const sliced = await sliceFilesForRandomSampling(
           await Promise.all(
             selectedFiles.map(async (entry) => ({
               filename: entry.file.name,
               mimeType: entry.file.type || 'application/octet-stream',
               bytes: new Uint8Array(await entry.file.arrayBuffer()),
+              manualPreview: entry.provableSample,
             })),
           ),
         );
@@ -444,6 +609,14 @@ export const PublishPage: React.FC<PublishPageProps> = ({
             mimeType: slice.mimeType,
             provableSample: false,
           })),
+          ...sliced.extraArtifacts.map((extra) => ({
+            id: extra.id,
+            file: new Blob([new Uint8Array(extra.bytes)]),
+            fileName: extra.filename,
+            label: extra.label,
+            mimeType: extra.mimeType,
+            provableSample: extra.provableSample,
+          })),
           {
             id: sliced.containerShell.id,
             file: new Blob([new Uint8Array(sliced.containerShell.bytes)]),
@@ -453,21 +626,35 @@ export const PublishPage: React.FC<PublishPageProps> = ({
             provableSample: false,
           },
         ];
+        const effectiveSampleCount = clampSampleCountForPackage(randomSampleCount, sliced);
         randomSamplingSpec = {
           containerFormat: sliced.containerFormat,
           originalFilename: sliced.originalFilename,
           originalMimeType: sliced.originalMimeType,
           sliceArtifactIds: sliced.slices.map((slice) => slice.id),
           containerShellArtifactId: sliced.containerShell.id,
-          sampleCount: randomSampleCount,
-          spoilerWindowPercent,
+          sampleCount: effectiveSampleCount,
+          selectionMode: 'per-file',
+          fileStatuses: sliced.fileStatuses,
         };
         randomSamplingSourceFiles = sliced.sourceFiles;
       }
 
       // Path 1: Browser Seller Vault + Connected BCH Wallet (WizardConnect / WalletConnect — zero :4789 bridge!)
       if (liveMode && connectedWallet) {
-        const effectivePayout = payoutAddress.trim() || connectedWallet.address;
+        const effectivePayout =
+          payoutAddress.trim() ||
+          (payoutMode === 'anonymous' ? (walletPayoutXpub ?? '') : connectedWallet.address);
+        if (!isFreeRelease) {
+          if (payoutMode === 'anonymous' && !isValidHdXpub(effectivePayout)) {
+            throw new Error(
+              'Anonymous payout mode requires a valid xpub or tpub (or switch to Transparent mode to use a standard BCH address).',
+            );
+          }
+          if (payoutMode === 'transparent' && !effectivePayout) {
+            throw new Error('Enter a BCH payout address or connect a wallet.');
+          }
+        }
         const vault = await ensureSellerVault({
           creatorName: cleanCreatorName,
           payoutAddress: effectivePayout,
@@ -493,7 +680,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
           refundTimeoutBlocks: effectiveRefundTimeoutBlocks,
           payout: effectivePayout,
           sampling: useRandomSampling
-            ? { count: randomSampleCount, spoiler: spoilerWindowPercent }
+            ? { count: randomSampleCount }
             : null,
           files: selectedFiles.map((entry) => [
             entry.file.name,
@@ -518,7 +705,6 @@ export const PublishPage: React.FC<PublishPageProps> = ({
         if (reusable) {
           prepared = reusable.prepared;
           checkpoint = reusable;
-          preparedCheckpointReady = true;
           setEncryptionProgress(null);
           setWorkingLabel('Using the files you already encrypted…');
         } else {
@@ -562,28 +748,48 @@ export const PublishPage: React.FC<PublishPageProps> = ({
           });
           checkpoint = { fingerprint, prepared };
           setPublishCheckpoint(checkpoint);
-          preparedCheckpointReady = true;
         }
 
         let anchor = checkpoint.anchor;
-        if (anchor) {
-          setWorkingLabel('Reusing the listing anchor you already approved…');
-        } else {
+        if (!anchor) {
+          const preparedTx =
+            pendingAnchorReview?.kind === 'publish' &&
+            pendingAnchorReview.prepared.listingSha256 === prepared.listingSha256
+              ? pendingAnchorReview.preparedTx
+              : await bchWalletConnector.prepareAnchorWithConnectedWallet({
+                  creatorIdPrefixHex: prepared.creatorIdPrefixHex,
+                  listingSha256Hex: prepared.listingSha256,
+                  listingTitle: cleanTitle,
+                  storefrontFeeAddress:
+                    indexerInfo?.policy === 'fee' ? indexerInfo.feeAddress : undefined,
+                  storefrontFeeSats:
+                    indexerInfo?.policy === 'fee' ? indexerInfo.minFeeSats : 0,
+                });
+
+          if (mode === 'review') {
+            setPendingAnchorReview({
+              kind: 'publish',
+              vault,
+              prepared,
+              preparedTx,
+              checkpoint,
+            });
+            setShowAnchorReview(true);
+            return;
+          }
+
           setWalletConfirmationPending(true);
           setWorkingLabel(`Confirm in ${connectedWallet.walletName}…`);
-          const anchored = await bchWalletConnector.anchorListingWithConnectedWallet({
-            creatorIdPrefixHex: prepared.creatorIdPrefixHex,
-            listingSha256Hex: prepared.listingSha256,
-            listingTitle: cleanTitle,
-            storefrontFeeAddress:
-              indexerInfo?.policy === 'fee' ? indexerInfo.feeAddress : undefined,
-            storefrontFeeSats:
-              indexerInfo?.policy === 'fee' ? indexerInfo.minFeeSats : 0,
-          });
+          const anchored = await bchWalletConnector.signPreparedWalletTransaction(preparedTx);
           setWalletConfirmationPending(false);
+          setPendingAnchorReview(null);
+          setShowAnchorReview(false);
           anchor = { anchorTxHex: anchored.signedTransaction, anchorTxId: anchored.txid };
           checkpoint = { ...checkpoint, anchor };
           setPublishCheckpoint(checkpoint);
+        } else if (mode === 'review') {
+          setPublishError('Listing anchor was already signed. Click Publish listing to finish submitting.');
+          return;
         }
 
         setWorkingLabel('Submitting listing to storefront…');
@@ -673,10 +879,12 @@ export const PublishPage: React.FC<PublishPageProps> = ({
       setSubmitted(true);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
+      const isFundingError =
+        /spendable|not enough|insufficient|exceeds available|fund the connected address/i.test(
+          message,
+        );
       setPublishError(
-        preparedCheckpointReady
-          ? `${message} Your files are already encrypted, so you can retry without re-encrypting.`
-          : message,
+        isFundingError ? `${message} Retry once you have enough funds.` : message,
       );
     } finally {
       setWorking(false);
@@ -685,7 +893,82 @@ export const PublishPage: React.FC<PublishPageProps> = ({
     }
   };
 
+  const handlePublish = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await runPublishFlow('publish');
+  };
+
+  const handleConfirmPendingAnchor = async () => {
+    if (!pendingAnchorReview || !connectedWallet) return;
+    setWorking(true);
+    setPublishError(null);
+    setWalletConfirmationPending(true);
+    setWorkingLabel(
+      pendingAnchorReview.kind === 'revision'
+        ? `Confirm revision #${pendingAnchorReview.prepared.signedListing.body.revision} in ${connectedWallet.walletName}…`
+        : `Confirm in ${connectedWallet.walletName}…`,
+    );
+    try {
+      const anchored = await bchWalletConnector.signPreparedWalletTransaction(
+        pendingAnchorReview.preparedTx,
+      );
+      setWalletConfirmationPending(false);
+
+      if (pendingAnchorReview.kind === 'publish' && pendingAnchorReview.checkpoint) {
+        setPublishCheckpoint({
+          ...pendingAnchorReview.checkpoint,
+          anchor: { anchorTxHex: anchored.signedTransaction, anchorTxId: anchored.txid },
+        });
+      }
+
+      setPendingAnchorReview(null);
+      setShowAnchorReview(false);
+      setWorkingLabel(
+        pendingAnchorReview.kind === 'revision'
+          ? 'Submitting revision to storefront…'
+          : 'Submitting listing to storefront…',
+      );
+      const submittedRes = await finalizeBrowserListingSubmission({
+        vault: pendingAnchorReview.vault,
+        prepared: pendingAnchorReview.prepared,
+        anchorTxHex: anchored.signedTransaction,
+        anchorTxId: anchored.txid,
+      });
+
+      if (pendingAnchorReview.kind === 'publish') {
+        setPublishCheckpoint(null);
+        clearPublishDraft();
+      }
+      setLivePublish({
+        listingId: submittedRes.listingId,
+        revision:
+          pendingAnchorReview.kind === 'revision'
+            ? pendingAnchorReview.prepared.signedListing.body.revision
+            : undefined,
+        creatorId: pendingAnchorReview.vault.identity.creator_id,
+        hMaster: pendingAnchorReview.prepared.catalogEntry.hMasterHex,
+        ciphertextSha256: pendingAnchorReview.prepared.catalogEntry.ciphertextSha256,
+        sigPreview: 'ML-DSA-65 verified (Browser Vault)',
+        anchorTxId: submittedRes.anchorTxId,
+      });
+      setSubmitted(true);
+      if (onPublished) await onPublished();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const needsFunding =
+        /spendable|not enough|insufficient|exceeds available|fund the connected/i.test(msg);
+      setPublishError(needsFunding ? `${msg} Retry once you have enough funds.` : msg);
+      setPendingAnchorReview(null);
+      setShowAnchorReview(false);
+    } finally {
+      setWalletConfirmationPending(false);
+      setWorking(false);
+    }
+  };
+
   const handleAddAnother = () => {
+    setPendingAnchorReview(null);
+    setShowAnchorReview(false);
     clearPublishDraft();
     setTitle('');
     setSubtitle('');
@@ -701,8 +984,9 @@ export const PublishPage: React.FC<PublishPageProps> = ({
     setMaxRefundHours('48');
     setSelectedFiles([]);
     setRandomSamplingEnabled(false);
-    setRandomSampleCount(3);
-    setSpoilerWindowPercent(85);
+    setRandomSampleCount(1);
+    setSampleCountManuallyEdited(false);
+    setExactSampleAnalysis(null);
     setCoverFile(null);
     setPublishCheckpoint(null);
     setLivePublish(null);
@@ -732,6 +1016,9 @@ export const PublishPage: React.FC<PublishPageProps> = ({
           isEditing={isEditing}
           revision={livePublish?.revision}
           livePublish={livePublish}
+          randomSamplingEnabled={!isEditing && pricingMode !== 'free' && randomSamplingEnabled}
+          onRandomSamplesPublished={onPublished}
+          approvalRequired={Boolean(indexerInfo?.approvalRequired)}
           autoSpeed={autoSpeed}
           manualTypicalWait={manualTypicalWait}
           maxRefundHours={maxRefundHours}
@@ -818,41 +1105,102 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                 <p className="text-sm text-[var(--hw-ink-muted)]">Buyers pay you directly in Bitcoin Cash.</p>
               </div>
 
-              <div>
-                <div className="flex items-center justify-between gap-2 mb-1.5">
+              {(() => {
+                const trimmedPayout = payoutAddress.trim();
+                const isUsingConnectedWallet = Boolean(
+                  connectedWallet &&
+                    ((payoutMode === 'anonymous' &&
+                      walletPayoutXpub &&
+                      trimmedPayout === walletPayoutXpub) ||
+                      (payoutMode === 'transparent' &&
+                        connectedWallet.address &&
+                        trimmedPayout === connectedWallet.address)),
+                );
+                const canFillFromWallet = Boolean(
+                  connectedWallet &&
+                    (payoutMode === 'transparent' || Boolean(walletPayoutXpub)),
+                );
+                return (
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <label className="block text-sm font-medium text-[var(--hw-ink-muted)]">
-                    Your BCH payout <span className="font-normal text-[var(--hw-ink-faint)]">(xpub, tpub, or address{pricingMode !== 'free' ? '; required' : ''})</span>
+                    Payout mode{' '}
+                    <span className="font-normal text-[var(--hw-ink-faint)]">
+                      ({pricingMode !== 'free' ? 'required' : 'optional for free releases'})
+                    </span>
                   </label>
-                  {connectedWallet && (
-                    <button
-                      type="button"
-                      onClick={() => setPayoutAddress(walletPayoutXpub ?? connectedWallet.address)}
-                      className="text-sm font-medium text-[var(--hw-accent)] hover:underline cursor-pointer shrink-0"
-                    >
-                      Use connected wallet
-                    </button>
+                  {isUsingConnectedWallet && connectedWallet ? (
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--hw-verified)]/30 bg-[var(--hw-verified-soft)]/40 px-2.5 py-0.5 text-xs font-semibold text-[var(--hw-verified)] shrink-0">
+                      <Check className="h-3.5 w-3.5" />
+                      Your {connectedWallet.walletName} wallet
+                    </span>
+                  ) : (
+                    canFillFromWallet &&
+                    connectedWallet && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPayoutAddress(
+                            payoutMode === 'anonymous'
+                              ? (walletPayoutXpub ?? '')
+                              : connectedWallet.address,
+                          )
+                        }
+                        className="text-sm font-medium text-[var(--hw-accent)] hover:underline cursor-pointer shrink-0"
+                      >
+                        Use connected wallet
+                      </button>
+                    )
                   )}
                 </div>
+
+                <div className="grid grid-cols-1 min-[420px]:grid-cols-2 gap-1 rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] p-1">
+                  <button
+                    type="button"
+                    onClick={() => handleSelectPayoutMode('anonymous')}
+                    className={`rounded-lg px-3.5 py-2 text-sm font-semibold transition-colors cursor-pointer ${
+                      payoutMode === 'anonymous'
+                        ? 'bg-[var(--hw-accent)] text-[var(--hw-accent-fg)]'
+                        : 'text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)]'
+                    }`}
+                  >
+                    Anonymous (xpub / tpub)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSelectPayoutMode('transparent')}
+                    className={`rounded-lg px-3.5 py-2 text-sm font-semibold transition-colors cursor-pointer ${
+                      payoutMode === 'transparent'
+                        ? 'bg-[var(--hw-accent)] text-[var(--hw-accent-fg)]'
+                        : 'text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)]'
+                    }`}
+                  >
+                    Transparent (BCH address)
+                  </button>
+                </div>
+
                 <input
                   type="text"
                   required={pricingMode !== 'free'}
                   value={payoutAddress}
-                  onChange={(e) => setPayoutAddress(e.target.value)}
+                  onChange={(e) => handlePayoutInputChange(e.target.value)}
                   placeholder={
-                    walletPayoutXpub ||
-                    connectedWallet?.address ||
-                    'xpub... / tpub... (recommended) or bchtest:q...'
+                    payoutMode === 'anonymous'
+                      ? walletPayoutXpub || 'Paste an xpub or tpub from your wallet'
+                      : connectedWallet?.address || 'bchtest:q... or bitcoincash:q...'
                   }
                   className="w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-4 py-2.5 font-mono-code text-sm text-[var(--hw-ink)] placeholder:text-[var(--hw-ink-faint)] focus:outline-none focus:border-[var(--hw-accent)]"
                 />
-                <p className="mt-1.5 text-sm text-[var(--hw-ink-faint)]">
-                  {isValidHdXpub(payoutAddress)
-                    ? 'A fresh payout address will be used for every sale. This is never shown publicly.'
-                    : walletPayoutXpub
-                      ? 'Use your connected wallet’s private xpub for a fresh address per sale.'
-                      : 'Use an xpub or tpub for a fresh address per sale, or paste a BCH address. Never shown publicly.'}
+                <p className="text-sm text-[var(--hw-ink-muted)]">
+                  {payoutMode === 'anonymous'
+                    ? isValidHdXpub(payoutAddress) || walletPayoutXpub
+                      ? 'Fresh payout address for every purchase.'
+                      : 'Fresh payout address for every purchase — paste an xpub or tpub from your wallet.'
+                    : 'Same payout address for every purchase.'}
                 </p>
               </div>
+                );
+              })()}
 
               <div className="space-y-4">
                 <div className="space-y-2">
@@ -1021,7 +1369,12 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                               label: suggestArtifactLabel(file.name),
                               provableSample: false,
                             }));
-                          return [...prev, ...additions];
+                          return [...prev, ...additions].sort((a, b) =>
+                            a.file.name.localeCompare(b.file.name, undefined, {
+                              numeric: true,
+                              sensitivity: 'base',
+                            }),
+                          );
                         });
                       }
                       e.target.value = '';
@@ -1049,112 +1402,183 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                 </details>
 
               {!isEditing && selectedFiles.length > 0 && (
-                <div className="rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] p-4 space-y-3">
+                <div className="space-y-2">
                   <span className="text-sm font-semibold text-[var(--hw-ink)]">
                     Selected files ({selectedFiles.length})
                   </span>
-                  <div className="space-y-2">
-                    {selectedFiles.map((entry, idx) => (
-                      <div
-                        key={`${entry.file.name}-${idx}`}
-                        className="flex flex-col sm:flex-row sm:items-center gap-2.5 rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-3"
-                      >
-                        <div className="min-w-0 flex-1 flex items-center justify-between gap-2">
-                          <span className="truncate font-mono-code text-sm text-[var(--hw-ink-muted)]">
-                            {entry.file.name}
-                          </span>
-                          <span className="shrink-0 font-mono-code text-sm text-[var(--hw-ink-faint)]">
-                            {formatFileSize(entry.file.size)}
-                          </span>
-                        </div>
-                        {selectedFiles.length > 1 && pricingMode !== 'free' && !randomSamplingEnabled && (
-                          <label
-                            className="inline-flex items-center gap-1.5 text-sm font-medium text-[var(--hw-ink-muted)] cursor-pointer shrink-0"
-                            title="Let buyers verify and open this file as a free preview before paying"
-                          >
-                            <input
-                              type="checkbox"
-                              checked={entry.provableSample}
-                              onChange={(e) => {
-                                const checked = e.target.checked;
-                                setSelectedFiles((prev) =>
-                                  prev.map((item, i) =>
-                                    i === idx ? { ...item, provableSample: checked } : item,
-                                  ),
-                                );
-                              }}
-                              className="rounded border-[var(--hw-border-strong)] accent-[var(--hw-accent)]"
-                            />
-                            Free verified preview
-                          </label>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setSelectedFiles((prev) => prev.filter((_, i) => i !== idx))
-                          }
-                          className="self-end sm:self-center text-[var(--hw-ink-faint)] hover:text-[var(--hw-warning)] cursor-pointer"
-                          aria-label={`Remove ${entry.file.name}`}
+                  <div className="divide-y divide-[var(--hw-border)] rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)]">
+                    {selectedFiles.map((entry, idx) => {
+                      const compat = getFileCompat(entry.file);
+                      return (
+                        <div
+                          key={`${entry.file.name}-${idx}`}
+                          className="flex flex-col gap-1 px-4 py-3"
                         >
-                          <X className="h-4 w-4" />
-                        </button>
-                      </div>
-                    ))}
+                          <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+                            <div className="min-w-0 flex-1 flex flex-wrap items-center justify-between gap-2">
+                              <span className="truncate font-mono-code text-sm text-[var(--hw-ink-muted)]">
+                                {entry.file.name}
+                              </span>
+                              <div className="flex items-center gap-2 shrink-0">
+                                {pricingMode !== 'free' &&
+                                  randomSamplingEnabled &&
+                                  !entry.provableSample &&
+                                  !compat.compatible && (
+                                    <span className="rounded-full px-2 py-0.5 text-[11px] font-medium border border-[var(--hw-warning)]/35 bg-[var(--hw-warning)]/10 text-[var(--hw-warning)]">
+                                      Not compatible
+                                    </span>
+                                  )}
+                                <span className="font-mono-code text-sm text-[var(--hw-ink-faint)]">
+                                  {formatFileSize(entry.file.size)}
+                                </span>
+                              </div>
+                            </div>
+                            {selectedFiles.length > 1 && pricingMode !== 'free' && (
+                              <label
+                                className="inline-flex items-center gap-1.5 text-sm font-medium text-[var(--hw-ink-muted)] cursor-pointer shrink-0"
+                                title="Publish this whole file for free as a preview"
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={entry.provableSample}
+                                  onChange={(e) => {
+                                    const checked = e.target.checked;
+                                    setSelectedFiles((prev) =>
+                                      prev.map((item, i) =>
+                                        i === idx ? { ...item, provableSample: checked } : item,
+                                      ),
+                                    );
+                                  }}
+                                  className="rounded border-[var(--hw-border-strong)] accent-[var(--hw-accent)]"
+                                />
+                                Free preview
+                              </label>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setSelectedFiles((prev) => prev.filter((_, i) => i !== idx))
+                              }
+                              className="self-end sm:self-center text-[var(--hw-ink-faint)] hover:text-[var(--hw-warning)] cursor-pointer"
+                              aria-label={`Remove ${entry.file.name}`}
+                            >
+                              <X className="h-4 w-4" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
                   <p className="text-sm text-[var(--hw-ink-faint)]">
                     {pricingMode === 'free'
                       ? 'Anyone can download these files for free.'
-                      : 'Encrypted in your browser. Buyers pay once and can download each format separately.'}
+                      : 'Encrypted in your browser. Buyers pay once and receive every file in full.'}
                   </p>
                 </div>
               )}
 
-              {randomSamplingSupported && (
-                <div className="rounded-2xl border border-[var(--hw-verified)]/30 bg-[var(--hw-verified-soft)]/20 p-5 space-y-4">
-                  <label className="flex items-start gap-3 cursor-pointer">
+              {pricingMode !== 'free' && (
+                <div className="space-y-5 border-t border-[var(--hw-border)] pt-5">
+                  <label
+                    className={`flex items-start gap-3 ${
+                      randomSamplingSupported ? 'cursor-pointer' : 'opacity-70 cursor-not-allowed'
+                    }`}
+                  >
                     <input
                       type="checkbox"
                       checked={randomSamplingEnabled}
+                      disabled={!randomSamplingSupported}
                       onChange={(event) => setRandomSamplingEnabled(event.target.checked)}
                       className="mt-0.5 rounded border-[var(--hw-border-strong)] accent-[var(--hw-accent)]"
                     />
                     <span className="space-y-1">
                       <span className="flex items-center gap-2 text-sm font-semibold text-[var(--hw-ink)]">
                         <Shuffle className="h-4 w-4 text-[var(--hw-verified)]" />
-                        Random free previews
+                        Random free samples
                       </span>
                       <span className="block text-sm leading-relaxed text-[var(--hw-ink-muted)]">
-                        A confirmed Bitcoin Cash block chooses slices across your files for buyers to inspect before paying, so previews cannot be cherry-picked. Text and images preview inline; other formats are revealed as verifiable binary slices.
+                        Share random partial previews chosen by the confirmed BCH block—whole files are never revealed.
                       </span>
                     </span>
                   </label>
+
+                  {selectedFiles.length > 0 && !randomSamplingSupported && (
+                    <p className="text-sm text-[var(--hw-warning)]">
+                      None of your files can be partially sampled. Add an audio, video, image, PDF, EPUB, CBZ, or text file to turn this on.
+                    </p>
+                  )}
+
+                  {selectedFiles.length > 0 &&
+                    randomSamplingSupported &&
+                    incompatibleSelectedFiles.length > 0 && (
+                      <p className="text-sm text-[var(--hw-ink-faint)]">
+                        {incompatibleSelectedFiles.length === 1 ? '1 file is' : `${incompatibleSelectedFiles.length} files are`}{' '}
+                        skipped for sampling and only delivered on purchase.
+                      </p>
+                    )}
+
                   {randomSamplingEnabled && (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pl-7">
-                      <label className="text-sm text-[var(--hw-ink-muted)]">
-                        Random samples (1–15)
+                    <div className="max-w-xs space-y-1.5">
+                      <label className="block text-sm text-[var(--hw-ink-muted)]">
+                        Number of samples
                         <input
                           type="number"
                           min={1}
-                          max={15}
+                          max={sampleGuidance.maxSafe}
                           value={randomSampleCount}
-                          onChange={(event) => setRandomSampleCount(Math.max(1, Math.min(15, Number(event.target.value))))}
+                          onChange={(event) => {
+                            const next = Number(event.target.value);
+                            if (!Number.isFinite(next)) return;
+                            setSampleCountManuallyEdited(true);
+                            setRandomSampleCount(
+                              Math.max(1, Math.min(sampleGuidance.maxSafe, Math.floor(next))),
+                            );
+                          }}
                           className="mt-1.5 w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-3.5 py-2 text-sm text-[var(--hw-ink)]"
                         />
                       </label>
-                      <label className="text-sm text-[var(--hw-ink-muted)]">
-                        Sample from first (%)
-                        <input
-                          type="number"
-                          min={10}
-                          max={100}
-                          value={spoilerWindowPercent}
-                          onChange={(event) => setSpoilerWindowPercent(Math.max(10, Math.min(100, Number(event.target.value))))}
-                          className="mt-1.5 w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-3.5 py-2 text-sm text-[var(--hw-ink)]"
-                        />
-                      </label>
-                      <p className="sm:col-span-2 text-sm text-[var(--hw-ink-faint)]">
-                        Use 100% to include the whole package, or a lower amount to avoid spoilers. Keep the Seller Dashboard open after publishing to finish the previews.
-                      </p>
+                      {eligibleForRandomFiles.length > 0 && (
+                        <p className="text-xs text-[var(--hw-ink-faint)]">
+                          Suggested: {sampleGuidance.suggestedCount}
+                          {sampleGuidance.maxSafe > 1 ? ` · max ${sampleGuidance.maxSafe}` : ''}
+                          {sampleCountManuallyEdited &&
+                            randomSampleCount !== sampleGuidance.suggestedCount && (
+                              <>
+                                {' · '}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSampleCountManuallyEdited(false);
+                                    setRandomSampleCount(sampleGuidance.suggestedCount);
+                                  }}
+                                  className="text-[var(--hw-accent)] hover:underline cursor-pointer"
+                                >
+                                  Use suggested
+                                </button>
+                              </>
+                            )}
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  {randomSamplingEnabled && (
+                    <div>
+                      <RandomSamplingGuideAndPreview
+                        enabled={randomSamplingEnabled}
+                        files={eligibleForRandomFiles.length > 0 ? selectedFiles : []}
+                        sampleCount={randomSampleCount}
+                        onPackageAnalyzed={(analysis) => {
+                          setExactSampleAnalysis(analysis);
+                          if (!sampleCountManuallyEdited) {
+                            setRandomSampleCount(analysis.suggestedCount);
+                          } else {
+                            setRandomSampleCount((prev) =>
+                              Math.max(1, Math.min(analysis.maxSafe, prev)),
+                            );
+                          }
+                        }}
+                      />
                     </div>
                   )}
                 </div>
@@ -1230,6 +1654,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
             hasDevWallet={hasDevWallet}
             liveMode={liveMode}
             onOpenWalletConnect={onOpenWalletConnect}
+            onReviewTransaction={() => void runPublishFlow('review')}
             walletConfirmationPending={walletConfirmationPending}
             publishError={publishError}
             working={working}
@@ -1237,6 +1662,24 @@ export const PublishPage: React.FC<PublishPageProps> = ({
             encryptionProgress={encryptionProgress}
           />
         </form>
+      )}
+
+      {showAnchorReview && pendingAnchorReview && (
+        <TransactionBreakdown
+          review={pendingAnchorReview.preparedTx.review}
+          confirmLabel={
+            walletConfirmationPending && connectedWallet
+              ? `Confirm in ${connectedWallet.walletName}…`
+              : connectedWallet
+                ? `Sign in ${connectedWallet.walletName}`
+                : 'Sign in wallet'
+          }
+          confirmBusy={working}
+          onConfirm={() => void handleConfirmPendingAnchor()}
+          onClose={() => {
+            if (!working) setShowAnchorReview(false);
+          }}
+        />
       )}
     </div>
   );

@@ -32,6 +32,7 @@ import {
   cancelPurchaseRequestLive,
   claimRefundLive,
   fetchEscrowStatusLive,
+  fetchEscrowUtxosLive,
   fetchPurchaseRequestLive,
   type LiveEscrowStatus,
   type LivePurchaseRequestStatus,
@@ -189,10 +190,27 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
         sellerPubkeyHex: swap.sellerPubKeyHex,
         hashLockHex: swap.hashLockHex,
         refundTimeoutBlocks: swap.refundTimeoutBlocks,
+        priceSats: swap.priceSats,
+        buyerChangePkhHex: swap.buyerChangePkhHex,
         refundAddress: effectiveRefundAddress,
-        fundTxId: swap.fundTxId,
+        fundTxId: swap.fundTxId ?? statusMap[swap.id]?.utxos[0]?.txid,
         requestId: swap.requestId ?? swap.orderId,
+        ...(swap.cancelTokenHex ? { cancelToken: swap.cancelTokenHex } : {}),
       });
+      // Check if additional UTXOs remain at this escrow before marking fully refunded.
+      const remaining = swap.escrowAddress
+        ? (await fetchEscrowUtxosLive(swap.escrowAddress).catch(() => [])).filter(
+            (u) => u.txid !== res.refundTxId,
+          )
+        : [];
+      if (remaining.length > 0) {
+        setNotice(
+          `Refund broadcast (${res.refundTxId})! ${remaining.length} more unspent output${remaining.length === 1 ? '' : 's'} remain at this escrow — check status and claim again once eligible.`,
+        );
+        void handleCheckStatus(swap);
+        void onRefreshLive();
+        return;
+      }
       upsertBuyerSwap({
         ...swap,
         status: 'refunded',
@@ -274,8 +292,28 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
     }
   };
 
-  const handleDelete = (id: string) => {
-    removeBuyerSwap(id);
+  const handleDelete = async (swap: StoredBuyerSwap) => {
+    setError(null);
+    if (swap.escrowAddress && swap.status !== 'refunded' && swap.status !== 'unlocked') {
+      try {
+        const liveUtxos = await fetchEscrowUtxosLive(swap.escrowAddress);
+        if (liveUtxos.length > 0) {
+          const totalBch = Number(
+            (liveUtxos.reduce((sum, u) => sum + u.satoshis, 0) / 1e8).toFixed(8),
+          );
+          setError(
+            `Cannot delete "${swap.listingTitle}": ${totalBch} BCH is still unspent at ${swap.escrowAddress}. Claim your refund first so you don't lose the recovery key.`,
+          );
+          return;
+        }
+      } catch {
+        setError(
+          `Could not verify whether "${swap.listingTitle}" has unspent BCH on-chain. Save a receipt or check status before deleting.`,
+        );
+        return;
+      }
+    }
+    removeBuyerSwap(swap.id);
     reloadVault();
   };
 
@@ -527,7 +565,20 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
             <div className="space-y-4">
               {vault.swaps.map((swap) => {
                 const st = statusMap[swap.id];
-                const isRefundCandidate = isEscrowLockedSwap(swap) && Boolean(swap.fundTxId);
+                const hasEscrowKeys = Boolean(
+                  swap.escrowAddress &&
+                    swap.buyerPrivKeyHex &&
+                    swap.sellerPubKeyHex &&
+                    swap.hashLockHex &&
+                    swap.status !== 'refunded' &&
+                    swap.status !== 'unlocked',
+                );
+                const isRefundCandidate =
+                  hasEscrowKeys &&
+                  (isEscrowLockedSwap(swap) ||
+                    Boolean(swap.fundTxId) ||
+                    Boolean(st && st.utxos.length > 0));
+                const unspentSats = st?.utxos.reduce((sum, u) => sum + u.satoshis, 0) ?? 0;
                 return (
                   <div
                     key={swap.id}
@@ -576,9 +627,9 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
                           Save receipt
                         </button>
                         <button
-                          onClick={() => handleDelete(swap.id)}
+                          onClick={() => void handleDelete(swap)}
                           className="rounded-xl p-2 border border-[var(--hw-border)] bg-[var(--hw-bg)] text-[var(--hw-ink-muted)] hover:text-[var(--hw-warning)] cursor-pointer"
-                          title="Remove from browser list (export recovery key first if funded!)"
+                          title="Remove from browser list (checks on-chain for unspent BCH first)"
                         >
                           <Trash2 className="h-4 w-4" />
                         </button>
@@ -601,6 +652,9 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
                     {st && (
                       <div className="flex flex-wrap items-center justify-between gap-2 font-mono-code text-sm text-[var(--hw-ink-muted)] px-1">
                         <span>
+                          {unspentSats > 0
+                            ? `Unspent: ${Number((unspentSats / 1e8).toFixed(8))} BCH · `
+                            : ''}
                           Confirmations: {st.confirmations} / {swap.refundTimeoutBlocks} blocks
                         </span>
                         <span
@@ -614,14 +668,16 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
                         >
                           {st.spent
                             ? 'Escrow spent on-chain'
-                            : st.canRefund
-                              ? 'CSV timeout elapsed — network check on refund'
-                              : `${st.blocksRemaining} blocks until refund`}
+                            : unspentSats === 0
+                              ? 'No funds locked at this escrow'
+                              : st.canRefund
+                                ? 'CSV timeout elapsed — ready to refund'
+                                : `${st.blocksRemaining} blocks until refund`}
                         </span>
                       </div>
                     )}
 
-                    {isRefundCandidate && (
+                    {(hasEscrowKeys || isRefundCandidate) && (
                       <div className="flex flex-wrap items-center gap-2.5 pt-1">
                         <button
                           onClick={() => void handleCheckStatus(swap)}
@@ -635,16 +691,18 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
                           )}
                           Check On-Chain Status
                         </button>
-                        <button
-                          onClick={() => void handleClaimRefund(swap)}
-                          disabled={refundBusyId === swap.id || (st ? !st.canRefund : false)}
-                          className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-sm font-semibold border border-[var(--hw-warning)]/40 bg-[var(--hw-warning-soft)] text-[var(--hw-warning)] hover:opacity-90 disabled:opacity-50 cursor-pointer"
-                        >
-                          <RotateCcw className="h-3.5 w-3.5" />
-                          {refundBusyId === swap.id
-                            ? 'Signing & Broadcasting Refund…'
-                            : 'Claim Unilateral Refund'}
-                        </button>
+                        {isRefundCandidate && (
+                          <button
+                            onClick={() => void handleClaimRefund(swap)}
+                            disabled={refundBusyId === swap.id || (st ? !st.canRefund : false)}
+                            className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-sm font-semibold border border-[var(--hw-warning)]/40 bg-[var(--hw-warning-soft)] text-[var(--hw-warning)] hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                          >
+                            <RotateCcw className="h-3.5 w-3.5" />
+                            {refundBusyId === swap.id
+                              ? 'Signing & Broadcasting Refund…'
+                              : 'Claim Unilateral Refund'}
+                          </button>
+                        )}
                       </div>
                     )}
                   </div>

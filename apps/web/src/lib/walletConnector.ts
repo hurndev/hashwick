@@ -9,8 +9,11 @@ import {
   buildUnsignedAnchorWcTx,
   buildUnsignedFundWcTx,
   computeTxId,
+  hashUnsignedWcTransaction,
   pubkeyToCashAddress,
+  verifyAndDecodeUnsignedWcTx,
   type BrowserBchNetwork,
+  type BrowserEscrowParams,
   type BrowserUtxo,
 } from '@hashwick/contracts/browser';
 import { binToHex, hexToBin, stringify as libauthStringify } from '@bitauth/libauth';
@@ -29,6 +32,8 @@ export interface ConnectedWalletState {
 }
 
 export interface WalletTransactionReview {
+  /** SHA-256 of the exact serialized unsigned BCH transaction being sent to the wallet. */
+  unsignedTxHash: string;
   inputs: Array<{
     txid: string;
     vout: number;
@@ -41,18 +46,24 @@ export interface WalletTransactionReview {
     description: string;
     satoshis: number;
     address?: string;
+    dataDetail?: string;
   }>;
   feeSats: number;
   contract?: {
     name: string;
     summary: string;
     rules: string[];
+    /** Exact CashScript source embedded in the compiled artifact verified against the P2SH32 output. */
+    source: string;
+    /** Double-SHA256 P2SH32 script hash verified byte-for-byte against the output locking bytecode. */
+    scriptHashHex: string;
   };
 }
 
 export interface PreparedWalletTransaction {
   wcTx: ReturnType<typeof buildUnsignedFundWcTx>;
   inputPaths: [number, PathName, number][];
+  unsignedTxHash: string;
   review: WalletTransactionReview;
 }
 
@@ -370,8 +381,11 @@ class BchWalletConnector {
       metadata: {
         name: 'Hashwick',
         description: 'Peer-to-peer digital goods marketplace on Bitcoin Cash',
-        url: window.location.origin,
-        icons: [],
+        url: typeof window !== 'undefined' ? window.location.origin : 'https://hashwick.org',
+        icons:
+          typeof window !== 'undefined'
+            ? [`${window.location.origin}/hashwick-mark.svg`]
+            : ['https://hashwick.org/hashwick-mark.svg'],
       },
     });
 
@@ -656,6 +670,8 @@ class BchWalletConnector {
     amountSats: number;
     listingTitle: string;
     refundTimeoutBlocks: number;
+    /** Full escrow contract parameters used to cryptographically verify the P2SH32 output. */
+    escrowParams?: BrowserEscrowParams;
   }): Promise<PreparedWalletTransaction> {
     let utxos: Awaited<ReturnType<BchWalletConnector['resolveWalletUtxos']>>['utxos'];
     let changeAddress: string;
@@ -673,12 +689,12 @@ class BchWalletConnector {
     let wcTx: ReturnType<typeof buildUnsignedFundWcTx>;
     try {
       wcTx = buildUnsignedFundWcTx({
-      walletAddress: changeAddress,
-      walletUtxos: utxos,
-      escrowAddress: params.escrowAddress,
-      amountSats: params.amountSats,
-      listingTitle: params.listingTitle,
-    });
+        walletAddress: changeAddress,
+        walletUtxos: utxos,
+        escrowAddress: params.escrowAddress,
+        amountSats: params.amountSats,
+        listingTitle: params.listingTitle,
+      });
     } catch (err) {
       const friendly = friendlyWalletError(err, 'preparing the escrow payment');
       throw new Error(
@@ -688,65 +704,73 @@ class BchWalletConnector {
       );
     }
 
+    const network = this.state?.network ?? 'chipnet';
+    const verified = verifyAndDecodeUnsignedWcTx(wcTx, {
+      network,
+      escrowParams: params.escrowParams ? { ...params.escrowParams, network } : undefined,
+    });
+
     const inputPaths: [number, PathName, number][] = wcTx.transaction.inputs.map((inp, i) => {
       const txidHex = binToHex(inp.outpointTransactionHash);
       const match = utxos.find((u) => u.txid === txidHex && u.vout === inp.outpointIndex);
       return [i, match?.pathName ?? 'receive', match?.pathIndex ?? 0];
     });
 
-    const inputs = wcTx.sourceOutputs.map((source, index) => {
-      const txid = binToHex(wcTx.transaction.inputs[index].outpointTransactionHash);
-      const match = utxos.find(
-        (utxo) => utxo.txid === txid && utxo.vout === source.outpointIndex,
-      );
-      return {
-        txid,
-        vout: source.outpointIndex,
-        satoshis: Number(source.valueSatoshis),
-        address: match?.address ?? changeAddress,
-      };
-    });
-    const totalOutputSats = wcTx.transaction.outputs.reduce(
-      (total, output) => total + Number(output.valueSatoshis),
-      0,
-    );
-    const totalInputSats = inputs.reduce((total, input) => total + input.satoshis, 0);
+    const escrowOutIndex = verified.verifiedContract?.outputIndex ?? 0;
     const review: WalletTransactionReview = {
-      inputs,
-      outputs: wcTx.transaction.outputs.map((output, index) =>
-        index === 0
+      unsignedTxHash: verified.unsignedTxHash,
+      inputs: verified.inputs.map((inp) => ({
+        txid: inp.txid,
+        vout: inp.vout,
+        satoshis: inp.satoshis,
+        address: inp.address ?? changeAddress,
+      })),
+      outputs: verified.outputs.map((output) =>
+        output.index === escrowOutIndex
           ? {
               kind: 'escrow',
-              label: 'HashLockEscrow',
+              label: verified.verifiedContract?.contractName ?? 'HashLockEscrow',
               description: 'Locked until the seller claims it or your refund becomes available',
-              satoshis: Number(output.valueSatoshis),
-              address: params.escrowAddress,
+              satoshis: output.satoshis,
+              address: output.address ?? undefined,
             }
           : {
               kind: 'change',
               label: 'Change back to you',
               description: 'Unspent BCH returned to your wallet',
-              satoshis: Number(output.valueSatoshis),
-              address: changeAddress,
+              satoshis: output.satoshis,
+              address: output.address ?? undefined,
             },
       ),
-      feeSats: totalInputSats - totalOutputSats,
-      contract: {
-        name: 'HashLockEscrow',
-        summary: `This locks ${(params.amountSats / 1e8).toFixed(8).replace(/\.?0+$/, '')} BCH for “${params.listingTitle}”; it is not sent directly to the seller.`,
-        rules: [
-          'The seller can claim the BCH only by revealing the secret that unlocks your download.',
-          `If the seller does not claim it, you can recover your BCH after ${params.refundTimeoutBlocks} blocks.`,
-        ],
-      },
+      feeSats: verified.feeSats,
+      ...(verified.verifiedContract
+        ? {
+            contract: {
+              name: verified.verifiedContract.contractName,
+              summary: `This locks ${(verified.outputs[escrowOutIndex].satoshis / 1e8).toFixed(8).replace(/\.?0+$/, '')} BCH for “${params.listingTitle}”; it is not sent directly to the seller.`,
+              rules: [
+                'The seller can claim the BCH only by revealing the secret that unlocks your download, and the contract enforces the agreed price and returns any overpayment to your change address.',
+                `If the seller does not claim it, you can recover 100% of your BCH after ${params.refundTimeoutBlocks} blocks.`,
+              ],
+              source: verified.verifiedContract.source,
+              scriptHashHex: verified.verifiedContract.scriptHashHex,
+            },
+          }
+        : {}),
     };
-    return { wcTx, inputPaths, review };
+    return { wcTx, inputPaths, unsignedTxHash: verified.unsignedTxHash, review };
   }
 
   async signPreparedWalletTransaction(
     prepared: PreparedWalletTransaction,
     onSigned?: () => void,
   ): Promise<{ txid: string; signedTransaction: string }> {
+    const liveHash = hashUnsignedWcTransaction(prepared.wcTx);
+    if (liveHash !== prepared.unsignedTxHash) {
+      throw new Error(
+        'Unsigned transaction changed after review and was blocked before signing. Please review again.',
+      );
+    }
     return this.signAndBroadcastWcTx(prepared.wcTx, prepared.inputPaths, onSigned);
   }
 
@@ -809,14 +833,14 @@ class BchWalletConnector {
     return this.signAndBroadcastWcTx(wcTx, inputPaths);
   }
 
-  /** Seller Publish: sign & broadcast `OP_RETURN "HWK1"` anchor + storefront fee from connected BCH wallet. */
-  async anchorListingWithConnectedWallet(params: {
+  /** Prepare an `OP_RETURN "HWK1"` listing anchor (+ optional storefront fee) with a verified breakdown. */
+  async prepareAnchorWithConnectedWallet(params: {
     creatorIdPrefixHex: string;
     listingSha256Hex: string;
     listingTitle: string;
     storefrontFeeAddress?: string | null;
     storefrontFeeSats?: number;
-  }): Promise<{ txid: string; signedTransaction: string }> {
+  }): Promise<PreparedWalletTransaction> {
     let utxos: Awaited<ReturnType<BchWalletConnector['resolveWalletUtxos']>>['utxos'];
     let changeAddress: string;
     try {
@@ -850,13 +874,80 @@ class BchWalletConnector {
       );
     }
 
+    const network = this.state?.network ?? 'chipnet';
+    const verified = verifyAndDecodeUnsignedWcTx(wcTx, {
+      network,
+      expectedAnchor: {
+        creatorIdPrefixHex: params.creatorIdPrefixHex,
+        listingSha256Hex: params.listingSha256Hex,
+      },
+    });
+
     const inputPaths: [number, PathName, number][] = wcTx.transaction.inputs.map((inp, i) => {
       const txidHex = binToHex(inp.outpointTransactionHash);
       const match = utxos.find((u) => u.txid === txidHex && u.vout === inp.outpointIndex);
       return [i, match?.pathName ?? 'receive', match?.pathIndex ?? 0];
     });
 
-    return this.signAndBroadcastWcTx(wcTx, inputPaths);
+    const feeAddressNorm = params.storefrontFeeAddress?.toLowerCase() ?? null;
+    const review: WalletTransactionReview = {
+      unsignedTxHash: verified.unsignedTxHash,
+      inputs: verified.inputs.map((inp) => ({
+        txid: inp.txid,
+        vout: inp.vout,
+        satoshis: inp.satoshis,
+        address: inp.address ?? changeAddress,
+      })),
+      outputs: verified.outputs.map((output) => {
+        if (output.opReturn) {
+          const a = output.opReturn.anchor;
+          return {
+            kind: 'data',
+            label: 'On-chain listing anchor (OP_RETURN)',
+            description: `Commits “${params.listingTitle}” to Bitcoin Cash (0 BCH spent)`,
+            satoshis: output.satoshis,
+            dataDetail: a
+              ? `${a.magic} · listing ${a.listingSha256Hex.slice(0, 12)}…${a.listingSha256Hex.slice(-8)}`
+              : output.opReturn.rawHex,
+          };
+        }
+        const isStorefrontFee =
+          Boolean(feeAddressNorm) &&
+          output.address?.toLowerCase() === feeAddressNorm &&
+          output.address?.toLowerCase() !== changeAddress.toLowerCase();
+        if (isStorefrontFee) {
+          return {
+            kind: 'fee',
+            label: 'Storefront submission fee',
+            description: 'One-time anti-spam listing fee paid to the storefront operator',
+            satoshis: output.satoshis,
+            address: output.address ?? undefined,
+          };
+        }
+        return {
+          kind: 'change',
+          label: 'Change back to you',
+          description: 'Unspent BCH returned to your wallet',
+          satoshis: output.satoshis,
+          address: output.address ?? undefined,
+        };
+      }),
+      feeSats: verified.feeSats,
+    };
+
+    return { wcTx, inputPaths, unsignedTxHash: verified.unsignedTxHash, review };
+  }
+
+  /** Seller Publish: sign & broadcast `OP_RETURN "HWK1"` anchor + storefront fee from connected BCH wallet. */
+  async anchorListingWithConnectedWallet(params: {
+    creatorIdPrefixHex: string;
+    listingSha256Hex: string;
+    listingTitle: string;
+    storefrontFeeAddress?: string | null;
+    storefrontFeeSats?: number;
+  }): Promise<{ txid: string; signedTransaction: string }> {
+    const prepared = await this.prepareAnchorWithConnectedWallet(params);
+    return this.signPreparedWalletTransaction(prepared);
   }
 }
 

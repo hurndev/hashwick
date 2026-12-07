@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,6 +10,7 @@ import {
   deriveHdPublicNode,
   encodeHdPublicKey,
 } from '@bitauth/libauth';
+import { secp256k1 } from '@noble/curves/secp256k1';
 import {
   canonicalListingBytes,
   canonicalJson,
@@ -344,6 +346,18 @@ test('Phase 1.1 Privacy E2E: per-offer derived keys, watch-only xpub payouts, bl
     assert.ok(utxos1[0].satoshis > 24_000n);
 
     // 7. Dispute-only disclosure on ProofOfPurchaseReport
+    const reportCreatedAt = new Date().toISOString();
+    const reportDetails = 'Dispute-only disclosure test';
+    const reportPayload = `${listingBody.listingId}|${sale0.fundTxId}|0|wrong_content|${reportDetails}|${reportCreatedAt}`;
+    const reportSignatureHex = Buffer.from(
+      secp256k1
+        .sign(
+          createHash('sha256').update(reportPayload, 'utf8').digest(),
+          sale0.buyerEphemeral.privateKey,
+          { lowS: true },
+        )
+        .toCompactRawBytes(),
+    ).toString('hex');
     const baseReport: ProofOfPurchaseReport = {
       version: 1,
       listingId: listingBody.listingId,
@@ -351,9 +365,9 @@ test('Phase 1.1 Privacy E2E: per-offer derived keys, watch-only xpub payouts, bl
       escrowVout: 0,
       buyerBchPubkeyHex: sale0.buyerEphemeral.publicKeyHex,
       reason: 'wrong_content',
-      details: 'Dispute-only disclosure test',
-      createdAt: new Date().toISOString(),
-      buyerSignatureHex: 'aa'.repeat(64),
+      details: reportDetails,
+      createdAt: reportCreatedAt,
+      buyerSignatureHex: reportSignatureHex,
     };
 
     // Missing signedOffer -> rejected on privacy listing

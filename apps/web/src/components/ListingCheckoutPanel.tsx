@@ -1,8 +1,11 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
+  AlertTriangle,
   Bell,
+  Check,
   CheckCircle2,
   Clock,
+  Copy,
   Download,
   FileKey2,
   FileSearch,
@@ -52,6 +55,11 @@ export interface ListingCheckoutPanelProps {
   refundAfterLabel: string;
   manualRefundLabel: string;
   escrowAddressDisplay: string;
+  expectedAmountBch: number;
+  expectedAmountSats: number;
+  payNowBch: number;
+  underpaidUtxos: Array<{ txid: string; vout: number; satoshis: number }>;
+  canTopUpEscrow: boolean;
   instantFailureCopy: { title: string; body: string };
   instantFailureReason: InstantFailureReason;
   wasmError: string | null;
@@ -104,6 +112,40 @@ export interface ListingCheckoutPanelProps {
   onShareKeyWithModeratorChange?: (share: boolean) => void;
 }
 
+const CopyableBchAmount: React.FC<{ amountBch: number; emphasis?: 'normal' | 'warning' }> = ({
+  amountBch,
+  emphasis = 'normal',
+}) => {
+  const [copied, setCopied] = useState(false);
+  const amountText = String(amountBch);
+  const handleCopy = () => {
+    void navigator.clipboard?.writeText(amountText);
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1600);
+  };
+  return (
+    <button
+      type="button"
+      onClick={handleCopy}
+      title={`Click to copy ${amountText}`}
+      className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-mono-code font-bold border transition-colors cursor-pointer align-baseline ${
+        copied
+          ? 'border-[var(--hw-verified)]/50 bg-[var(--hw-verified-soft)] text-[var(--hw-verified)]'
+          : emphasis === 'warning'
+            ? 'border-[var(--hw-warning)]/40 bg-[var(--hw-bg)] text-[var(--hw-ink)] hover:border-[var(--hw-warning)]'
+            : 'border-[var(--hw-border-strong)] bg-[var(--hw-bg)] text-[var(--hw-ink)] hover:border-[var(--hw-accent)]'
+      }`}
+    >
+      <span>{amountText} BCH</span>
+      {copied ? (
+        <Check className="h-3 w-3 shrink-0" />
+      ) : (
+        <Copy className="h-3 w-3 shrink-0 opacity-70" />
+      )}
+    </button>
+  );
+};
+
 export const ListingCheckoutPanel: React.FC<ListingCheckoutPanelProps> = (props) => {
   const {
     listing,
@@ -116,6 +158,11 @@ export const ListingCheckoutPanel: React.FC<ListingCheckoutPanelProps> = (props)
     refundAfterLabel,
     manualRefundLabel,
     escrowAddressDisplay,
+    expectedAmountBch,
+    expectedAmountSats,
+    payNowBch,
+    underpaidUtxos,
+    canTopUpEscrow,
     instantFailureCopy,
     instantFailureReason,
     wasmError,
@@ -340,14 +387,19 @@ export const ListingCheckoutPanel: React.FC<ListingCheckoutPanelProps> = (props)
                   </div>
                 )}
 
-                {stage === 'funding' && (
+                {stage === 'funding' && (() => {
+                  const receivedSats = underpaidUtxos.reduce((sum, u) => sum + u.satoshis, 0);
+                  const receivedBch = Number((receivedSats / 1e8).toFixed(8));
+                  const remainingSats = Math.max(0, expectedAmountSats - receivedSats);
+                  const remainingBch = Number((remainingSats / 1e8).toFixed(8));
+                  return (
                   <div className="space-y-4 pt-1">
                     <div className="grid grid-cols-1 sm:grid-cols-12 gap-6 items-center">
                     <div className="sm:col-span-4 flex justify-center">
                       <QrCodeSvg
                         value={
                           liveSwap?.isOnChainChipnet
-                            ? `${escrowAddressDisplay}?amount=${listing.priceBch}`
+                            ? `${escrowAddressDisplay}?amount=${payNowBch}`
                             : escrowAddressDisplay
                         }
                         size={172}
@@ -365,15 +417,78 @@ export const ListingCheckoutPanel: React.FC<ListingCheckoutPanelProps> = (props)
                           {wasmError}
                         </div>
                       )}
-                      <p className="text-sm text-[var(--hw-ink-muted)] leading-relaxed">
-                        Send <strong className="text-[var(--hw-ink)]">{listing.priceBch} BCH</strong>{' '}
-                        from any wallet to this escrow address. If unclaimed, you can reclaim it
-                        unilaterally after{' '}
-                        <strong className="text-[var(--hw-ink)]">{refundAfterLabel}</strong>
-                        {purchaseMode === 'instant'
-                          ? ' from the funding confirmation — the exact 2-block Instant term is checked by the contract.'
-                          : '.'}
-                      </p>
+                      {underpaidUtxos.length > 0 ? (
+                        <div className="rounded-xl border border-[var(--hw-warning)]/40 bg-[var(--hw-warning-soft)] p-3.5 space-y-2.5 text-sm">
+                          <div className="flex items-start gap-2 font-semibold text-[var(--hw-warning)]">
+                            <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+                            <span>
+                              Received {receivedBch} BCH of {expectedAmountBch} BCH
+                            </span>
+                          </div>
+                          {canTopUpEscrow ? (
+                            <p className="text-[var(--hw-ink-muted)] leading-relaxed">
+                              Send the remaining{' '}
+                              <CopyableBchAmount amountBch={remainingBch} emphasis="warning" />{' '}
+                              to this same escrow address to complete your purchase right away (any
+                              surplus is automatically refunded on-chain). Or wait for the timeout
+                              below to reclaim your {receivedBch} BCH.
+                            </p>
+                          ) : (
+                            <p className="text-[var(--hw-ink-muted)] leading-relaxed">
+                              Maximum partial payments (4) reached for this escrow. Your{' '}
+                              <strong className="text-[var(--hw-ink)]">{receivedBch} BCH</strong> is
+                              safe—wait for the timeout below to reclaim it, then start a new
+                              purchase.
+                            </p>
+                          )}
+                          {escrowStatus && (
+                            <div className="flex flex-wrap items-center justify-between gap-2 font-mono-code text-xs text-[var(--hw-ink-muted)]">
+                              <span>
+                                Confirmations: {escrowStatus.confirmations} / {refundTimeoutBlocks} blocks
+                              </span>
+                              <span
+                                className={
+                                  escrowStatus.canRefund
+                                    ? 'text-[var(--hw-warning)] font-semibold'
+                                    : 'text-[var(--hw-ink-faint)]'
+                                }
+                              >
+                                {escrowStatus.canRefund
+                                  ? 'Refund window elapsed — ready to reclaim'
+                                  : `${escrowStatus.blocksRemaining} block${escrowStatus.blocksRemaining === 1 ? '' : 's'} until refund`}
+                              </span>
+                            </div>
+                          )}
+                          <div className="space-y-2 pt-0.5">
+                            <input
+                              type="text"
+                              value={refundAddressInput}
+                              onChange={(e) => onRefundAddressChange(e.target.value)}
+                              placeholder="Refund address (bchtest:q... or bitcoincash:q...)"
+                              className="w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-3 py-2 font-mono-code text-xs text-[var(--hw-ink)]"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => void onClaimRefund()}
+                              disabled={refundBusy || (escrowStatus ? !escrowStatus.canRefund : false)}
+                              className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-bold border border-[var(--hw-warning)]/40 bg-[var(--hw-bg)] text-[var(--hw-warning)] hover:border-[var(--hw-warning)] disabled:opacity-50 cursor-pointer"
+                            >
+                              <RotateCcw className="h-3.5 w-3.5" />
+                              {refundBusy
+                                ? 'Signing & Refunding…'
+                                : escrowStatus?.canRefund
+                                  ? `Reclaim ${receivedBch} BCH`
+                                  : `Reclaim after ${escrowStatus?.blocksRemaining ?? refundTimeoutBlocks} blocks`}
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <p className="text-sm text-[var(--hw-ink-muted)] leading-relaxed">
+                          Send <CopyableBchAmount amountBch={expectedAmountBch} /> to this escrow
+                          address. If unclaimed, you can refund after{' '}
+                          <strong className="text-[var(--hw-ink)]">{refundAfterLabel}</strong>.
+                        </p>
+                      )}
                       <CopyableHash
                         variant="box"
                         value={escrowAddressDisplay}
@@ -417,7 +532,9 @@ export const ListingCheckoutPanel: React.FC<ListingCheckoutPanelProps> = (props)
                                   ? paymentPhase === 'submitting'
                                     ? 'Submitting payment…'
                                     : `Confirm in ${connectedWallet.walletName}…`
-                                  : `Pay with ${connectedWallet.walletName}`}
+                                  : canTopUpEscrow
+                                    ? `Send remaining (${payNowBch} BCH) with ${connectedWallet.walletName}`
+                                    : `Pay with ${connectedWallet.walletName}`}
                               </button>
                               {pendingBroadcast && (
                                 <button
@@ -444,7 +561,9 @@ export const ListingCheckoutPanel: React.FC<ListingCheckoutPanelProps> = (props)
                               >
                                 {payingBusy
                                   ? 'Sending from Dev Wallet…'
-                                  : `Pay from Dev Wallet (${listing.priceBch} BCH)`}
+                                  : canTopUpEscrow
+                                    ? `Send remaining (${payNowBch} BCH)`
+                                    : `Pay from Dev Wallet (${payNowBch} BCH)`}
                               </button>
                             )}
                           </>
@@ -478,10 +597,28 @@ export const ListingCheckoutPanel: React.FC<ListingCheckoutPanelProps> = (props)
                       <TransactionBreakdown
                         review={transactionReview}
                         onClose={() => onCloseTransactionReview()}
+                        onConfirm={
+                          connectedWallet
+                            ? () => void onFundWithConnectedWallet()
+                            : undefined
+                        }
+                        confirmLabel={
+                          connectedWallet
+                            ? payingBusy
+                              ? paymentPhase === 'submitting'
+                                ? 'Submitting payment…'
+                                : `Confirm in ${connectedWallet.walletName}…`
+                              : canTopUpEscrow
+                                ? `Send remaining (${payNowBch} BCH) in ${connectedWallet.walletName}`
+                                : `Pay with ${connectedWallet.walletName}`
+                            : undefined
+                        }
+                        confirmBusy={payingBusy}
                       />
                     )}
                   </div>
-                )}
+                  );
+                })()}
 
                 {stage === 'waiting_confirm' && (
                   <div className="py-2 space-y-3.5">
@@ -641,7 +778,7 @@ export const ListingCheckoutPanel: React.FC<ListingCheckoutPanelProps> = (props)
                       </code>{' '}
                       timelock elapsed, your client broadcast the unilateral BIP68 CSV refund
                       transaction returning{' '}
-                      <strong className="text-[var(--hw-ink)]">{listing.priceBch} BCH</strong>.
+                      <strong className="text-[var(--hw-ink)]">{expectedAmountBch} BCH</strong>.
                     </p>
                     {liveSwap?.refundTxId && (
                       <CopyableHash

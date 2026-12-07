@@ -26,6 +26,7 @@ describe('canTransitionCheckout', () => {
   it('allows explicit retry and refund paths', () => {
     expect(canTransitionCheckout('offer-expired', 'negotiating')).toBe(true);
     expect(canTransitionCheckout('unlocked', 'negotiating')).toBe(true);
+    expect(canTransitionCheckout('funding', 'refunded')).toBe(true);
     expect(canTransitionCheckout('settling', 'refunded')).toBe(true);
     expect(canTransitionCheckout('refunded', 'browse')).toBe(true);
   });

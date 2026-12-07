@@ -58,7 +58,7 @@ export const AboutPage: React.FC<AboutPageProps> = ({
           <Zap className="h-5 w-5 text-[var(--hw-accent)]" />
           <h2 className="text-base font-bold text-[var(--hw-ink)]">0% Sales Cut</h2>
           <p className="text-sm leading-relaxed text-[var(--hw-ink-muted)]">
-            Payments go straight from the buyer&apos;s escrow to the creator&apos;s cold wallet.
+            Payments go straight from the buyer&apos;s escrow to the creator&apos;s wallet.
           </p>
         </div>
 
@@ -66,8 +66,8 @@ export const AboutPage: React.FC<AboutPageProps> = ({
           <Radio className="h-5 w-5 text-[var(--hw-accent)]" />
           <h2 className="text-base font-bold text-[var(--hw-ink)]">Instant or Manual</h2>
           <p className="text-sm leading-relaxed text-[var(--hw-ink-muted)]">
-            Approve orders manually whenever you open the app, or run a lightweight server for
-            automatic instant delivery while online.
+            Approve orders manually whenever you open the app, or keep your seller dashboard or a
+            lightweight server online for automatic instant delivery.
           </p>
         </div>
 
@@ -105,7 +105,7 @@ export const AboutPage: React.FC<AboutPageProps> = ({
               icon: KeyRound,
               step: '3',
               title: 'Atomic swap on Bitcoin Cash',
-              body: 'After verifying the proof and downloading the encrypted file, you lock BCH into a temporary escrow contract. To collect payment, the seller reveals the secret preimage on-chain—immediately decrypting your file locally.',
+              body: 'After verifying the proof, you lock BCH into a temporary escrow contract. To collect payment, the seller reveals the secret preimage on-chain—your browser then downloads the encrypted files, verifies their hashes, and decrypts them locally.',
             },
             {
               icon: RotateCcw,
@@ -141,25 +141,20 @@ export const AboutPage: React.FC<AboutPageProps> = ({
           <div className="space-y-1.5">
             <h2 className="text-lg font-bold text-[var(--hw-ink)]">Know what you&apos;re buying before you pay</h2>
             <p className="text-sm leading-relaxed text-[var(--hw-ink-muted)]">
-              Hashwick can randomly sample the actual files for sale: pages from a book, panels from a comic, text from a document, or slices of any other file type—including multi-file releases. A confirmed Bitcoin Cash block hash makes the selection, so the seller cannot showcase only the best parts.
+              Hashwick can randomly sample the actual files for sale—audio and video clips, masked image bands, book or comic pages, and text excerpts—including across multi-file releases. A confirmed Bitcoin Cash block hash makes the selection, so the seller cannot showcase only the best parts.
             </p>
           </div>
         </div>
         <p className="text-sm leading-relaxed text-[var(--hw-ink-muted)]">
-          Your browser verifies that every sample belongs to the exact package for sale. Text and images preview inline; other formats arrive as verifiable slices you can save and inspect. You get a more representative preview with less need to trust the seller.
+          Your browser verifies that every random sample and free preview belongs to the exact package for sale and displays it inline—never revealing a whole file—so you get a more representative preview with less need to trust the seller.
         </p>
       </section>
 
       {/* Practical answers for first-time users and protocol-savvy readers. */}
       <section className="space-y-5">
-        <div className="space-y-2">
-          <h2 className="font-wordmark text-xl font-bold tracking-[-0.02em] text-[var(--hw-ink)]">
-            Common questions
-          </h2>
-          <p className="text-sm leading-relaxed text-[var(--hw-ink-muted)]">
-            The short answers about buying, selling, custody, and the cryptography underneath.
-          </p>
-        </div>
+        <h2 className="font-wordmark text-xl font-bold tracking-[-0.02em] text-[var(--hw-ink)]">
+          Common questions
+        </h2>
         <div className="overflow-hidden rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)]">
           {[
             {
@@ -170,7 +165,7 @@ export const AboutPage: React.FC<AboutPageProps> = ({
             {
               question: 'Does Hashwick guarantee the file contains what is advertised?',
               answer:
-                'No cryptographic swap can judge artistic quality or inspect arbitrary contents before decryption, so you still look to creator reputation, verified domains, previews, and signed buyer defect reports for the file itself. What Hashwick guarantees is that every buyer receives the exact same key to the exact same committed file, so a seller cannot selectively scam individual buyers, serve a tampered copy to one person, or take payment without delivering.',
+                'No cryptographic swap can judge artistic quality or inspect arbitrary contents before decryption, so you still look to creator reputation, verified domains, free previews, random samples, and signed buyer defect reports for the file itself. What Hashwick guarantees is that every buyer receives the exact same key to the exact same committed file, so a seller cannot selectively scam individual buyers, serve a tampered copy to one person, or take payment without delivering.',
             },
             {
               question: 'Do I need an account?',
@@ -232,11 +227,11 @@ export const AboutPage: React.FC<AboutPageProps> = ({
               key={item.question}
               className={`group ${index > 0 ? 'border-t border-[var(--hw-border)]' : ''} ${index === items.length - 1 ? '' : ''}`}
             >
-              <summary className="flex cursor-pointer list-none items-center justify-between gap-4 px-5 py-4 text-sm sm:text-base font-semibold text-[var(--hw-ink)] hover:bg-[var(--hw-surface-subtle)]/55 transition-colors [&::-webkit-details-marker]:hidden">
+              <summary className="flex cursor-pointer list-none items-center justify-between gap-4 px-5 py-4 text-base font-semibold text-[var(--hw-ink)] hover:bg-[var(--hw-surface-subtle)]/55 transition-colors [&::-webkit-details-marker]:hidden">
                 {item.question}
                 <ChevronDown className="h-4 w-4 shrink-0 text-[var(--hw-ink-faint)] transition-transform group-open:rotate-180" />
               </summary>
-              <p className="px-5 pb-5 pr-12 text-sm leading-relaxed text-[var(--hw-ink-muted)]">
+              <p className="px-5 pt-2.5 pb-6 pr-12 text-[15px] leading-relaxed text-[var(--hw-ink-muted)]">
                 {item.answer}
               </p>
             </details>

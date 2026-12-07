@@ -41,9 +41,9 @@ export const HashwickMark: React.FC<HashwickMarkProps> = ({
 };
 
 export const HashwickLogo: React.FC<{ className?: string }> = ({ className = '' }) => (
-  <span className={`inline-flex items-center gap-2 select-none ${className}`}>
-    <HashwickMark className="h-7 w-7" />
-    <span className="font-wordmark font-bold tracking-[-0.04em] text-[1.12rem] text-[var(--hw-ink)] lowercase">
+  <span className={`inline-flex items-center gap-2.5 select-none ${className}`}>
+    <HashwickMark className="block h-8 w-8 shrink-0" />
+    <span className="font-wordmark font-bold leading-none tracking-[-0.04em] text-[1.26rem] text-[var(--hw-ink)] lowercase">
       hashwick
     </span>
   </span>

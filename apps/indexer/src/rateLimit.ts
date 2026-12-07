@@ -42,13 +42,49 @@ export interface RateClientRequest {
   socket: { remoteAddress?: string | null };
 }
 
-export function clientKey(req: RateClientRequest): string {
+function firstHeaderValue(value: string | string[] | undefined): string | null {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  }
+  if (Array.isArray(value)) {
+    for (const entry of value) {
+      const trimmed = String(entry).trim();
+      if (trimmed.length > 0) return trimmed;
+    }
+  }
+  return null;
+}
+
+/**
+ * Derive a rate-limit key for a request.
+ *
+ * `x-forwarded-for` is attacker-controlled unless the indexer is known to sit behind a
+ * trusted reverse proxy, so it is only consulted when `trustProxy` is enabled. When it is,
+ * the rightmost hop is used (the value appended/closest to our proxy) rather than the
+ * spoofable leftmost entry, and `x-real-ip` takes precedence when present.
+ */
+export function clientKey(req: RateClientRequest, trustProxy = false): string {
+  if (!trustProxy) {
+    return req.socket.remoteAddress ?? 'unknown';
+  }
+
+  const realIp = firstHeaderValue(req.headers['x-real-ip']);
+  if (realIp) return realIp;
+
   const forwarded = req.headers['x-forwarded-for'];
-  if (typeof forwarded === 'string' && forwarded.trim()) {
-    return forwarded.split(',')[0]!.trim();
+  if (typeof forwarded === 'string') {
+    const hops = forwarded
+      .split(',')
+      .map((hop) => hop.trim())
+      .filter((hop) => hop.length > 0);
+    if (hops.length > 0) return hops[hops.length - 1]!;
+  } else if (Array.isArray(forwarded)) {
+    for (let i = forwarded.length - 1; i >= 0; i--) {
+      const value = String(forwarded[i]).trim();
+      if (value.length > 0) return value;
+    }
   }
-  if (Array.isArray(forwarded) && forwarded[0]) {
-    return String(forwarded[0]).trim();
-  }
+
   return req.socket.remoteAddress ?? 'unknown';
 }

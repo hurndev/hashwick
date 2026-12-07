@@ -283,7 +283,7 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
           >
             <div className="relative md:col-span-6 aspect-[16/10] md:aspect-auto overflow-hidden">
               <CoverArt
-                variant={featuredListing.coverVariant}
+                category={featuredListing.category}
                 imageUrl={featuredListing.cover?.url ?? null}
                 altText={`${featuredListing.title} cover art`}
                 className="w-full h-full group-hover:scale-[1.02] transition-transform duration-500"

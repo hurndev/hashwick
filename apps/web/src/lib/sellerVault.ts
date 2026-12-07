@@ -5,12 +5,15 @@
 
 import {
   buildSignedClaimTxBrowser,
+  deriveHashLockEscrowAddress,
   derivePayoutAddressFromXpub,
   derivePerOfferSellerKeypairBrowser,
   derivePubkeyHex,
   isValidHdXpub,
+  selectEscrowClaimUtxos,
   type BrowserBchNetwork,
 } from '@hashwick/contracts/browser';
+import type { RandomSamplingFileStatus } from '../data/catalog';
 import { bytesToHex, sha256BlobStreamHex, wasmCrypto, type WasmIdentity } from './wasmCrypto';
 import {
   fetchFiatRatesLive,
@@ -811,7 +814,8 @@ export interface BrowserListingBody {
     sliceArtifactIds: string[];
     containerShellArtifactId?: string;
     sampleCount: number;
-    spoilerWindowPercent: number;
+    selectionMode?: 'byte-weighted' | 'per-file';
+    fileStatuses?: RandomSamplingFileStatus[];
   } | null;
   publishedAt: string;
 }
@@ -874,7 +878,8 @@ export async function prepareListingFromBrowserVault(params: {
     sliceArtifactIds: string[];
     containerShellArtifactId: string;
     sampleCount: number;
-    spoilerWindowPercent: number;
+    selectionMode?: 'byte-weighted' | 'per-file';
+    fileStatuses?: RandomSamplingFileStatus[];
   } | null;
   /** Original files (never slices) for catalog display; used when randomSampling is set. */
   sourceFiles?: Array<{ filename: string; mimeType: string }>;
@@ -1557,6 +1562,7 @@ export async function claimRequestFromBrowserVault(
   let escrowAddress = request.escrowAddress;
   let escrowTxId = request.escrowTxId;
   let buyerPubkeyHex = request.buyerPubkeyHex;
+  let buyerChangePkhHex: string | undefined;
   let hashLockHex = request.hashLockHex;
   let refundTimeoutBlocks = request.refundTimeoutBlocks;
 
@@ -1575,6 +1581,7 @@ export async function claimRequestFromBrowserVault(
       escrowAddress: string;
       escrowTxId: string;
       buyerPubkeyHex: string;
+      buyerChangePkhHex?: string;
       hashLockHex: string;
       refundTimeoutBlocks: number;
     };
@@ -1584,6 +1591,7 @@ export async function claimRequestFromBrowserVault(
     escrowAddress = notice.escrowAddress;
     escrowTxId = notice.escrowTxId;
     buyerPubkeyHex = notice.buyerPubkeyHex;
+    buyerChangePkhHex = notice.buyerChangePkhHex;
     hashLockHex = notice.hashLockHex;
     refundTimeoutBlocks = notice.refundTimeoutBlocks;
   }
@@ -1613,9 +1621,21 @@ export async function claimRequestFromBrowserVault(
   const sellerPrivKeyHex = session.sellerBchPrivKeyHex || vault.escrowClaimKey.privateKeyHex;
   const sellerPubKeyHex = session.sellerBchPubKeyHex || vault.escrowClaimKey.publicKeyHex;
 
-  // Fetch funded escrow UTXOs from stateless indexer chain helper
+  const escrowParams = {
+    buyerPubkeyHex,
+    sellerPubkeyHex: sellerPubKeyHex,
+    hashLockHex: session.hashLockHex,
+    refundTimeoutBlocks: refundTimeoutBlocks ?? session.refundTimeoutBlocks,
+    ...(buyerChangePkhHex
+      ? { priceSats: session.priceSats, buyerChangePkhHex }
+      : {}),
+    network,
+  };
+  const derivedEscrow = deriveHashLockEscrowAddress(escrowParams);
+
+  // Fetch funded escrow UTXOs from stateless indexer chain helper (always query derived address!)
   const utxoRes = await fetch(
-    `${INDEXER_URL}/api/chain/utxos?address=${encodeURIComponent(escrowAddress)}`,
+    `${INDEXER_URL}/api/chain/utxos?address=${encodeURIComponent(derivedEscrow.escrowAddress)}`,
   );
   if (!utxoRes.ok) {
     throw new Error(`Failed to fetch escrow UTXOs (${utxoRes.status})`);
@@ -1623,22 +1643,20 @@ export async function claimRequestFromBrowserVault(
   const { utxos } = (await utxoRes.json()) as {
     utxos: Array<{ txid: string; vout: number; satoshis: number }>;
   };
-  const targetUtxo =
-    (escrowTxId ? utxos.find((u) => u.txid === escrowTxId) : null) ?? utxos[0];
-  if (!targetUtxo) {
-    throw new Error('No spendable UTXO found at escrow address (already claimed or refunded).');
+  const selectedUtxos = selectEscrowClaimUtxos(utxos, session.priceSats, escrowTxId ?? undefined);
+  if (!selectedUtxos || selectedUtxos.length === 0) {
+    const totalFound = utxos.reduce((sum, u) => sum + u.satoshis, 0);
+    throw new Error(
+      utxos.length === 0
+        ? 'No spendable UTXO found at escrow address (already claimed or refunded).'
+        : `Escrow balance (${totalFound} sats) is below required offer price (${session.priceSats} sats).`,
+    );
   }
 
-  // Build & Schnorr-sign CashScript claim() tx directly in the browser!
+  // Build & Schnorr-sign CashScript claim() tx directly in the browser (v1 or v2 with multi-UTXO + surplus refund)!
   const signed = buildSignedClaimTxBrowser({
-    escrowParams: {
-      buyerPubkeyHex,
-      sellerPubkeyHex: sellerPubKeyHex,
-      hashLockHex: session.hashLockHex,
-      refundTimeoutBlocks: refundTimeoutBlocks ?? session.refundTimeoutBlocks,
-      network,
-    },
-    escrowUtxo: targetUtxo,
+    escrowParams,
+    escrowUtxos: selectedUtxos,
     sellerPrivateKeyHex: sellerPrivKeyHex,
     preimageTHex: session.preimageTHex,
     payoutAddress,

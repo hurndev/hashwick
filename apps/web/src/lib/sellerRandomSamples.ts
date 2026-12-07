@@ -7,7 +7,11 @@ import {
   type LiveRandomSampleRevealEntry,
   type LiveSignedRandomSampleSet,
 } from './liveApi';
-import { guessPreviewMimeType, selectRandomSampleSlicesBrowser } from './randomSampling';
+import {
+  assignSliceFileGroups,
+  guessPreviewMimeType,
+  selectRandomSampleSlicesBrowser,
+} from './randomSampling';
 import { canonicalJson, type SellerVault } from './sellerVault';
 import { hexToBytes, wasmCrypto } from './wasmCrypto';
 
@@ -37,16 +41,21 @@ export async function revealRandomSamplesForListing(
   }
 
   const artifacts = body.artifacts ?? [];
+  const fileGroups = assignSliceFileGroups(spec.sliceArtifactIds, spec.fileStatuses);
   const selected = selectRandomSampleSlicesBrowser({
     anchorBlockHash: anchor.anchorBlockHash,
     listingId: row.listingId,
-    slices: spec.sliceArtifactIds.map((id) => {
+    slices: spec.sliceArtifactIds.map((id, idx) => {
       const artifact = artifacts.find((item) => item.id === id);
       if (!artifact) throw new Error(`Committed slice ${id} is missing from artifacts[].`);
-      return { id, plaintextSizeBytes: artifact.plaintextSizeBytes };
+      return {
+        id,
+        plaintextSizeBytes: artifact.plaintextSizeBytes,
+        fileGroup: fileGroups[idx],
+      };
     }),
     sampleCount: spec.sampleCount,
-    spoilerWindowPercent: spec.spoilerWindowPercent,
+    selectionMode: spec.selectionMode,
   });
   if (
     JSON.stringify(selected.map((item) => [item.artifactId, item.sliceIndex])) !==

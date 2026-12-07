@@ -57,6 +57,8 @@ export interface LiveSwapArtifacts {
   escrowAddress: string;
   buyerPrivkeyHex?: string;
   buyerPubkeyHex?: string;
+  /** 20-byte P2PKH hash160 for HashLockEscrowV2 trustless surplus refund (undefined on legacy v1 swaps). */
+  buyerChangePkhHex?: string;
   sellerPubkeyHex?: string;
   fundTxId?: string;
   fundVout?: number;

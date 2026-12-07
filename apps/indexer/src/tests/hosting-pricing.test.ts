@@ -56,32 +56,38 @@ test('Phase 1.7: HTTP Range resumable blobs, $0 free releases, PWYW offerSats va
     const uploaded = (await uploadRes.json()) as { sha256: string; sizeBytes: number };
     assert.equal(uploaded.sizeBytes, payload.length);
 
-    const headRes = await fetch(`${indexer.baseUrl}/blobs/${uploaded.sha256}`, { method: 'HEAD' });
+    // Blob reads are gated to approved active listings; use the moderator token to
+    // exercise Range semantics before the free listing is published below.
+    const adminHeaders = { 'x-admin-token': 'secret' };
+    const headRes = await fetch(`${indexer.baseUrl}/blobs/${uploaded.sha256}`, {
+      method: 'HEAD',
+      headers: adminHeaders,
+    });
     assert.equal(headRes.status, 200);
     assert.equal(headRes.headers.get('accept-ranges'), 'bytes');
     assert.equal(Number(headRes.headers.get('content-length')), payload.length);
 
     const r1 = await fetch(`${indexer.baseUrl}/blobs/${uploaded.sha256}`, {
-      headers: { range: 'bytes=0-9' },
+      headers: { range: 'bytes=0-9', ...adminHeaders },
     });
     assert.equal(r1.status, 206);
     assert.equal(r1.headers.get('content-range'), `bytes 0-9/${payload.length}`);
     assert.equal(await r1.text(), '0123456789');
 
     const r2 = await fetch(`${indexer.baseUrl}/blobs/${uploaded.sha256}`, {
-      headers: { range: 'bytes=10-19' },
+      headers: { range: 'bytes=10-19', ...adminHeaders },
     });
     assert.equal(r2.status, 206);
     assert.equal(await r2.text(), 'abcdefghij');
 
     const rSuffix = await fetch(`${indexer.baseUrl}/blobs/${uploaded.sha256}`, {
-      headers: { range: 'bytes=-6' },
+      headers: { range: 'bytes=-6', ...adminHeaders },
     });
     assert.equal(rSuffix.status, 206);
     assert.equal(await rSuffix.text(), 'UVWXYZ');
 
     const rInvalid = await fetch(`${indexer.baseUrl}/blobs/${uploaded.sha256}`, {
-      headers: { range: `bytes=${payload.length + 5}-` },
+      headers: { range: `bytes=${payload.length + 5}-`, ...adminHeaders },
     });
     assert.equal(rInvalid.status, 416);
 
