@@ -92,11 +92,12 @@ export const ListingOverview: React.FC<ListingOverviewProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
         {/* Left Column: Artwork + Contents + Specs */}
         <div className="lg:col-span-5 space-y-5 lg:sticky lg:top-24">
-          <div className="overflow-hidden rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] aspect-[4/3] shadow-sm">
+          <div className="overflow-hidden rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface-subtle)] aspect-[4/3] shadow-sm">
             <CoverArt
               category={listing.category}
               imageUrl={listing.cover?.url ?? null}
               altText={`${listing.title} cover art`}
+              fit="contain"
             />
           </div>
 
