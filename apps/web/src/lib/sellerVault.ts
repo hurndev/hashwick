@@ -257,41 +257,32 @@ export function canonicalHeartbeatBytesBrowser(body: unknown): Uint8Array {
   return new TextEncoder().encode(`hashwick:heartbeat:v1\n${canonicalJson(body)}`);
 }
 
-export function canonicalDomainVerificationBytesBrowser(body: unknown): Uint8Array {
-  return new TextEncoder().encode(`hashwick:domain:v1\n${canonicalJson(body)}`);
-}
-
-/** Sign the JSON served from `https://<domain>/.well-known/hashwick.json`. */
-export async function buildSignedDomainVerification(
-  vault: SellerVault,
-  rawDomain: string,
-): Promise<{ vault: SellerVault; wellKnownJson: string }> {
-  const domain = rawDomain
+/** Normalize a user-entered domain: strip scheme/path/port, lowercase, trim a trailing dot. */
+export function normalizeDomainInput(raw: string): string {
+  return raw
     .trim()
     .toLowerCase()
     .replace(/^https?:\/\//, '')
     .replace(/\/.*$/, '')
-    .replace(/:\d+$/, '');
-  if (!/^[a-z0-9][a-z0-9.-]*\.[a-z]{2,}$/.test(domain)) {
-    throw new Error('Enter a valid domain such as example.com (no path or port).');
-  }
-  const body = {
-    version: 1 as const,
-    creatorId: vault.identity.creator_id,
-    domain,
-  };
-  const { signature_hex } = await wasmCrypto.sign(
-    vault.identity.public_key_hex,
-    vault.identity.secret_key_hex,
-    canonicalDomainVerificationBytesBrowser(body),
+    .replace(/:\d+$/, '')
+    .replace(/\.$/, '');
+}
+
+export function isValidDomain(domain: string): boolean {
+  return (
+    domain.length > 0 &&
+    domain.length <= 253 &&
+    /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/.test(domain)
   );
-  const signed = {
-    body,
-    creatorPublicKeyHex: vault.identity.public_key_hex,
-    signatureHex: signature_hex,
-  };
-  const updated = saveSellerVault({ ...vault, verifiedDomain: domain });
-  return { vault: updated, wellKnownJson: JSON.stringify(signed, null, 2) };
+}
+
+/** DNS TXT record name/value that proves domain control for a creator identity. */
+export function domainTxtRecordName(domain: string): string {
+  return `_hashwick.${domain}`;
+}
+
+export function domainTxtRecordValue(creatorId: string): string {
+  return `hashwick-verify=${creatorId}`;
 }
 
 /** Upload an unencrypted public media blob (cover art / free preview) to the storefront. */
@@ -527,7 +518,11 @@ export function updateSellerVaultProfile(updates: {
     ...vault,
     ...(updates.creatorName !== undefined ? { creatorName: updates.creatorName.trim() } : {}),
     ...(updates.verifiedDomain !== undefined
-      ? { verifiedDomain: updates.verifiedDomain.trim() }
+      ? {
+          verifiedDomain: updates.verifiedDomain.trim()
+            ? normalizeDomainInput(updates.verifiedDomain)
+            : '',
+        }
       : {}),
     ...(updates.nostrNpub !== undefined ? { nostrNpub: nextNpub } : {}),
     nostrAttestation: nextAttestation,

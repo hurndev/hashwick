@@ -1075,7 +1075,7 @@ test('chain helpers and domain verification are rate limited, with a short-lived
     adminToken: 'admin-token',
     chainRatePerMinute: 2,
     domainVerifyRatePerMinute: 3,
-    allowPrivateDomainVerification: true,
+    resolveDomainTxt: async () => [],
   });
 
   try {

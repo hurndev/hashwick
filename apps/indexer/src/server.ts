@@ -1,10 +1,8 @@
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
-import { lookup } from 'node:dns/promises';
-import { isIP } from 'node:net';
+import { resolveTxt } from 'node:dns/promises';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import {
   canonicalDirectInvoiceBytes,
-  canonicalDomainVerificationBytes,
   canonicalHeartbeatBytes,
   canonicalJson,
   canonicalListingBytes,
@@ -29,7 +27,6 @@ import {
   type PurchaseRequestRecord,
   type PurchaseRequestStatus,
   type SealedEnvelope,
-  type SignedDomainVerification,
   type SignedListing,
   type SignedMailboxClaimSubmission,
   type SignedMailboxOfferSubmission,
@@ -72,8 +69,8 @@ export interface IndexerServerOptions {
   host?: string;
   /** Heartbeat freshness TTL in ms before a seller automatically falls back to Manual (default 45000). */
   presenceTtlMs?: number;
-  /** Test/dev escape hatch: skip DNS/private-IP checks when fetching .well-known files. */
-  allowPrivateDomainVerification?: boolean;
+  /** Test/dev injection for DNS TXT domain-ownership checks (defaults to node:dns resolveTxt). */
+  resolveDomainTxt?: (domain: string) => Promise<string[]>;
   /** Max purchase requests per client IP per minute (default 30). */
   requestRatePerMinute?: number;
   /** Max blob uploads per client IP per minute (default 2400 to support large sliced listings). */
@@ -211,43 +208,29 @@ function computeFiatMinSats(
   return Math.max(1000, Math.round(((pricing.targetCents / 100) / bchPrice) * 1e8));
 }
 
-function isRoutableIpv4(address: string): boolean {
-  const [a, b] = address.split('.').map(Number);
-  if (a === 0 || a === 10 || a === 127) return false;
-  if (a === 100 && b >= 64 && b <= 127) return false;
-  if (a === 169 && b === 254) return false;
-  if (a === 172 && b >= 16 && b <= 31) return false;
-  if (a === 192 && b === 168) return false;
-  if (a === 198 && (b === 18 || b === 19)) return false;
-  if (a >= 224) return false;
-  return true;
+function normalizeDomainInput(raw: string): string | null {
+  const domain = raw
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .replace(/\/.*$/, '')
+    .replace(/:\d+$/, '')
+    .replace(/\.$/, '');
+  if (
+    !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/.test(domain) ||
+    domain.length > 253
+  ) {
+    return null;
+  }
+  return domain;
 }
 
-function isRoutableIpv6(address: string): boolean {
-  const value = address.toLowerCase();
-  if (value === '::' || value === '::1') return false;
-  if (value.startsWith('fc') || value.startsWith('fd')) return false;
-  if (value.startsWith('fe8') || value.startsWith('fe9') || value.startsWith('fea') || value.startsWith('feb')) {
-    return false;
-  }
-  return true;
-}
+const DOMAIN_TXT_PREFIX = '_hashwick.';
+const DOMAIN_TXT_VALUE_PREFIX = 'hashwick-verify=';
 
-/** Prevent signed-listing domain claims from turning the indexer into an SSRF proxy. */
-async function ensurePublicHttpsTarget(domain: string): Promise<void> {
-  if (!/^[a-z0-9][a-z0-9.-]*\.[a-z]{2,}$/.test(domain) || domain.includes('..')) {
-    throw new Error('invalid domain');
-  }
-  if (domain === 'localhost' || domain.endsWith('.localhost') || domain.endsWith('.internal')) {
-    throw new Error('private hostname');
-  }
-  const addresses = await lookup(domain, { all: true });
-  if (addresses.length === 0) throw new Error('domain did not resolve');
-  for (const { address, family } of addresses) {
-    const version = family === 6 ? 6 : isIP(address);
-    const routable = version === 6 ? isRoutableIpv6(address) : isRoutableIpv4(address);
-    if (!routable) throw new Error('domain resolves to a private address');
-  }
+async function defaultResolveDomainTxt(domain: string): Promise<string[]> {
+  const records = await resolveTxt(domain);
+  return records.map((chunks) => chunks.join('').trim());
 }
 
 async function readBody(req: IncomingMessage, maxBytes: number): Promise<Buffer> {
@@ -1577,7 +1560,7 @@ export async function startIndexerServer(
         return;
       }
 
-      // 5b. Live `.well-known` creator domain verification
+      // 5b. Live DNS TXT creator domain verification
       const creatorVerifyMatch = path.match(/^\/api\/creators\/([^/]+)\/verify-domain$/);
       if (req.method === 'GET' && creatorVerifyMatch) {
         if (!domainVerifyLimiter.consume(clientKey(req, trustProxy)).allowed) {
@@ -1590,23 +1573,57 @@ export async function startIndexerServer(
           return;
         }
         const creatorId = decodeURIComponent(creatorVerifyMatch[1]);
-        const material = store.getCreatorDomainMaterial(creatorId);
-        if (!material) {
+        const requestUrl = new URL(req.url ?? '/', 'http://localhost');
+        const rawDomain = requestUrl.searchParams.get('domain');
+        const forceRefresh = requestUrl.searchParams.get('refresh') === '1';
+        const requestedDomain = rawDomain ? normalizeDomainInput(rawDomain) : null;
+        if (rawDomain && !requestedDomain) {
+          sendJson(res, 400, {
+            status: 'invalid',
+            domain: null,
+            creatorId,
+            creatorPublicKeyHex: null,
+            message: 'Enter a valid domain such as example.com (no path or port).',
+            checkedAt: new Date().toISOString(),
+          });
+          return;
+        }
+
+        const creatorPublicKeyHex = store.getCreatorPublicKey(creatorId);
+        if (!creatorPublicKeyHex) {
+          sendJson(res, 404, {
+            status: 'unverified',
+            domain: requestedDomain,
+            creatorId,
+            creatorPublicKeyHex: null,
+            message:
+              'Publish at least one listing before verifying a domain for this creator identity.',
+            checkedAt: new Date().toISOString(),
+          });
+          return;
+        }
+
+        const claimed = store.getCreatorDomainMaterial(creatorId);
+        const domain = requestedDomain ?? claimed?.domain ?? null;
+        if (!domain) {
           sendJson(res, 404, {
             status: 'unverified',
             domain: null,
             creatorId,
-            creatorPublicKeyHex: null,
+            creatorPublicKeyHex,
             message: 'This creator has not claimed a domain in any signed listing.',
             checkedAt: new Date().toISOString(),
           });
           return;
         }
-        const cacheKey = `${creatorId}:${material.domain}`;
-        const cached = domainVerifyCache.get(cacheKey);
-        if (cached && cached.expiresAt > Date.now()) {
-          sendJson(res, 200, cached.body);
-          return;
+
+        const cacheKey = `${creatorId}:${domain}`;
+        if (!forceRefresh) {
+          const cached = domainVerifyCache.get(cacheKey);
+          if (cached && cached.expiresAt > Date.now()) {
+            sendJson(res, 200, cached.body);
+            return;
+          }
         }
         const respond = (body: unknown) => {
           domainVerifyCache.set(cacheKey, {
@@ -1615,85 +1632,33 @@ export async function startIndexerServer(
           });
           sendJson(res, 200, body);
         };
-        const wellKnownUrl = `https://${material.domain}/.well-known/hashwick.json`;
+
+        const recordName = `${DOMAIN_TXT_PREFIX}${domain}`;
+        const expectedValue = `${DOMAIN_TXT_VALUE_PREFIX}${creatorId}`.toLowerCase();
+        const resolver = opts.resolveDomainTxt ?? defaultResolveDomainTxt;
         try {
-          if (!opts.allowPrivateDomainVerification) {
-            await ensurePublicHttpsTarget(material.domain);
-          }
-          const response = await fetch(wellKnownUrl, {
-            headers: { accept: 'application/json' },
-            redirect: 'manual',
-            signal: AbortSignal.timeout(10_000),
-          });
-          if (!response.ok) {
-            respond({
-              status: 'unreachable',
-              domain: material.domain,
-              creatorId,
-              creatorPublicKeyHex: material.creatorPublicKeyHex,
-              message: `Domain returned HTTP ${response.status} for /.well-known/hashwick.json.`,
-              checkedAt: new Date().toISOString(),
-            });
-            return;
-          }
-          const raw = await response.text();
-          if (raw.length > 256 * 1024) throw new Error('well-known file is too large');
-          const attestation = JSON.parse(raw) as SignedDomainVerification;
-          if (
-            !attestation?.body ||
-            !attestation.creatorPublicKeyHex ||
-            !attestation.signatureHex
-          ) {
-            throw new Error('well-known file is missing signed domain fields');
-          }
-          if (
-            attestation.body.version !== 1 ||
-            attestation.body.creatorId !== creatorId ||
-            attestation.body.domain?.toLowerCase() !== material.domain ||
-            attestation.creatorPublicKeyHex !== material.creatorPublicKeyHex
-          ) {
-            respond({
-              status: 'invalid',
-              domain: material.domain,
-              creatorId,
-              creatorPublicKeyHex: material.creatorPublicKeyHex,
-              message: 'well-known file does not match this creator identity and domain.',
-              checkedAt: new Date().toISOString(),
-            });
-            return;
-          }
-          const sigCheck = await pqCrypto.verifySignature(
-            attestation.creatorPublicKeyHex,
-            canonicalDomainVerificationBytes(attestation.body),
-            attestation.signatureHex,
+          const records = await resolver(recordName);
+          const matched = records.some(
+            (record) => record.replace(/^"|"$/g, '').trim().toLowerCase() === expectedValue,
           );
-          if (!sigCheck.valid || sigCheck.creator_id !== creatorId) {
-            respond({
-              status: 'invalid',
-              domain: material.domain,
-              creatorId,
-              creatorPublicKeyHex: material.creatorPublicKeyHex,
-              message: 'Domain attestation signature failed ML-DSA-65 verification.',
-              checkedAt: new Date().toISOString(),
-            });
-            return;
-          }
           respond({
-            status: 'verified',
-            domain: material.domain,
+            status: matched ? 'verified' : 'invalid',
+            domain,
             creatorId,
-            creatorPublicKeyHex: material.creatorPublicKeyHex,
-            message: `Verified live from https://${material.domain}/.well-known/hashwick.json`,
+            creatorPublicKeyHex,
+            message: matched
+              ? `Verified via DNS TXT record ${recordName}.`
+              : `No matching TXT record at ${recordName}. Expected "${expectedValue}".`,
             checkedAt: new Date().toISOString(),
           });
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
           respond({
             status: 'unreachable',
-            domain: material.domain,
+            domain,
             creatorId,
-            creatorPublicKeyHex: material.creatorPublicKeyHex,
-            message: `Could not verify domain live: ${message}`,
+            creatorPublicKeyHex,
+            message: `Could not resolve DNS TXT for ${recordName}: ${message}`,
             checkedAt: new Date().toISOString(),
           });
         }

@@ -4,9 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  canonicalDomainVerificationBytes,
   pqCrypto,
-  type SignedDomainVerification,
   type SignedListing,
 } from '@hashwick/protocol';
 import { startIndexerServer, type RunningIndexer } from '../index.js';
@@ -81,8 +79,12 @@ test('public cover and preview blobs serve their signed MIME types', async () =>
   }
 });
 
-test('creator domain verification checks live .well-known ML-DSA-65 attestation', async () => {
+test('creator domain verification checks the DNS TXT challenge', async () => {
   const workDir = mkdtempSync(join(tmpdir(), 'hashwick-domain-test-'));
+  const identity = await pqCrypto.generateIdentity();
+  const creatorId = identity.creator_id;
+  const txtByDomain = new Map<string, string[]>();
+  const resolverCalls: string[] = [];
   const indexer = await startIndexerServer({
     dbPath: ':memory:',
     blobDir: join(workDir, 'blobs'),
@@ -93,28 +95,15 @@ test('creator domain verification checks live .well-known ML-DSA-65 attestation'
     minFeeSats: 0,
     approvalRequired: false,
     adminToken: 'test-admin',
-    allowPrivateDomainVerification: true,
+    resolveDomainTxt: async (name) => {
+      resolverCalls.push(name);
+      return txtByDomain.get(name) ?? [];
+    },
   });
-  const identity = await pqCrypto.generateIdentity();
-  const body = {
-    version: 1 as const,
-    creatorId: identity.creator_id,
-    domain: 'creator.example',
-  };
-  const { signature_hex } = await pqCrypto.sign(
-    identity.public_key_hex,
-    identity.secret_key_hex,
-    canonicalDomainVerificationBytes(body),
-  );
-  const attestation: SignedDomainVerification = {
-    body,
-    creatorPublicKeyHex: identity.public_key_hex,
-    signatureHex: signature_hex,
-  };
 
   indexer.store.upsertListing({
     listingId: 'domain-listing',
-    creatorId: identity.creator_id,
+    creatorId,
     revision: 1,
     status: 'active',
     approvalStatus: 'approved',
@@ -124,7 +113,7 @@ test('creator domain verification checks live .well-known ML-DSA-65 attestation'
     signedListing: {
       body: {
         listingId: 'domain-listing',
-        creatorId: identity.creator_id,
+        creatorId,
         verifiedDomain: 'creator.example',
       } as SignedListing['body'],
       creatorPublicKeyHex: identity.public_key_hex,
@@ -132,32 +121,45 @@ test('creator domain verification checks live .well-known ML-DSA-65 attestation'
     },
   });
 
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
-    const url = String(input);
-    assert.equal(url, 'https://creator.example/.well-known/hashwick.json');
-    return new Response(JSON.stringify(attestation), {
-      status: 200,
-      headers: { 'content-type': 'application/json' },
-    });
-  }) as typeof fetch;
+  const verify = (query = '') =>
+    fetch(`${indexer.baseUrl}/api/creators/${encodeURIComponent(creatorId)}/verify-domain${query}`);
 
   try {
-    const res = await originalFetch(
-      `${indexer.baseUrl}/api/creators/${encodeURIComponent(identity.creator_id)}/verify-domain`,
-    );
-    // The endpoint itself was requested through the real server URL, not the mock.
-    assert.equal(res.status, 200);
-    const json = (await res.json()) as {
+    txtByDomain.set('_hashwick.creator.example', [`hashwick-verify=${creatorId}`]);
+    const verifiedRes = await verify();
+    assert.equal(verifiedRes.status, 200);
+    const verified = (await verifiedRes.json()) as {
       status: string;
       domain: string;
       message: string;
     };
-    assert.equal(json.status, 'verified');
-    assert.equal(json.domain, 'creator.example');
-    assert.match(json.message, /Verified live/);
+    assert.equal(verified.status, 'verified');
+    assert.equal(verified.domain, 'creator.example');
+    assert.match(verified.message, /DNS TXT/);
+    assert.equal(resolverCalls.length, 1);
+
+    // The 5-minute cache must not re-resolve.
+    const cachedRes = await verify();
+    assert.equal(cachedRes.status, 200);
+    assert.deepEqual(await cachedRes.json(), verified);
+    assert.equal(resolverCalls.length, 1);
+
+    // refresh=1 bypasses the cache; a wrong token is reported as invalid.
+    txtByDomain.set('_hashwick.creator.example', ['hashwick-verify=someone-else']);
+    const invalidRes = await verify('?refresh=1');
+    const invalid = (await invalidRes.json()) as { status: string; message: string };
+    assert.equal(invalid.status, 'invalid');
+    assert.match(invalid.message, /No matching TXT record/);
+
+    // Sellers can check a domain before publishing a listing that claims it.
+    txtByDomain.set('_hashwick.new.example', [`hashwick-verify=${creatorId}`]);
+    const preRes = await verify('?domain=new.example&refresh=1');
+    const pre = (await preRes.json()) as { status: string; domain: string };
+    assert.equal(pre.status, 'verified');
+    assert.equal(pre.domain, 'new.example');
+
+    assert.equal((await verify('?domain=not_a_domain')).status, 400);
   } finally {
-    globalThis.fetch = originalFetch;
     await indexer.close();
     rmSync(workDir, { recursive: true, force: true });
   }

@@ -10,9 +10,32 @@ import {
   Upload,
 } from 'lucide-react';
 import { isValidHdXpub } from '@hashwick/contracts/browser';
+import type { CreatorDomainVerification } from '../lib/liveApi';
 import type { ConnectedWalletState } from '../lib/walletConnector';
-import type { SellerVault } from '../lib/sellerVault';
+import {
+  domainTxtRecordName,
+  domainTxtRecordValue,
+  isValidDomain,
+  normalizeDomainInput,
+  type SellerVault,
+} from '../lib/sellerVault';
 import { CopyableHash } from './CopyableHash';
+
+const DnsRecordRow: React.FC<{ label: string; value: string }> = ({ label, value }) => (
+  <div className="flex items-start justify-between gap-3">
+    <span className="shrink-0 pt-1 text-sm text-[var(--hw-ink-muted)]">{label}</span>
+    <code className="min-w-0 flex-1 break-all rounded-lg border border-[var(--hw-border)] bg-[var(--hw-bg)] px-2.5 py-1.5 font-mono-code text-sm text-[var(--hw-ink)]">
+      {value}
+    </code>
+    <button
+      type="button"
+      onClick={() => void navigator.clipboard.writeText(value)}
+      className="shrink-0 rounded-lg border border-[var(--hw-border)] bg-[var(--hw-surface)] px-2.5 py-1.5 text-sm font-semibold text-[var(--hw-ink)] hover:border-[var(--hw-accent)] cursor-pointer"
+    >
+      Copy
+    </button>
+  </div>
+);
 
 interface SellerVaultCardProps {
   browserVault: SellerVault | null;
@@ -26,7 +49,7 @@ interface SellerVaultCardProps {
   nostrBusy: boolean;
   creatorLinkUrlDraft: string;
   domainBusy: boolean;
-  wellKnownJson: string | null;
+  domainVerification: CreatorDomainVerification | null;
   connectedWallet: ConnectedWalletState | null;
   /** Receive-path xpub exposed by the connected wallet, when available. */
   walletPayoutXpub: string | null;
@@ -42,7 +65,7 @@ interface SellerVaultCardProps {
   onSaveManualNostrJson: (rawJson: string) => void;
   onCreatorLinkUrlChange: (value: string) => void;
   onSaveProfile: (event: React.FormEvent) => void;
-  onGenerateDomainFile: () => void;
+  onCheckDomain: () => void;
   onDownloadKeyfile: () => void;
   onImportVault: (file: File | null) => void;
 }
@@ -59,7 +82,7 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
   nostrBusy,
   creatorLinkUrlDraft,
   domainBusy,
-  wellKnownJson,
+  domainVerification,
   connectedWallet,
   walletPayoutXpub,
   onOpenWalletConnect,
@@ -74,7 +97,7 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
   onSaveManualNostrJson,
   onCreatorLinkUrlChange,
   onSaveProfile,
-  onGenerateDomainFile,
+  onCheckDomain,
   onDownloadKeyfile,
   onImportVault,
 }) => {
@@ -82,6 +105,17 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
   const [manualNostrDraft, setManualNostrDraft] = React.useState('');
   const hasNip07 = typeof window !== 'undefined' && Boolean(window.nostr?.signEvent);
   const preferredWalletPayout = walletPayoutXpub || connectedWallet?.address || null;
+  const normalizedDomain = normalizeDomainInput(domainDraft);
+  const domainOk = isValidDomain(normalizedDomain);
+  const domainRecordName = domainOk ? domainTxtRecordName(normalizedDomain) : '';
+  const domainRecordValue =
+    browserVault && domainOk ? domainTxtRecordValue(browserVault.identity.creator_id) : '';
+  const domainStatusClass =
+    domainVerification?.status === 'verified'
+      ? 'text-[var(--hw-verified)]'
+      : domainVerification?.status === 'unverified'
+        ? 'text-[var(--hw-ink-muted)]'
+        : 'text-[var(--hw-warning)]';
   return (
       <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] overflow-hidden">
         <div className="px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -265,7 +299,7 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
                 </div>
               </div>
 
-              <div className="space-y-1.5">
+              <div className="space-y-2">
                 <label className="block text-sm font-medium text-[var(--hw-ink-muted)]">
                   Verified domain (optional)
                 </label>
@@ -279,8 +313,8 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
                   />
                   <button
                     type="button"
-                    onClick={onGenerateDomainFile}
-                    disabled={domainBusy || !domainDraft.trim()}
+                    onClick={onCheckDomain}
+                    disabled={domainBusy || !domainOk}
                     className="inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--hw-accent)] px-4 py-2.5 text-sm font-bold text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-60 cursor-pointer shrink-0"
                   >
                     {domainBusy ? (
@@ -288,12 +322,36 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
                     ) : (
                       <ShieldCheck className="h-4 w-4" />
                     )}
-                    Create verification file
+                    Check DNS
                   </button>
                 </div>
-                <p className="text-sm text-[var(--hw-ink-faint)]">
-                  Upload the file to <code className="font-mono-code">/.well-known/hashwick.json</code> on your domain.
-                </p>
+
+                {domainOk ? (
+                  <div className="space-y-2.5 rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-3.5">
+                    <p className="text-sm font-semibold text-[var(--hw-ink)]">
+                      Add this DNS TXT record
+                    </p>
+                    <DnsRecordRow label="Name" value={domainRecordName} />
+                    <DnsRecordRow label="Value" value={domainRecordValue} />
+                    <p className="text-sm text-[var(--hw-ink-faint)]">
+                      Save your profile, then publish or update a listing to claim this domain.
+                      Buyers verify the record live.
+                    </p>
+                    {domainVerification && (
+                      <p className={`text-sm font-medium ${domainStatusClass}`}>
+                        {domainVerification.message}
+                      </p>
+                    )}
+                  </div>
+                ) : domainDraft.trim() ? (
+                  <p className="text-sm text-[var(--hw-warning)]">
+                    Enter a valid domain such as example.com (no path or port).
+                  </p>
+                ) : (
+                  <p className="text-sm text-[var(--hw-ink-faint)]">
+                    Optional. Adds a verified-domain badge once the DNS TXT record matches.
+                  </p>
+                )}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -434,26 +492,6 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
                 </button>
               </div>
             </form>
-
-            {wellKnownJson && (
-              <div className="space-y-2 border-t border-[var(--hw-border)] pt-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-sm font-semibold text-[var(--hw-ink)]">
-                    Upload this signed file
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => void navigator.clipboard.writeText(wellKnownJson)}
-                    className="rounded-lg border border-[var(--hw-border)] bg-[var(--hw-bg)] px-2.5 py-1.5 text-sm font-semibold text-[var(--hw-ink)] hover:border-[var(--hw-accent)] cursor-pointer"
-                  >
-                    Copy JSON
-                  </button>
-                </div>
-                <pre className="max-h-64 overflow-auto rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] p-4 font-mono-code text-sm leading-relaxed text-[var(--hw-ink)]">
-                  <code>{wellKnownJson}</code>
-                </pre>
-              </div>
-            )}
           </div>
         )}
       </div>

@@ -212,7 +212,7 @@ export const ListingOverview: React.FC<ListingOverviewProps> = ({
                 {listing.verifiedDomain && (
                   <span
                     className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 bg-[var(--hw-verified-soft)] text-[var(--hw-verified)] text-sm font-medium"
-                    title="Verified via /.well-known/hashwick.json signed by ML-DSA-65"
+                    title="Verified via DNS TXT record"
                   >
                     <Globe className="h-3.5 w-3.5" />
                     {listing.verifiedDomain}

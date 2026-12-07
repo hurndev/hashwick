@@ -57,7 +57,7 @@ Prevent lost purchases when clearing browser storage or switching devices, witho
 ### 1.6 Trust Layer: Nostr WoT, Objective Fraud Proofs & Seller Replies
 Strengthen static content trust without introducing centralized gatekeepers:
 
-* **Nostr `npub` mutual verification:** Cross-signed link between `hwk1...` (`ML-DSA-65`) and a creator's Nostr `npub` to enable Web-of-Trust signals (2-hop follow counts, NIP-05) alongside `.well-known/hashwick.json` and external creator links (GitHub/Codeberg, Bandcamp, YouTube).
+* **Nostr `npub` mutual verification:** Cross-signed link between `hwk1...` (`ML-DSA-65`) and a creator's Nostr `npub` to enable Web-of-Trust signals (2-hop follow counts, NIP-05) alongside DNS TXT domain verification and external creator links (GitHub/Codeberg, Bandcamp, YouTube).
 * **Objective fraud proofs:** If `K_master` fails AES-256-GCM authentication on any chunk or decrypted output mismatches `plaintextSha256`, a settled buyer can submit `(escrowTxId, e, pi_wrap, sellerOfferSig)` so anyone can mathematically verify the defect.
 * **Contextualized subjective reports:** Display report text, timestamps, listing age, and allow creators to publish **signed replies** to each report instead of wash-tradable percentage scores.
 * **Opt-in moderator inspection:** Allow buyers filing subjective `wrong_content` reports to optionally attach `K_master` encrypted to a storefront's moderation `ML-KEM` key so operators can verify scams/malware privately without leaking legitimate files publicly.

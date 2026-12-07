@@ -559,14 +559,21 @@ export interface CreatorDomainVerification {
 
 export async function fetchCreatorDomainVerificationLive(
   creatorId: string,
+  domain?: string,
+  opts?: { refresh?: boolean },
 ): Promise<CreatorDomainVerification | null> {
   try {
-    const res = await fetch(
+    const url = new URL(
       `${INDEXER_URL}/api/creators/${encodeURIComponent(creatorId)}/verify-domain`,
-      { signal: AbortSignal.timeout(15_000) },
     );
-    if (!res.ok) return null;
-    return (await res.json()) as CreatorDomainVerification;
+    if (domain) url.searchParams.set('domain', domain);
+    if (opts?.refresh) url.searchParams.set('refresh', '1');
+    const res = await fetch(url.toString(), { signal: AbortSignal.timeout(15_000) });
+    const data = (await res.json().catch(() => null)) as CreatorDomainVerification | null;
+    if (!data) return null;
+    // 400/404 responses still carry a useful status/message for the seller's check.
+    if (!res.ok && data.status !== 'invalid' && data.status !== 'unverified') return null;
+    return data;
   } catch {
     return null;
   }

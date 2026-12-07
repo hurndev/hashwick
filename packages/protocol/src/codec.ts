@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto';
 import type {
   DirectPaymentInvoiceBody,
-  DomainVerificationBody,
   ListingBody,
   MailboxClaimSubmissionBody,
   MailboxOfferSubmissionBody,
@@ -40,10 +39,6 @@ export function canonicalDirectInvoiceBytes(body: DirectPaymentInvoiceBody): Uin
 
 export function canonicalHeartbeatBytes(body: SellerHeartbeatBody): Uint8Array {
   return new TextEncoder().encode(`hashwick:heartbeat:v1\n${canonicalJson(body)}`);
-}
-
-export function canonicalDomainVerificationBytes(body: DomainVerificationBody): Uint8Array {
-  return new TextEncoder().encode(`hashwick:domain:v1\n${canonicalJson(body)}`);
 }
 
 export function canonicalMailboxOfferSubmissionBytes(

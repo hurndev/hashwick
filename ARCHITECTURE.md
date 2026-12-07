@@ -103,5 +103,5 @@ Instant is a purchase-specific service level, not a server feature. The Seller D
   * Storefronts fetch, `SHA-256`-verify, and cache cover assets on their own origin, with a manual approval queue for new/untrusted sellers.
   * Defect reports require a buyer proof-of-purchase referencing a settled escrow (or direct extra-copy) txid and attaching the creator-signed offer only on dispute (preserving on-chain privacy for normal sales). Objective fraud proofs mathematically verify corrupted decryptions or `plaintextSha256` mismatches; subjective reports support signed creator replies and opt-in moderator inspection (`K_master` sealed to the storefront's `ML-KEM` moderation key).
 * **Creator Identity, Domain Verification, Nostr & Tipping:**
-  * Optional live verification of `https://<domain>/.well-known/hashwick.json` signed with the creator's **`ML-DSA-65`** key (`hashwick:domain:v1\n{creatorId, domain, version}`).
+  * Optional live DNS TXT record verification of a creator's claimed domain (`_hashwick.<domain>` → `hashwick-verify=<creatorId>`).
   * Optional mutual BIP-340 + `ML-DSA-65` Nostr attestation (`npub1...`) linking the creator's Nostr profile (linked via `njump.me`), external profile links, and an optional public BCH tip address shown on the creator's profile page (kept separate from private sale payouts).

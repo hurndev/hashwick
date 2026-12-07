@@ -19,19 +19,22 @@ import {
 import type { BrowserBchNetwork } from '@hashwick/contracts/browser';
 import { isValidHdXpub } from '@hashwick/contracts/browser';
 import {
+  fetchCreatorDomainVerificationLive,
   INDEXER_URL,
   toggleOutboundDaemonLive,
+  type CreatorDomainVerification,
   type LivePurchaseRequest,
   type LiveWalletStatus,
   type RemoteSignedListingRow,
 } from '../lib/liveApi';
 import {
-  buildSignedDomainVerification,
   ensureSellerVault,
   exportSellerVaultJson,
   finalizeBrowserListingSubmission,
   importSellerVaultJson,
+  isValidDomain,
   loadSellerVault,
+  normalizeDomainInput,
   prepareListingRevisionFromBrowserVault,
   saveManualNostrAttestation,
   sellerPayoutDisplayValue,
@@ -107,9 +110,9 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
   const [creatorLinkUrlDraft, setCreatorLinkUrlDraft] = useState(
     () => loadSellerVault()?.creatorLinks?.[0]?.url || '',
   );
-  const [wellKnownJson, setWellKnownJson] = useState<string | null>(null);
-  const [domainBusy, setDomainBusy] = useState(false);
-  const [nostrBusy, setNostrBusy] = useState(false);
+  const [domainVerification, setDomainVerification] =
+    useState<CreatorDomainVerification | null>(null);
+  const [domainBusy, setDomainBusy] = useState(false);  const [nostrBusy, setNostrBusy] = useState(false);
   const [busyDaemonToggle, setBusyDaemonToggle] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -271,6 +274,11 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
   const handleSaveVaultProfile = (e: React.FormEvent) => {
     e.preventDefault();
     if (!browserVault) return;
+    const normalizedDomain = normalizeDomainInput(domainDraft);
+    if (normalizedDomain && !isValidDomain(normalizedDomain)) {
+      setErrorMessage('Enter a valid domain such as example.com (no path or port).');
+      return;
+    }
     const trimmedUrl = creatorLinkUrlDraft.trim();
     const creatorLinks = trimmedUrl
       ? [
@@ -290,10 +298,12 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
       creatorName: creatorNameDraft,
       payoutAddress: payoutDraft,
       tipAddress: tipAddressDraft,
+      verifiedDomain: normalizedDomain,
       nostrNpub: nostrNpubDraft.trim(),
       creatorLinks,
     });
     setBrowserVault(updated);
+    setDomainDraft(normalizedDomain);
     setVaultSettingsOpen(false);
     setStatusMessage('Seller profile & payout settings saved.');
   };
@@ -307,6 +317,8 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
       setBrowserVault(imported);
       setPayoutDraft(sellerPayoutDisplayValue(imported));
       setTipAddressDraft(imported.tipAddress || '');
+      setDomainDraft(imported.verifiedDomain || '');
+      setDomainVerification(null);
       setCreatorNameDraft(imported.creatorName);
       setStatusMessage(
         `Imported Browser Seller Vault (${imported.identity.creator_id}) with ${Object.keys(imported.catalog).length} listing(s).`,
@@ -352,19 +364,37 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
     }
   };
 
-  const handleGenerateDomainFile = async () => {
+  const handleDomainChange = (value: string) => {
+    setDomainDraft(value);
+    setDomainVerification(null);
+  };
+
+  const handleCheckDomain = async () => {
     if (!browserVault) return;
+    const domain = normalizeDomainInput(domainDraft);
+    if (!isValidDomain(domain)) {
+      setErrorMessage('Enter a valid domain such as example.com (no path or port).');
+      return;
+    }
     setDomainBusy(true);
     setErrorMessage(null);
     setStatusMessage(null);
     try {
-      const result = await buildSignedDomainVerification(browserVault, domainDraft);
-      setBrowserVault(result.vault);
-      setDomainDraft(result.vault.verifiedDomain);
-      setWellKnownJson(result.wellKnownJson);
-      setStatusMessage(
-        `Signed domain verification for ${result.vault.verifiedDomain}. Upload it to https://${result.vault.verifiedDomain}/.well-known/hashwick.json.`,
+      const result = await fetchCreatorDomainVerificationLive(
+        browserVault.identity.creator_id,
+        domain,
+        { refresh: true },
       );
+      setDomainVerification(result);
+      if (!result) {
+        setErrorMessage('Could not reach the storefront to check the DNS record.');
+      } else if (result.status === 'verified') {
+        setStatusMessage(
+          `Domain ${domain} verified via DNS TXT. Publish or update a listing to display the badge.`,
+        );
+      } else {
+        setStatusMessage(result.message);
+      }
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err));
     } finally {
@@ -488,7 +518,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
         nostrBusy={nostrBusy}
         creatorLinkUrlDraft={creatorLinkUrlDraft}
         domainBusy={domainBusy}
-        wellKnownJson={wellKnownJson}
+        domainVerification={domainVerification}
         connectedWallet={connectedWallet}
         walletPayoutXpub={walletPayoutXpub}
         onOpenWalletConnect={onOpenWalletConnect}
@@ -497,13 +527,13 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
         onCreatorNameChange={setCreatorNameDraft}
         onPayoutChange={setPayoutDraft}
         onTipAddressChange={setTipAddressDraft}
-        onDomainChange={setDomainDraft}
+        onDomainChange={handleDomainChange}
         onNostrNpubChange={setNostrNpubDraft}
         onSignNostrNip07={() => void handleSignNostrNip07()}
         onSaveManualNostrJson={handleSaveManualNostrJson}
         onCreatorLinkUrlChange={setCreatorLinkUrlDraft}
         onSaveProfile={handleSaveVaultProfile}
-        onGenerateDomainFile={() => void handleGenerateDomainFile()}
+        onCheckDomain={() => void handleCheckDomain()}
         onDownloadKeyfile={() =>
           downloadJsonFile(
             `hashwick-seller-keyfile-${browserVault?.identity.creator_id.slice(0, 10) ?? 'seller'}.json`,

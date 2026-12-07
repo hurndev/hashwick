@@ -512,6 +512,20 @@ export class IndexerStore {
     return null;
   }
 
+  /** Public key for a creator, taken from any of their signed listings. */
+  getCreatorPublicKey(creatorId: string): string | null {
+    const row = this.db
+      .prepare(`SELECT signed_json FROM listings WHERE creator_id = ? LIMIT 1`)
+      .get(creatorId) as { signed_json: string } | undefined;
+    if (!row) return null;
+    try {
+      const listing = JSON.parse(row.signed_json) as SignedListing;
+      return listing.creatorPublicKeyHex || null;
+    } catch {
+      return null;
+    }
+  }
+
   // --- Blind PQ-Sealed Mailbox Requests ---
 
   createPurchaseRequest(params: {

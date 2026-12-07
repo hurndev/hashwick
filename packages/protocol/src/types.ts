@@ -349,23 +349,6 @@ export interface HashwickReceipt {
   createdAt: string;
 }
 
-/**
- * `https://<domain>/.well-known/hashwick.json` — signed proof that this
- * ML-DSA-65 creator identity controls the claimed domain.
- */
-export interface DomainVerificationBody {
-  version: 1;
-  creatorId: string;
-  /** Lowercase hostname without scheme, port, or trailing slash. */
-  domain: string;
-}
-
-export interface SignedDomainVerification {
-  body: DomainVerificationBody;
-  creatorPublicKeyHex: string;
-  signatureHex: string;
-}
-
 /** Storefront indexer discovery policy returned by `GET /api/indexer-info`. */
 export interface IndexerInfo {
   name: string;

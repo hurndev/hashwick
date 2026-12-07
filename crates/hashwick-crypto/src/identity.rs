@@ -128,7 +128,7 @@ pub fn verify_signature(pk_bytes: &[u8], message: &[u8], sig_bytes: &[u8]) -> Re
     Ok(pk.verify(message, &sig_arr, IDENTITY_CONTEXT))
 }
 
-/// Canonical payload signed by a creator to bind a web domain (`/.well-known/hashwick.json`).
+/// Canonical payload a creator signs to bind a web domain (legacy helper; the app uses DNS TXT).
 pub fn domain_binding_message(domain: &str, creator_id: &str) -> Vec<u8> {
     format!("hashwick:domain-verify:v1\n{}\n{}", domain.trim().to_ascii_lowercase(), creator_id)
         .into_bytes()

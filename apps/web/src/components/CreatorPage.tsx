@@ -134,6 +134,11 @@ export const CreatorPage: React.FC<CreatorPageProps> = ({
                 href={domainHref}
                 target="_blank"
                 rel="noreferrer"
+                title={
+                  domainVerified
+                    ? 'Domain verified via DNS TXT record'
+                    : 'Domain claimed — not verified yet'
+                }
                 className="font-medium text-[var(--hw-ink)] hover:text-[var(--hw-accent)] hover:underline truncate"
               >
                 {claimedDomain}
