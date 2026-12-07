@@ -13,7 +13,7 @@ jobs:
         with:
           # Supports this repository's SHA-256 object format; full refs avoid raw-SHA fetches.
           fetch-depth: 0
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
