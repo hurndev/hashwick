@@ -94,6 +94,8 @@ interface SellerVaultCardProps {
   onCheckDomain: () => void;
   onRestoreFromPhrase: (phrase: string) => Promise<boolean>;
   onResetWithNewPhrase: () => void;
+  onExportLegacyJson: () => void;
+  onImportLegacyJson: (file: File | null) => void;
 }
 
 export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
@@ -127,6 +129,8 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
   onCheckDomain,
   onRestoreFromPhrase,
   onResetWithNewPhrase,
+  onExportLegacyJson,
+  onImportLegacyJson,
 }) => {
   const [activeDrawer, setActiveDrawer] = React.useState<'phrase' | 'restore' | 'server' | null>(
     null,
@@ -152,7 +156,13 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
     : browserVault?.payoutAddress
       ? `HASHWICK_PAYOUT_ADDRESS=${browserVault.payoutAddress}`
       : 'HASHWICK_PAYOUT_XPUB="<your xpub or address>"';
-  const instantServerCommand = `HASHWICK_INDEXER_URL=${resolvedIndexerUrl} HASHWICK_SELLER_PHRASE="<your 24-word recovery phrase>" ${payoutEnv} node apps/seller-daemon/dist/cli.js`;
+  const legacyBackupFileName = `hashwick-seller-backup-${
+    browserVault?.identity.creator_id.slice(0, 10) ?? 'seller'
+  }.json`;
+  const hasRecoveryPhrase = Boolean(browserVault?.recoveryPhrase);
+  const instantServerCommand = hasRecoveryPhrase
+    ? `HASHWICK_INDEXER_URL=${resolvedIndexerUrl} HASHWICK_SELLER_PHRASE="<your 24-word recovery phrase>" ${payoutEnv} node apps/seller-daemon/dist/cli.js`
+    : `HASHWICK_INDEXER_URL=${resolvedIndexerUrl} node apps/seller-daemon/dist/cli.js --vault ${legacyBackupFileName}`;
   const recoveryWords = browserVault?.recoveryPhrase
     ? browserVault.recoveryPhrase.split(' ')
     : [];
@@ -335,6 +345,19 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
                     >
                       Cancel
                     </button>
+                    <label className="ml-auto text-sm text-[var(--hw-ink-faint)] hover:text-[var(--hw-accent)] cursor-pointer">
+                      Or import JSON
+                      <input
+                        type="file"
+                        accept="application/json,.json"
+                        className="hidden"
+                        onChange={(e) => {
+                          onImportLegacyJson(e.target.files?.[0] ?? null);
+                          e.target.value = '';
+                          setRestoreOpen(false);
+                        }}
+                      />
+                    </label>
                   </div>
                 </form>
               )}
@@ -607,18 +630,26 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
                   ) : (
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <p className="text-sm text-[var(--hw-ink-muted)]">
-                        This identity was created before recovery phrases existed. Create a new
-                        identity to get a 24-word recovery phrase.
+                        This identity was created before recovery phrases existed.
                       </p>
-                      <button
-                        type="button"
-                        disabled={vaultInitBusy}
-                        onClick={onResetWithNewPhrase}
-                        className="inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-60 cursor-pointer shrink-0"
-                      >
-                        {vaultInitBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                        Create new identity
-                      </button>
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={onExportLegacyJson}
+                          className="rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-3.5 py-2 text-sm font-semibold text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)] cursor-pointer"
+                        >
+                          Export JSON
+                        </button>
+                        <button
+                          type="button"
+                          disabled={vaultInitBusy}
+                          onClick={onResetWithNewPhrase}
+                          className="inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-60 cursor-pointer"
+                        >
+                          {vaultInitBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                          Create new identity
+                        </button>
+                      </div>
                     </div>
                   )}
                 </div>
@@ -666,6 +697,19 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
                     >
                       Cancel
                     </button>
+                    <label className="ml-auto text-sm text-[var(--hw-ink-faint)] hover:text-[var(--hw-accent)] cursor-pointer">
+                      Or import JSON
+                      <input
+                        type="file"
+                        accept="application/json,.json"
+                        className="hidden"
+                        onChange={(e) => {
+                          onImportLegacyJson(e.target.files?.[0] ?? null);
+                          e.target.value = '';
+                          setActiveDrawer(null);
+                        }}
+                      />
+                    </label>
                   </div>
                 </div>
               )}
@@ -673,8 +717,9 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
               {activeDrawer === 'server' && (
                 <div className="space-y-2.5 rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-3.5">
                   <p className="text-sm text-[var(--hw-ink-muted)]">
-                    Run the command below to start the seller server. Replace the placeholder with
-                    your recovery phrase.
+                    {hasRecoveryPhrase
+                      ? 'Run the command below to start the seller server. Replace the placeholder with your recovery phrase.'
+                      : 'Run the command below to start the seller server using your exported JSON backup.'}
                   </p>
                   <div className="flex items-start gap-2">
                     <code className="min-w-0 flex-1 break-all rounded-lg border border-[var(--hw-border)] bg-[var(--hw-bg)] px-2.5 py-1.5 font-mono-code text-sm text-[var(--hw-ink)]">

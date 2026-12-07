@@ -8,6 +8,7 @@ import {
   deriveHashLockEscrowAddress,
   derivePayoutAddressFromXpub,
   derivePerOfferSellerKeypairBrowser,
+  derivePubkeyHex,
   deriveSellerSeedMaterialFromPhrase,
   generateSellerRecoveryPhrase,
   isValidHdXpub,
@@ -831,6 +832,66 @@ export async function signNostrAttestationWithNip07(vault: SellerVault): Promise
     nostrAttestation: attestation,
   });
   return { vault: updated, npub, attestation };
+}
+
+export function exportSellerVaultJson(vault: SellerVault): string {
+  return JSON.stringify(
+    {
+      schema: 'hashwick.seller-vault.v1',
+      exportedAt: new Date().toISOString(),
+      warning:
+        'Keep this file private: it contains your ML-DSA-65 creator signing key, listing master keys (K_master), and active swap preimages. No BCH wallet seed is stored here.',
+      vault,
+    },
+    null,
+    2,
+  );
+}
+
+export function importSellerVaultJson(rawText: string): SellerVault {
+  const parsed = JSON.parse(rawText) as { schema?: string; vault?: SellerVault };
+  const candidate = parsed.vault ?? (parsed as unknown as SellerVault);
+  if (
+    !candidate?.identity?.creator_id ||
+    !candidate?.identity?.public_key_hex ||
+    !candidate?.identity?.secret_key_hex ||
+    !candidate?.escrowClaimKey?.privateKeyHex
+  ) {
+    throw new Error('Invalid Hashwick seller backup file');
+  }
+  const normalized: SellerVault = {
+    version: 1,
+    creatorName: candidate.creatorName || 'Independent Creator',
+    verifiedDomain: candidate.verifiedDomain || '',
+    payoutAddress: candidate.payoutAddress || '',
+    ...(candidate.payoutXpub ? { payoutXpub: candidate.payoutXpub } : {}),
+    ...(typeof candidate.nextPayoutIndex === 'number'
+      ? { nextPayoutIndex: candidate.nextPayoutIndex }
+      : {}),
+    ...(candidate.tipAddress ? { tipAddress: candidate.tipAddress } : {}),
+    ...(candidate.nostrNpub ? { nostrNpub: candidate.nostrNpub } : {}),
+    ...(candidate.nostrAttestation ? { nostrAttestation: candidate.nostrAttestation } : {}),
+    ...(candidate.creatorLinks?.length ? { creatorLinks: candidate.creatorLinks } : {}),
+    identity: candidate.identity,
+    ...(candidate.kemKey?.encapsKeyHex && candidate.kemKey?.decapsKeyHex
+      ? { kemKey: candidate.kemKey }
+      : {}),
+    escrowClaimKey: {
+      privateKeyHex: candidate.escrowClaimKey.privateKeyHex,
+      publicKeyHex:
+        candidate.escrowClaimKey.publicKeyHex ||
+        derivePubkeyHex(candidate.escrowClaimKey.privateKeyHex),
+    },
+    catalog: candidate.catalog ?? {},
+    sessions: candidate.sessions ?? {},
+    ...(typeof candidate.profileRevision === 'number'
+      ? { profileRevision: candidate.profileRevision }
+      : {}),
+    ...(candidate.recoveryPhrase ? { recoveryPhrase: candidate.recoveryPhrase } : {}),
+    createdAt: candidate.createdAt ?? new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+  return saveSellerVault(normalized);
 }
 
 export interface BrowserListingBody {

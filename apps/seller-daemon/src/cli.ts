@@ -9,7 +9,7 @@ import {
   type BchNetwork,
   type ZeroConfElectrumClient,
 } from '@hashwick/contracts';
-import { DaemonStore } from './store.js';
+import { DaemonStore, type DaemonCatalogItem } from './store.js';
 import { OutboundSellerWorker } from './outbound-worker.js';
 
 interface SavedDaemonConfig {
@@ -32,7 +32,32 @@ interface SavedDaemonConfig {
 
 interface LoadedSellerConfig {
   cfg: SavedDaemonConfig;
-  source: 'generated' | 'phrase';
+  catalog: DaemonCatalogItem[];
+  source: 'generated' | 'phrase' | 'vault';
+}
+
+interface ImportedCatalogEntry {
+  listingId: string;
+  revision?: number;
+  priceSats?: number;
+  refundTimeoutBlocks?: number;
+  kMasterHex: string;
+  hMasterHex: string;
+  ciphertextSha256: string;
+}
+
+interface ImportedSellerVault {
+  identity?: {
+    creator_id: string;
+    creator_id_prefix_hex: string;
+    public_key_hex: string;
+    secret_key_hex: string;
+  };
+  escrowClaimKey?: { privateKeyHex: string };
+  kemKey?: { encapsKeyHex: string; decapsKeyHex: string };
+  payoutAddress?: string;
+  payoutXpub?: string;
+  catalog?: Record<string, ImportedCatalogEntry> | ImportedCatalogEntry[];
 }
 
 const indexerUrl = process.env.HASHWICK_INDEXER_URL ?? 'http://127.0.0.1:4787';
@@ -41,6 +66,31 @@ const electrumHost = process.env.HASHWICK_ELECTRUM_HOST?.trim();
 const defaultMode = process.env.HASHWICK_DELIVERY_MODE === 'next-block' ? 'next-block' : 'instant';
 const dataDir = resolve(process.env.HASHWICK_DATA_DIR ?? `./data/daemon-${network}`);
 const configPath = resolve(dataDir, 'seller-keys.json');
+
+function vaultPathFromArgs(): string | null {
+  const args = process.argv.slice(2);
+  const flagIndex = args.findIndex(
+    (arg) => arg === '--vault' || arg === '--backup' || arg === '--vault-file',
+  );
+  if (flagIndex >= 0) {
+    const value = args[flagIndex + 1];
+    if (!value) {
+      throw new Error('--vault requires a path to a seller backup JSON file');
+    }
+    return resolve(value);
+  }
+  const equalsForm = args.find(
+    (arg) => arg.startsWith('--vault=') || arg.startsWith('--backup='),
+  );
+  if (equalsForm) return resolve(equalsForm.split('=').slice(1).join('='));
+  const envPath = process.env.HASHWICK_VAULT_FILE ?? process.env.HASHWICK_BACKUP_FILE;
+  return envPath ? resolve(envPath) : null;
+}
+
+function requireString(value: string | undefined, label: string): string {
+  if (!value) throw new Error(`Imported seller JSON is missing ${label}`);
+  return value;
+}
 
 function phraseFilePathFromArgs(): string | null {
   const args = process.argv.slice(2);
@@ -113,8 +163,68 @@ async function loadRecoveryPhraseConfig(
         secret_key_hex: identity.secret_key_hex,
       },
     },
+    catalog: [],
     source: 'phrase',
   };
+}
+
+function loadLegacyVaultConfig(vaultPath: string, createdAt: string): LoadedSellerConfig {
+  if (!existsSync(vaultPath)) {
+    throw new Error(`Seller JSON file not found: ${vaultPath}`);
+  }
+  const parsed = JSON.parse(readFileSync(vaultPath, 'utf8')) as {
+    vault?: ImportedSellerVault;
+  } & ImportedSellerVault;
+  const vault = parsed.vault ?? parsed;
+  const identity = vault.identity;
+  const cfg: SavedDaemonConfig = {
+    createdAt,
+    network,
+    sellerHotPrivKeyHex: requireString(
+      vault.escrowClaimKey?.privateKeyHex,
+      'escrowClaimKey.privateKeyHex',
+    ),
+    payoutAddress: process.env.HASHWICK_PAYOUT_ADDRESS ?? vault.payoutAddress ?? '',
+    payoutXpub: process.env.HASHWICK_PAYOUT_XPUB ?? vault.payoutXpub,
+    ...(vault.kemKey?.encapsKeyHex && vault.kemKey?.decapsKeyHex
+      ? {
+          sellerKem: {
+            encaps_key_hex: vault.kemKey.encapsKeyHex,
+            decaps_key_hex: vault.kemKey.decapsKeyHex,
+          },
+        }
+      : {}),
+    creatorIdentity: {
+      creator_id: requireString(identity?.creator_id, 'identity.creator_id'),
+      creator_id_prefix_hex: requireString(
+        identity?.creator_id_prefix_hex,
+        'identity.creator_id_prefix_hex',
+      ),
+      public_key_hex: requireString(identity?.public_key_hex, 'identity.public_key_hex'),
+      secret_key_hex: requireString(identity?.secret_key_hex, 'identity.secret_key_hex'),
+    },
+  };
+  if (!cfg.payoutAddress && !cfg.payoutXpub) {
+    throw new Error(
+      'Set HASHWICK_PAYOUT_XPUB or HASHWICK_PAYOUT_ADDRESS; the imported seller JSON has no payout destination.',
+    );
+  }
+  const entries = Array.isArray(vault.catalog)
+    ? vault.catalog
+    : vault.catalog
+      ? Object.values(vault.catalog)
+      : [];
+  const catalog: DaemonCatalogItem[] = entries.map((entry) => ({
+    listingId: requireString(entry.listingId, 'catalog.listingId'),
+    revision: Number(entry.revision ?? 1),
+    priceSats: Number(entry.priceSats ?? 0),
+    fulfillmentMode: defaultMode,
+    refundTimeoutBlocks: Number(entry.refundTimeoutBlocks ?? 288),
+    kMasterHex: requireString(entry.kMasterHex, 'catalog.kMasterHex'),
+    hMasterHex: requireString(entry.hMasterHex, 'catalog.hMasterHex'),
+    ciphertextSha256: requireString(entry.ciphertextSha256, 'catalog.ciphertextSha256'),
+  }));
+  return { cfg, catalog, source: 'vault' };
 }
 
 async function loadSellerConfig(): Promise<LoadedSellerConfig> {
@@ -123,13 +233,18 @@ async function loadSellerConfig(): Promise<LoadedSellerConfig> {
     return loadRecoveryPhraseConfig(recoveryPhrase, new Date().toISOString());
   }
 
+  const vaultPath = vaultPathFromArgs();
+  if (vaultPath) {
+    return loadLegacyVaultConfig(vaultPath, new Date().toISOString());
+  }
+
   if (existsSync(configPath)) {
     const cfg = JSON.parse(readFileSync(configPath, 'utf8')) as SavedDaemonConfig;
     if (!cfg.sellerKem) {
       cfg.sellerKem = await pqCrypto.generateKem();
       writeFileSync(configPath, JSON.stringify(cfg, null, 2), { mode: 0o600 });
     }
-    return { cfg, source: 'generated' };
+    return { cfg, catalog: [], source: 'generated' };
   }
 
   const sellerHot = generateBchKeypair(network);
@@ -152,7 +267,7 @@ async function loadSellerConfig(): Promise<LoadedSellerConfig> {
   };
   mkdirSync(dataDir, { recursive: true });
   writeFileSync(configPath, JSON.stringify(cfg, null, 2), { mode: 0o600 });
-  return { cfg, source: 'generated' };
+  return { cfg, catalog: [], source: 'generated' };
 }
 
 async function main() {
@@ -170,6 +285,9 @@ async function main() {
   };
 
   const store = new DaemonStore(resolve(dataDir, 'daemon.sqlite'));
+  for (const item of loaded.catalog) {
+    store.upsertCatalogItem(item);
+  }
   const worker = new OutboundSellerWorker({
     indexerUrl,
     store,
@@ -195,7 +313,11 @@ async function main() {
   console.log(`  Indexer Mailbox: ${indexerUrl} (outbound-only · zero port forwarding)`);
   console.log(
     `  Identity Source: ${
-      loaded.source === 'phrase' ? 'recovery phrase (auto-sync enabled)' : 'generated config'
+      loaded.source === 'phrase'
+        ? 'recovery phrase (auto-sync enabled)'
+        : loaded.source === 'vault'
+          ? 'imported JSON backup (auto-sync enabled)'
+          : 'generated config'
     }`,
   );
   console.log(`  Catalog:         ${store.listCatalogItems().length} listing(s)`);

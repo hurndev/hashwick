@@ -32,8 +32,10 @@ import {
 import {
   buildAndSignCreatorProfile,
   ensureSellerVault,
+  exportSellerVaultJson,
   finalizeBrowserListingSubmission,
   hasSellerPayoutConfigured,
+  importSellerVaultJson,
   isValidDomain,
   loadSellerVault,
   normalizeDomainInput,
@@ -60,6 +62,7 @@ import {
 import { useSellerPresence } from '../lib/useSellerPresence';
 import { useSellerRandomSampleReveals } from '../lib/useSellerRandomSampleReveals';
 import { bchWalletConnector, type ConnectedWalletState } from '../lib/walletConnector';
+import { downloadJsonFile } from '../lib/download';
 import { BackButton } from './BackButton';
 import { CopyableHash } from './CopyableHash';
 import { SellerVaultCard } from './SellerVaultCard';
@@ -301,6 +304,43 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
       setErrorMessage(err instanceof Error ? err.message : String(err));
     } finally {
       setVaultInitBusy(false);
+    }
+  };
+
+  const handleImportLegacyJson = async (file: File | null) => {
+    if (!file) return;
+    setErrorMessage(null);
+    setStatusMessage(null);
+    try {
+      let imported = importSellerVaultJson(await file.text());
+      const remoteProfile = await fetchCreatorProfileLive(imported.identity.creator_id);
+      if (
+        remoteProfile &&
+        remoteProfile.body.revision > (imported.profileRevision ?? 0)
+      ) {
+        imported = saveSellerVault({
+          ...imported,
+          creatorName: remoteProfile.body.creatorName,
+          verifiedDomain: remoteProfile.body.verifiedDomain ?? '',
+          nostrNpub: remoteProfile.body.nostrNpub ?? '',
+          nostrAttestation: remoteProfile.body.nostrAttestation ?? null,
+          creatorLinks: remoteProfile.body.creatorLinks ?? [],
+          tipAddress: remoteProfile.body.tipAddress ?? '',
+          profileRevision: remoteProfile.body.revision,
+        });
+      }
+      setBrowserVault(imported);
+      setPayoutDraft(sellerPayoutDisplayValue(imported));
+      setTipAddressDraft(imported.tipAddress || '');
+      setDomainDraft(imported.verifiedDomain || '');
+      setNostrNpubDraft(imported.nostrNpub || '');
+      setCreatorLinkUrlDraft(imported.creatorLinks?.[0]?.url || '');
+      setDomainVerification(null);
+      setCreatorNameDraft(imported.creatorName);
+      setStatusMessage(`Imported seller backup (${imported.identity.creator_id}).`);
+      await onRefresh();
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : String(err));
     }
   };
 
@@ -635,6 +675,14 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
         onCheckDomain={() => void handleCheckDomain()}
         onRestoreFromPhrase={handleRestoreFromPhrase}
         onResetWithNewPhrase={() => void handleResetWithNewPhrase()}
+        onExportLegacyJson={() => {
+          if (!browserVault) return;
+          downloadJsonFile(
+            `hashwick-seller-backup-${browserVault.identity.creator_id.slice(0, 10)}.json`,
+            exportSellerVaultJson(browserVault),
+          );
+        }}
+        onImportLegacyJson={(file) => void handleImportLegacyJson(file)}
       />
 
       {/* Outbound Lightweight Auto-Server Control Card */}
