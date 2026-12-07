@@ -17,7 +17,11 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
       - run: npm ci
+      - name: Build Rust PQ crypto CLI
+        run: cargo build --release -p hashwick-cli
       - name: Build workspace packages
         run: |
           npm run build --workspace=packages/protocol

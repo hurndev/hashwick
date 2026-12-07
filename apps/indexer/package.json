@@ -7,7 +7,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "start": "node dist/cli.js",
-    "test": "npm run build && node --test dist/**/*.test.js"
+    "test": "npm run build && node --test --test-force-exit --test-timeout=60000 dist/**/*.test.js"
   },
   "dependencies": {
     "@bitauth/libauth": "^3.1.0-next.8",
