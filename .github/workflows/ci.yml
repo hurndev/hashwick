@@ -10,6 +10,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # This repository uses SHA-256 object format; fetch refs instead of a raw commit SHA.
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 22
