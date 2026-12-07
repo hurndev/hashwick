@@ -8,7 +8,9 @@ import {
 import type { Listing } from '../data/catalog';
 import {
   fetchCreatorDomainVerificationLive,
+  fetchCreatorProfileLive,
   type CreatorDomainVerification,
+  type RemoteSignedCreatorProfile,
 } from '../lib/liveApi';
 import type { ConnectedWalletState } from '../lib/walletConnector';
 import { BackButton } from './BackButton';
@@ -37,36 +39,53 @@ export const CreatorPage: React.FC<CreatorPageProps> = ({
   );
   const profile = creatorListings[0] ?? null;
   const [verification, setVerification] = useState<CreatorDomainVerification | null>(null);
+  const [signedProfile, setSignedProfile] = useState<RemoteSignedCreatorProfile | null>(null);
   const [showTipPanel, setShowTipPanel] = useState(false);
 
   useEffect(() => {
     let active = true;
     setVerification(null);
+    setSignedProfile(null);
     setShowTipPanel(false);
-    void fetchCreatorDomainVerificationLive(creatorId).then((result) => {
-      if (active) setVerification(result);
+    void Promise.all([
+      fetchCreatorDomainVerificationLive(creatorId),
+      fetchCreatorProfileLive(creatorId),
+    ]).then(([result, profileResult]) => {
+      if (!active) return;
+      setVerification(result);
+      setSignedProfile(profileResult);
     });
     return () => {
       active = false;
     };
   }, [creatorId]);
 
-  const claimedDomain =
-    verification?.domain ??
-    creatorListings.find((listing) => listing.verifiedDomain)?.verifiedDomain ??
-    null;
-  const domainVerified = verification?.status === 'verified';
+  // The global signed profile is authoritative when present (even with zero listings).
+  const profileBody = signedProfile?.body ?? null;
+  const claimedDomain = profileBody
+    ? profileBody.verifiedDomain
+    : (verification?.domain ??
+      creatorListings.find((listing) => listing.verifiedDomain)?.verifiedDomain ??
+      null);
+  const domainVerified =
+    Boolean(claimedDomain) &&
+    verification?.status === 'verified' &&
+    (!verification.domain || verification.domain === claimedDomain);
   const nostrListing = creatorListings.find((listing) => listing.nostrNpub) ?? null;
-  const nostrNpub = nostrListing?.nostrNpub ?? null;
-  const nostrVerified = Boolean(nostrListing?.nostrVerified);
-  const creatorLinks =
-    creatorListings.find((listing) => listing.creatorLinks && listing.creatorLinks.length > 0)
-      ?.creatorLinks ?? [];
-  const tipAddress =
-    creatorListings.find((listing) => listing.tipAddress)?.tipAddress ??
-    creatorListings.find((listing) => listing.payoutAddress)?.payoutAddress ??
-    null;
-  const creatorName = profile?.creatorName ?? 'Creator';
+  const nostrNpub = profileBody ? profileBody.nostrNpub : nostrListing?.nostrNpub ?? null;
+  const nostrVerified = profileBody
+    ? Boolean(profileBody.nostrAttestation)
+    : Boolean(nostrListing?.nostrVerified);
+  const creatorLinks = profileBody
+    ? profileBody.creatorLinks ?? []
+    : (creatorListings.find((listing) => listing.creatorLinks && listing.creatorLinks.length > 0)
+        ?.creatorLinks ?? []);
+  const tipAddress = profileBody
+    ? profileBody.tipAddress
+    : (creatorListings.find((listing) => listing.tipAddress)?.tipAddress ??
+      creatorListings.find((listing) => listing.payoutAddress)?.payoutAddress ??
+      null);
+  const creatorName = profileBody?.creatorName ?? profile?.creatorName ?? 'Creator';
   const domainHref = claimedDomain
     ? /^https?:\/\//i.test(claimedDomain)
       ? claimedDomain

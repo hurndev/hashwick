@@ -2,12 +2,14 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type {
+  CreatorProfileBody,
   FulfillmentMode,
   ProofOfPurchaseReport,
   PurchaseRequestKind,
   PurchaseRequestRecord,
   PurchaseRequestStatus,
   SealedEnvelope,
+  SignedCreatorProfile,
   SignedListing,
   SignedRandomSampleSet,
   SignedSellerReportReply,
@@ -160,6 +162,14 @@ export class IndexerStore {
         reason TEXT NOT NULL,
         banned_at TEXT NOT NULL
       );
+
+      -- Global creator profiles (PQ-signed; edited once and applied to every listing).
+      CREATE TABLE IF NOT EXISTS creator_profiles (
+        creator_id TEXT PRIMARY KEY,
+        revision INTEGER NOT NULL,
+        signed_json TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
     `);
 
     const listingColumns = this.db.prepare(`PRAGMA table_info(listings)`).all() as Array<{
@@ -278,16 +288,32 @@ export class IndexerStore {
     includeDelisted?: boolean;
     category?: string;
     query?: string;
+    creatorId?: string;
   }): StoredListingRow[] {
     const rows = this.db
       .prepare(`SELECT * FROM listings ORDER BY updated_at DESC`)
       .all() as Array<Record<string, unknown>>;
     const q = filters?.query?.trim().toLowerCase() ?? '';
+    const profileByCreator = new Map<string, CreatorProfileBody>();
+    if (q) {
+      const profileRows = this.db
+        .prepare(`SELECT creator_id, signed_json FROM creator_profiles`)
+        .all() as Array<{ creator_id: string; signed_json: string }>;
+      for (const profileRow of profileRows) {
+        try {
+          const profile = JSON.parse(profileRow.signed_json) as SignedCreatorProfile;
+          if (profile?.body) profileByCreator.set(profileRow.creator_id, profile.body);
+        } catch {
+          // Ignore malformed profile rows; listings still render from their own signed body.
+        }
+      }
+    }
     return rows
       .map((r) => this.mapListing(r))
       .filter((item) => {
         if (!filters?.includePending && item.approvalStatus !== 'approved') return false;
         if (!filters?.includeDelisted && item.status !== 'active') return false;
+        if (filters?.creatorId && item.creatorId !== filters.creatorId) return false;
         if (
           filters?.category &&
           filters.category !== 'All' &&
@@ -297,8 +323,11 @@ export class IndexerStore {
         }
         if (q) {
           const b = item.signedListing.body;
-          const hay =
-            `${b.title} ${b.subtitle} ${b.creatorName} ${b.verifiedDomain ?? ''} ${b.category}`.toLowerCase();
+          const profile = profileByCreator.get(item.creatorId);
+          const hay = (
+            `${b.title} ${b.subtitle} ${b.creatorName} ${b.verifiedDomain ?? ''} ${b.category} ` +
+            `${profile?.creatorName ?? ''} ${profile?.verifiedDomain ?? ''}`
+          ).toLowerCase();
           if (!hay.includes(q)) return false;
         }
         return true;
@@ -493,10 +522,51 @@ export class IndexerStore {
     return rows.map((row) => this.mapListing(row));
   }
 
+  // --- Global creator profiles ---
+
+  getCreatorProfile(creatorId: string): SignedCreatorProfile | null {
+    const row = this.db
+      .prepare(`SELECT signed_json FROM creator_profiles WHERE creator_id = ?`)
+      .get(creatorId) as { signed_json: string } | undefined;
+    if (!row) return null;
+    try {
+      return JSON.parse(String(row.signed_json)) as SignedCreatorProfile;
+    } catch {
+      return null;
+    }
+  }
+
+  upsertCreatorProfile(profile: SignedCreatorProfile): SignedCreatorProfile {
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO creator_profiles (creator_id, revision, signed_json, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(creator_id) DO UPDATE SET
+           revision = excluded.revision,
+           signed_json = excluded.signed_json,
+           updated_at = excluded.updated_at`,
+      )
+      .run(profile.body.creatorId, profile.body.revision, JSON.stringify(profile), now);
+    return this.getCreatorProfile(profile.body.creatorId) ?? profile;
+  }
+
   getCreatorDomainMaterial(creatorId: string): {
     domain: string;
     creatorPublicKeyHex: string;
   } | null {
+    // The latest signed creator profile is authoritative. An explicit `null` domain means
+    // the creator cleared it, so we must NOT resurrect a stale domain from older listings.
+    const profile = this.getCreatorProfile(creatorId);
+    if (profile) {
+      const domain = profile.body.verifiedDomain?.trim();
+      if (!domain) return null;
+      return {
+        domain: domain.toLowerCase(),
+        creatorPublicKeyHex: profile.creatorPublicKeyHex,
+      };
+    }
+
     const rows = this.db
       .prepare(`SELECT signed_json FROM listings WHERE creator_id = ?`)
       .all(creatorId) as Array<{ signed_json: string }>;

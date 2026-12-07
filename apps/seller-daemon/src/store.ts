@@ -163,6 +163,10 @@ export class DaemonStore {
     return this.mapCatalog(row);
   }
 
+  removeCatalogItem(listingId: string): void {
+    this.db.prepare(`DELETE FROM catalog WHERE listing_id = ?`).run(listingId);
+  }
+
   listCatalogItems(): DaemonCatalogItem[] {
     const rows = this.db
       .prepare(`SELECT * FROM catalog ORDER BY listing_id ASC`)

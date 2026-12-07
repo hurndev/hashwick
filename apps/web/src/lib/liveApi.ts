@@ -157,6 +157,38 @@ export interface LiveDefectReport {
   sellerReply?: LiveSignedSellerReportReply | null;
 }
 
+export interface RemoteCreatorProfileLink {
+  label: string;
+  url: string;
+}
+
+export interface RemoteCreatorProfileBody {
+  version: 1;
+  creatorId: string;
+  revision: number;
+  creatorName: string;
+  verifiedDomain: string | null;
+  nostrNpub: string | null;
+  nostrAttestation: {
+    id: string;
+    pubkey: string;
+    created_at: number;
+    kind: number;
+    tags: string[][];
+    content: string;
+    sig: string;
+  } | null;
+  creatorLinks: RemoteCreatorProfileLink[];
+  tipAddress: string | null;
+  updatedAt: string;
+}
+
+export interface RemoteSignedCreatorProfile {
+  body: RemoteCreatorProfileBody;
+  creatorPublicKeyHex: string;
+  signatureHex: string;
+}
+
 export interface RemoteSignedListingRow {
   listingId: string;
   creatorId: string;
@@ -173,6 +205,8 @@ export interface RemoteSignedListingRow {
   defectReportCount?: number;
   randomSamplingStatus?: 'none' | 'awaiting_block' | 'awaiting_reveal' | 'ready';
   randomSampleRevealedCount?: number;
+  /** Global creator profile; overrides stale per-listing profile fields when present. */
+  creatorProfile?: RemoteSignedCreatorProfile | null;
   signedListing: {
     body: {
       listingId: string;
@@ -438,6 +472,9 @@ function previewKindFor(mimeType: string): FreePreviewKind {
 
 export function mapRemoteRowToListing(row: RemoteSignedListingRow, index: number): Listing {
   const b = row.signedListing.body;
+  // A global Creator Profile is authoritative: when it exists, its fields override stale
+  // per-listing metadata (including a cleared `verifiedDomain: null`).
+  const profileBody = row.creatorProfile?.body ?? null;
   const priceBch = Number((b.priceSats / 1e8).toFixed(6));
   const priceUsd = estimateUsdFromBch(priceBch);
   const mode = row.liveFulfillmentMode ?? (row.sellerOnline ? b.fulfillment.mode : 'manual');
@@ -476,15 +513,17 @@ export function mapRemoteRowToListing(row: RemoteSignedListingRow, index: number
     )
       ? b.category
       : 'Software') as Listing['category'],
-    creatorName: b.creatorName,
+    creatorName: profileBody ? profileBody.creatorName : b.creatorName,
     creatorId: b.creatorId,
     sellerKemPubkeyHex: b.sellerKemPubkeyHex,
-    tipAddress: b.tipAddress ?? null,
+    tipAddress: profileBody ? profileBody.tipAddress : b.tipAddress ?? null,
     payoutAddress: b.payoutAddress,
-    verifiedDomain: b.verifiedDomain,
-    nostrNpub: b.nostrNpub ?? null,
-    nostrVerified: Boolean(b.nostrNpub && b.nostrAttestation?.sig),
-    creatorLinks: b.creatorLinks ?? [],
+    verifiedDomain: profileBody ? profileBody.verifiedDomain : b.verifiedDomain,
+    nostrNpub: profileBody ? profileBody.nostrNpub : b.nostrNpub ?? null,
+    nostrVerified: profileBody
+      ? Boolean(profileBody.nostrAttestation)
+      : Boolean(b.nostrNpub && b.nostrAttestation?.sig),
+    creatorLinks: profileBody ? profileBody.creatorLinks ?? [] : b.creatorLinks ?? [],
     priceBch,
     priceUsd,
     allowPayWhatYouWant: Boolean(b.allowPayWhatYouWant),
@@ -577,6 +616,49 @@ export async function fetchCreatorDomainVerificationLive(
   } catch {
     return null;
   }
+}
+
+/** Fetch the global, listing-independent Creator Profile (null when none published yet). */
+export async function fetchCreatorProfileLive(
+  creatorId: string,
+): Promise<RemoteSignedCreatorProfile | null> {
+  try {
+    const res = await fetch(
+      `${INDEXER_URL}/api/creators/${encodeURIComponent(creatorId)}/profile`,
+      { signal: AbortSignal.timeout(10_000) },
+    );
+    if (!res.ok) return null;
+    const data = (await res.json().catch(() => null)) as
+      | { profile?: RemoteSignedCreatorProfile | null }
+      | null;
+    return data?.profile ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Publish a fresh signed Creator Profile revision (409 when the remote revision is newer). */
+export async function publishCreatorProfileLive(
+  profile: RemoteSignedCreatorProfile,
+): Promise<RemoteSignedCreatorProfile> {
+  const res = await fetch(
+    `${INDEXER_URL}/api/creators/${encodeURIComponent(profile.body.creatorId)}/profile`,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(profile),
+      signal: AbortSignal.timeout(15_000),
+    },
+  );
+  const data = (await res.json().catch(() => null)) as
+    | { profile?: RemoteSignedCreatorProfile; error?: string; currentRevision?: number }
+    | null;
+  if (!res.ok || !data?.profile) {
+    const current =
+      typeof data?.currentRevision === 'number' ? ` (server revision ${data.currentRevision})` : '';
+    throw new Error(data?.error ?? `Creator profile update failed (${res.status})${current}`);
+  }
+  return data.profile;
 }
 
 export async function fetchLiveWalletStatus(): Promise<LiveWalletStatus | null> {

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type {
+  CreatorProfileBody,
   DirectPaymentInvoiceBody,
   ListingBody,
   MailboxClaimSubmissionBody,
@@ -59,6 +60,40 @@ export function canonicalReportReplyBytes(body: SellerReportReplyBody): Uint8Arr
 
 export function canonicalRandomSampleSetBytes(body: RandomSampleSetBody): Uint8Array {
   return new TextEncoder().encode(`hashwick:random-samples:v1\n${canonicalJson(body)}`);
+}
+
+export function canonicalCreatorProfileBytes(body: CreatorProfileBody): Uint8Array {
+  return new TextEncoder().encode(`hashwick:creator-profile:v1\n${canonicalJson(body)}`);
+}
+
+/**
+ * Deterministically derive the per-listing master key `K_master` from the creator's
+ * ML-DSA-65 secret key and the listing ID ("export once, sell forever").
+ *
+ * MUST match the browser WebCrypto implementation byte-for-byte:
+ *   seed   = SHA256("hashwick:listing-seed:v1\n" || creatorSecretKeyBytes)
+ *   K_master = SHA256("hashwick:listing-kmaster:v1\n" || seed || "\n" || listingId)
+ */
+export function deriveListingMasterKeyHex(
+  creatorSecretKeyHex: string,
+  listingId: string,
+): string {
+  const cleanSecret = creatorSecretKeyHex.trim().toLowerCase();
+  if (!cleanSecret || cleanSecret.length % 2 !== 0 || !/^[0-9a-f]+$/.test(cleanSecret)) {
+    throw new Error('Invalid creatorSecretKeyHex');
+  }
+  if (!listingId.trim()) {
+    throw new Error('listingId is required');
+  }
+  const seed = createHash('sha256')
+    .update(Buffer.from('hashwick:listing-seed:v1\n', 'utf8'))
+    .update(Buffer.from(cleanSecret, 'hex'))
+    .digest();
+  return createHash('sha256')
+    .update(Buffer.from('hashwick:listing-kmaster:v1\n', 'utf8'))
+    .update(seed)
+    .update(Buffer.from(`\n${listingId}`, 'utf8'))
+    .digest('hex');
 }
 
 export function sha256Hex(data: Uint8Array | string): string {

@@ -12,7 +12,7 @@ import {
   guessPreviewMimeType,
   selectRandomSampleSlicesBrowser,
 } from './randomSampling';
-import { canonicalJson, type SellerVault } from './sellerVault';
+import { canonicalJson, resolveListingMasterKeyHex, type SellerVault } from './sellerVault';
 import { hexToBytes, wasmCrypto } from './wasmCrypto';
 
 export type RandomSampleRevealResult = 'ready' | 'awaiting_block' | 'published';
@@ -28,8 +28,12 @@ export async function revealRandomSamplesForListing(
   if (row.creatorId !== vault.identity.creator_id) {
     throw new Error('This listing belongs to a different seller identity.');
   }
-  const catalogEntry = vault.catalog[row.listingId];
-  if (!catalogEntry?.kMasterHex) {
+  const kMasterHex = await resolveListingMasterKeyHex(
+    vault,
+    row.listingId,
+    body.masterKeyCommitment,
+  );
+  if (!kMasterHex) {
     throw new Error('K_master is missing from this Seller Vault. Restore your seller backup to reveal samples.');
   }
 
@@ -67,11 +71,7 @@ export async function revealRandomSamplesForListing(
   const samples: LiveRandomSampleRevealEntry[] = [];
   for (const pick of selected) {
     const artifact = artifacts.find((item) => item.id === pick.artifactId)!;
-    const proof = await wasmCrypto.proveSample(
-      catalogEntry.kMasterHex,
-      artifact.id,
-      artifact.keySaltHex,
-    );
+    const proof = await wasmCrypto.proveSample(kMasterHex, artifact.id, artifact.keySaltHex);
     const stored = await uploadOpaqueBlobLive(new Blob([new Uint8Array(hexToBytes(proof.pi_sample_hex))]));
     samples.push({
       artifactId: artifact.id,

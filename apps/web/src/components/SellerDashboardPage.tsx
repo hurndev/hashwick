@@ -20,7 +20,9 @@ import type { BrowserBchNetwork } from '@hashwick/contracts/browser';
 import { isValidHdXpub } from '@hashwick/contracts/browser';
 import {
   fetchCreatorDomainVerificationLive,
+  fetchCreatorProfileLive,
   INDEXER_URL,
+  publishCreatorProfileLive,
   toggleOutboundDaemonLive,
   type CreatorDomainVerification,
   type LivePurchaseRequest,
@@ -28,6 +30,7 @@ import {
   type RemoteSignedListingRow,
 } from '../lib/liveApi';
 import {
+  buildAndSignCreatorProfile,
   ensureSellerVault,
   exportSellerVaultJson,
   finalizeBrowserListingSubmission,
@@ -37,6 +40,7 @@ import {
   normalizeDomainInput,
   prepareListingRevisionFromBrowserVault,
   saveManualNostrAttestation,
+  saveSellerVault,
   sellerPayoutDisplayValue,
   signNostrAttestationWithNip07,
   updateSellerVaultProfile,
@@ -113,6 +117,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
   const [domainVerification, setDomainVerification] =
     useState<CreatorDomainVerification | null>(null);
   const [domainBusy, setDomainBusy] = useState(false);  const [nostrBusy, setNostrBusy] = useState(false);
+  const [profileSaving, setProfileSaving] = useState(false);
   const [busyDaemonToggle, setBusyDaemonToggle] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -271,9 +276,9 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
     }
   };
 
-  const handleSaveVaultProfile = (e: React.FormEvent) => {
+  const handleSaveVaultProfile = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!browserVault) return;
+    if (!browserVault || profileSaving) return;
     const normalizedDomain = normalizeDomainInput(domainDraft);
     if (normalizedDomain && !isValidDomain(normalizedDomain)) {
       setErrorMessage('Enter a valid domain such as example.com (no path or port).');
@@ -294,18 +299,55 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
           },
         ]
       : [];
-    const updated = updateSellerVaultProfile({
-      creatorName: creatorNameDraft,
-      payoutAddress: payoutDraft,
-      tipAddress: tipAddressDraft,
-      verifiedDomain: normalizedDomain,
-      nostrNpub: nostrNpubDraft.trim(),
-      creatorLinks,
-    });
+
+    setProfileSaving(true);
+    setErrorMessage(null);
+    setStatusMessage(null);
+
+    let updated: SellerVault;
+    try {
+      updated = updateSellerVaultProfile({
+        creatorName: creatorNameDraft,
+        payoutAddress: payoutDraft,
+        tipAddress: tipAddressDraft,
+        verifiedDomain: normalizedDomain,
+        nostrNpub: nostrNpubDraft.trim(),
+        creatorLinks,
+      });
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : String(err));
+      setProfileSaving(false);
+      return;
+    }
     setBrowserVault(updated);
     setDomainDraft(normalizedDomain);
-    setVaultSettingsOpen(false);
-    setStatusMessage('Seller profile & payout settings saved.');
+
+    try {
+      // Revision is monotonic across devices: never overwrite a newer remote profile.
+      const remote = await fetchCreatorProfileLive(updated.identity.creator_id);
+      const nextRevision =
+        Math.max(updated.profileRevision ?? 0, remote?.body.revision ?? 0) + 1;
+      const signed = await buildAndSignCreatorProfile(updated, nextRevision);
+      const published = await publishCreatorProfileLive(signed);
+      const withRevision = saveSellerVault({
+        ...updated,
+        profileRevision: published.body.revision,
+      });
+      setBrowserVault(withRevision);
+      setVaultSettingsOpen(false);
+      setStatusMessage('Profile updated across all your listings.');
+      await onRefresh();
+    } catch (err) {
+      // Local edits are already saved; surface the live-publish failure without losing them.
+      setBrowserVault(loadSellerVault());
+      setErrorMessage(
+        `Profile saved on this device, but publishing it live failed: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    } finally {
+      setProfileSaving(false);
+    }
   };
 
   const handleImportVault = async (file: File | null) => {
@@ -313,16 +355,34 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
     setErrorMessage(null);
     setStatusMessage(null);
     try {
-      const imported = importSellerVaultJson(await file.text());
+      let imported = importSellerVaultJson(await file.text());
+      // Hydrate newer storefront profile edits (if any) so an older export-once backup
+      // imported on a new device doesn't show stale name/domain/links.
+      const remoteProfile = await fetchCreatorProfileLive(imported.identity.creator_id);
+      if (
+        remoteProfile &&
+        remoteProfile.body.revision > (imported.profileRevision ?? 0)
+      ) {
+        imported = saveSellerVault({
+          ...imported,
+          creatorName: remoteProfile.body.creatorName,
+          verifiedDomain: remoteProfile.body.verifiedDomain ?? '',
+          nostrNpub: remoteProfile.body.nostrNpub ?? '',
+          nostrAttestation: remoteProfile.body.nostrAttestation ?? null,
+          creatorLinks: remoteProfile.body.creatorLinks ?? [],
+          tipAddress: remoteProfile.body.tipAddress ?? '',
+          profileRevision: remoteProfile.body.revision,
+        });
+      }
       setBrowserVault(imported);
       setPayoutDraft(sellerPayoutDisplayValue(imported));
       setTipAddressDraft(imported.tipAddress || '');
       setDomainDraft(imported.verifiedDomain || '');
+      setNostrNpubDraft(imported.nostrNpub || '');
+      setCreatorLinkUrlDraft(imported.creatorLinks?.[0]?.url || '');
       setDomainVerification(null);
       setCreatorNameDraft(imported.creatorName);
-      setStatusMessage(
-        `Imported Browser Seller Vault (${imported.identity.creator_id}) with ${Object.keys(imported.catalog).length} listing(s).`,
-      );
+      setStatusMessage(`Imported seller backup (${imported.identity.creator_id}).`);
       await onRefresh();
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err));
@@ -339,7 +399,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
       setBrowserVault(result.vault);
       setNostrNpubDraft(result.npub);
       setStatusMessage(
-        `Signed mutual Nostr attestation for ${result.npub}. Publish or update a listing to display your verified Nostr badge.`,
+        `Signed mutual Nostr attestation for ${result.npub}. Click Save Changes to update all your listings.`,
       );
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err));
@@ -357,7 +417,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
       setBrowserVault(result.vault);
       setNostrNpubDraft(result.npub);
       setStatusMessage(
-        `Attached signed NIP-01 attestation for ${result.npub}. Publish or update a listing to verify it on the storefront.`,
+        `Attached signed NIP-01 attestation for ${result.npub}. Click Save Changes to verify it storefront-wide.`,
       );
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err));
@@ -390,7 +450,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
         setErrorMessage('Could not reach the storefront to check the DNS record.');
       } else if (result.status === 'verified') {
         setStatusMessage(
-          `Domain ${domain} verified via DNS TXT. Publish or update a listing to display the badge.`,
+          `Domain ${domain} verified via DNS TXT. Click Save Changes to update all your listings.`,
         );
       } else {
         setStatusMessage(result.message);
@@ -508,6 +568,15 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
 
       <SellerVaultCard
         browserVault={browserVault}
+        listingCount={
+          browserVault
+            ? Math.max(
+                listingRows.filter((row) => row.creatorId === browserVault.identity.creator_id)
+                  .length,
+                Object.keys(browserVault.catalog).length,
+              )
+            : 0
+        }
         vaultSettingsOpen={vaultSettingsOpen}
         vaultInitBusy={vaultInitBusy}
         creatorNameDraft={creatorNameDraft}
@@ -516,6 +585,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
         domainDraft={domainDraft}
         nostrNpubDraft={nostrNpubDraft}
         nostrBusy={nostrBusy}
+        profileSaving={profileSaving}
         creatorLinkUrlDraft={creatorLinkUrlDraft}
         domainBusy={domainBusy}
         domainVerification={domainVerification}

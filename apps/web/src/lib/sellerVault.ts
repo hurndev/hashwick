@@ -14,9 +14,16 @@ import {
   type BrowserBchNetwork,
 } from '@hashwick/contracts/browser';
 import type { RandomSamplingFileStatus } from '../data/catalog';
-import { bytesToHex, sha256BlobStreamHex, wasmCrypto, type WasmIdentity } from './wasmCrypto';
+import {
+  bytesToHex,
+  hexToBytes,
+  sha256BlobStreamHex,
+  wasmCrypto,
+  type WasmIdentity,
+} from './wasmCrypto';
 import {
   fetchFiatRatesLive,
+  fetchLiveListings,
   INDEXER_URL,
   INSTANT_REFUND_TIMEOUT_BLOCKS,
   uploadBlobWithRetry,
@@ -51,6 +58,30 @@ export interface BrowserNostrAttestation {
   tags: string[][];
   content: string;
   sig: string;
+}
+
+export interface CreatorProfileLink {
+  label: string;
+  url: string;
+}
+
+export interface CreatorProfileBody {
+  version: 1;
+  creatorId: string;
+  revision: number;
+  creatorName: string;
+  verifiedDomain: string | null;
+  nostrNpub: string | null;
+  nostrAttestation: BrowserNostrAttestation | null;
+  creatorLinks: CreatorProfileLink[];
+  tipAddress: string | null;
+  updatedAt: string;
+}
+
+export interface SignedCreatorProfile {
+  body: CreatorProfileBody;
+  creatorPublicKeyHex: string;
+  signatureHex: string;
 }
 
 export interface BrowserContentSource {
@@ -162,6 +193,8 @@ export interface SellerVault {
   };
   catalog: Record<string, SellerCatalogEntry>;
   sessions: Record<string, SellerOfferSession>;
+  /** Last Creator Profile revision signed & published from this vault. */
+  profileRevision?: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -229,12 +262,125 @@ export function canonicalJson(value: unknown): string {
   return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(obj[k])}`).join(',')}}`;
 }
 
+/** Browser alias for the shared canonical JSON encoder. */
+export function canonicalJsonBrowser(value: unknown): string {
+  return canonicalJson(value);
+}
+
+/** Canonical bytes signed by the global, listing-independent Creator Profile. */
+export function canonicalCreatorProfileBytesBrowser(body: unknown): Uint8Array {
+  return new TextEncoder().encode(`hashwick:creator-profile:v1\n${canonicalJsonBrowser(body)}`);
+}
+
+/** Build and ML-DSA-65 sign the global Creator Profile that overlays every listing. */
+export async function buildAndSignCreatorProfile(
+  vault: SellerVault,
+  revision: number,
+): Promise<SignedCreatorProfile> {
+  const normalizedDomain = normalizeDomainInput(vault.verifiedDomain || '');
+  const body: CreatorProfileBody = {
+    version: 1,
+    creatorId: vault.identity.creator_id,
+    revision,
+    creatorName: vault.creatorName.trim() || 'Independent Creator',
+    verifiedDomain: normalizedDomain || null,
+    nostrNpub: vault.nostrNpub?.trim() || null,
+    nostrAttestation: vault.nostrAttestation ?? null,
+    creatorLinks: (vault.creatorLinks ?? [])
+      .map((link) => ({ label: link.label.trim(), url: link.url.trim() }))
+      .filter((link) => link.label && link.url),
+    tipAddress: vault.tipAddress?.trim() || null,
+    updatedAt: new Date().toISOString(),
+  };
+  const { signature_hex } = await wasmCrypto.sign(
+    vault.identity.public_key_hex,
+    vault.identity.secret_key_hex,
+    canonicalCreatorProfileBytesBrowser(body),
+  );
+  return {
+    body,
+    creatorPublicKeyHex: vault.identity.public_key_hex,
+    signatureHex: signature_hex,
+  };
+}
+
 export async function sha256HexBrowser(data: Uint8Array | string): Promise<string> {
   const raw = typeof data === 'string' ? new TextEncoder().encode(data) : data;
   const copy = new Uint8Array(raw.byteLength);
   copy.set(raw);
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', copy));
   return bytesToHex(digest);
+}
+
+function concatBytes(...parts: Uint8Array[]): Uint8Array<ArrayBuffer> {
+  const total = parts.reduce((sum, part) => sum + part.byteLength, 0);
+  const out = new Uint8Array(new ArrayBuffer(total));
+  let offset = 0;
+  for (const part of parts) {
+    out.set(part, offset);
+    offset += part.byteLength;
+  }
+  return out;
+}
+
+/**
+ * Deterministically derive a listing's `K_master` from the creator ML-DSA-65 secret key
+ * so one exported keyfile can unlock every current and future listing.
+ *
+ * Matches the Node backend byte-for-byte:
+ * `seed = SHA-256("hashwick:listing-seed:v1\n" || secretKeyBytes)`
+ * `K_master = SHA-256("hashwick:listing-kmaster:v1\n" || seed || "\n" || listingId)`
+ */
+export async function deriveListingMasterKeyHex(
+  creatorSecretKeyHex: string,
+  listingId: string,
+): Promise<string> {
+  const cleanSecret = creatorSecretKeyHex.trim().toLowerCase();
+  if (!/^(?:[0-9a-f]{2})+$/.test(cleanSecret)) {
+    throw new Error('Invalid ML-DSA-65 creator secret key hex.');
+  }
+  const encoder = new TextEncoder();
+  const seed = new Uint8Array(
+    await crypto.subtle.digest(
+      'SHA-256',
+      concatBytes(encoder.encode('hashwick:listing-seed:v1\n'), hexToBytes(cleanSecret)),
+    ),
+  );
+  const kMaster = new Uint8Array(
+    await crypto.subtle.digest(
+      'SHA-256',
+      concatBytes(
+        encoder.encode('hashwick:listing-kmaster:v1\n'),
+        seed,
+        encoder.encode(`\n${listingId}`),
+      ),
+    ),
+  );
+  return bytesToHex(kMaster);
+}
+
+/**
+ * Resolve a listing's `K_master` from the vault, preferring the stored value and falling
+ * back to deterministic derivation (so a fresh browser or older export-once backup can
+ * still fulfil listings it never saw). Every candidate is verified against the listing's
+ * on-chain `H_master` commitment.
+ */
+export async function resolveListingMasterKeyHex(
+  vault: SellerVault,
+  listingId: string,
+  expectedHMasterHex: string,
+): Promise<string | null> {
+  const expected = expectedHMasterHex.trim().toLowerCase();
+  const stored = vault.catalog[listingId]?.kMasterHex?.trim().toLowerCase();
+  if (stored) {
+    if (!expected) return stored;
+    if ((await sha256HexBrowser(hexToBytes(stored))) === expected) return stored;
+  }
+  // Free releases have no K_master commitment; never invent one for them.
+  if (!expected) return null;
+  const derived = await deriveListingMasterKeyHex(vault.identity.secret_key_hex, listingId);
+  if ((await sha256HexBrowser(hexToBytes(derived))) === expected) return derived;
+  return null;
 }
 
 export function canonicalListingBytesBrowser(body: unknown): Uint8Array {
@@ -398,6 +544,9 @@ export function loadSellerVault(): SellerVault | null {
         escrowClaimKey: parsed.escrowClaimKey,
         catalog: parsed.catalog ?? {},
         sessions: parsed.sessions ?? {},
+        ...(typeof parsed.profileRevision === 'number'
+          ? { profileRevision: parsed.profileRevision }
+          : {}),
         createdAt: parsed.createdAt ?? new Date().toISOString(),
         updatedAt: parsed.updatedAt ?? new Date().toISOString(),
       };
@@ -755,6 +904,9 @@ export function importSellerVaultJson(rawText: string): SellerVault {
     },
     catalog: candidate.catalog ?? {},
     sessions: candidate.sessions ?? {},
+    ...(typeof candidate.profileRevision === 'number'
+      ? { profileRevision: candidate.profileRevision }
+      : {}),
     createdAt: candidate.createdAt ?? new Date().toISOString(),
     updatedAt: new Date().toISOString(),
   };
@@ -925,16 +1077,24 @@ export async function prepareListingFromBrowserVault(params: {
     }
   }
 
-  // 1. For paid releases: generate K_master and encrypt every artifact under 1-block K_item.
+  // Deterministically derive K_master from the creator identity + listing ID so one keyfile
+  // can unlock this listing on any browser or Instant server.
+  const slug =
+    params.title
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 36) || 'listing';
+  const listingId = `${slug}-${Date.now().toString(36).slice(-4)}`;
+
+  // 1. For paid releases: derive K_master and encrypt every artifact under 1-block K_item.
   //    For $0 free releases: upload unencrypted plaintext directly (SHA-256 verified, no K_master).
-  const kMasterHex = isFreeRelease ? '' : generateRandomHex32();
+  const kMasterHex = isFreeRelease
+    ? ''
+    : await deriveListingMasterKeyHex(vaultWithKem.identity.secret_key_hex, listingId);
   const hMasterHex = isFreeRelease
     ? ''
-    : await sha256HexBrowser(
-        new Uint8Array(
-          Array.from({ length: 32 }, (_, i) => parseInt(kMasterHex.slice(i * 2, i * 2 + 2), 16)),
-        ),
-      );
+    : await sha256HexBrowser(hexToBytes(kMasterHex));
 
   const totalInputBytes = inputFiles.reduce((sum, entry) => sum + entry.file.size, 0);
   let completedBytes = 0;
@@ -1056,14 +1216,6 @@ export async function prepareListingFromBrowserVault(params: {
   }
 
   // 3. Build & ML-DSA-65 sign privacy-preserving ListingBody (NO static BCH keys or payoutAddress!)
-  const slug =
-    params.title
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '')
-      .slice(0, 36) || 'listing';
-  const listingId = `${slug}-${Date.now().toString(36).slice(-4)}`;
-
   const cleanTip = params.tipAddress?.trim() || vaultWithKem.tipAddress?.trim() || null;
   const primaryArtifact = artifacts[0];
   const formatSummary = params.randomSampling
@@ -1240,11 +1392,31 @@ export async function prepareListingRevisionFromBrowserVault(params: {
   };
   const listingSha256 = await sha256HexBrowser(canonicalJson(signedListing));
 
-  const existingCatalogEntry = vaultWithKem.catalog[nextBody.listingId];
+  let existingCatalogEntry = vaultWithKem.catalog[nextBody.listingId];
   if (!existingCatalogEntry) {
-    throw new Error(
-      `Master key (K_master) for "${nextBody.listingId}" is not in this browser's Seller Vault.`,
+    const resolvedKMaster = await resolveListingMasterKeyHex(
+      vaultWithKem,
+      nextBody.listingId,
+      nextBody.masterKeyCommitment,
     );
+    if (!resolvedKMaster && nextBody.masterKeyCommitment) {
+      throw new Error(
+        `Master key (K_master) for "${nextBody.listingId}" could not be found or derived from this Seller Vault. Import the keyfile that created it.`,
+      );
+    }
+    existingCatalogEntry = {
+      listingId: nextBody.listingId,
+      title: nextBody.title,
+      revision: current.revision,
+      priceSats: current.priceSats,
+      pricing: current.pricing ?? null,
+      refundTimeoutBlocks: current.fulfillment.refundTimeoutBlocks,
+      kMasterHex: resolvedKMaster ?? '',
+      hMasterHex: nextBody.masterKeyCommitment,
+      ciphertextSha256: nextBody.archive.sha256,
+      sizeBytes: nextBody.archive.sizeBytes,
+      createdAt: nextBody.publishedAt,
+    };
   }
   const catalogEntry: SellerCatalogEntry = {
     ...existingCatalogEntry,
@@ -1328,10 +1500,47 @@ export async function approveRequestFromBrowserVault(
   network: BrowserBchNetwork = 'chipnet',
 ): Promise<LivePurchaseRequest> {
   const vaultWithKem = await ensureSellerKemKey(vault);
-  const item = vaultWithKem.catalog[request.listingId];
-  if (!item) {
+  let item = vaultWithKem.catalog[request.listingId];
+  let listingKMasterHex: string | null = null;
+  if (item) {
+    listingKMasterHex =
+      item.kMasterHex ||
+      (await resolveListingMasterKeyHex(vaultWithKem, item.listingId, item.hMasterHex));
+  } else {
+    // Export-once recovery: rebuild a missing catalog entry from the storefront listing and
+    // derive K_master deterministically from the creator identity.
+    const rows = await fetchLiveListings();
+    const row = rows?.find((candidate) => candidate.listingId === request.listingId);
+    if (!row || row.creatorId !== vaultWithKem.identity.creator_id) {
+      throw new Error(
+        `Master key (K_master) for "${request.listingId}" is not in this browser's Seller Vault.`,
+      );
+    }
+    const body = row.signedListing.body;
+    listingKMasterHex = await resolveListingMasterKeyHex(
+      vaultWithKem,
+      request.listingId,
+      body.masterKeyCommitment,
+    );
+    if (listingKMasterHex) {
+      item = {
+        listingId: body.listingId,
+        title: body.title,
+        revision: row.revision,
+        priceSats: body.priceSats,
+        pricing: body.pricing ?? null,
+        refundTimeoutBlocks: body.fulfillment.refundTimeoutBlocks,
+        kMasterHex: listingKMasterHex,
+        hMasterHex: body.masterKeyCommitment,
+        ciphertextSha256: body.archive.sha256,
+        sizeBytes: body.archive.sizeBytes,
+        createdAt: body.publishedAt,
+      };
+    }
+  }
+  if (!item || !listingKMasterHex) {
     throw new Error(
-      `Master key (K_master) for "${request.listingId}" is not in this browser's Seller Vault.`,
+      `Master key (K_master) for "${request.listingId}" could not be found or derived from this Seller Vault.`,
     );
   }
 
@@ -1442,7 +1651,7 @@ export async function approveRequestFromBrowserVault(
 
   const refundTimeoutBlocks =
     purchaseMode === 'instant' ? INSTANT_REFUND_TIMEOUT_BLOCKS : item.refundTimeoutBlocks;
-  const proven = await wasmCrypto.proveWrap(item.kMasterHex);
+  const proven = await wasmCrypto.proveWrap(listingKMasterHex);
   const offerId = generateUuid();
   const perOfferKey = derivePerOfferSellerKeypairBrowser(
     vaultWithKem.escrowClaimKey.privateKeyHex,

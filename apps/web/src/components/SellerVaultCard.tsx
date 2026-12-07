@@ -7,10 +7,11 @@ import {
   Loader2,
   Settings,
   ShieldCheck,
+  Terminal,
   Upload,
 } from 'lucide-react';
 import { isValidHdXpub } from '@hashwick/contracts/browser';
-import type { CreatorDomainVerification } from '../lib/liveApi';
+import { INDEXER_URL, type CreatorDomainVerification } from '../lib/liveApi';
 import type { ConnectedWalletState } from '../lib/walletConnector';
 import {
   domainTxtRecordName,
@@ -27,18 +28,40 @@ const DnsRecordRow: React.FC<{ label: string; value: string }> = ({ label, value
     <code className="min-w-0 flex-1 break-all rounded-lg border border-[var(--hw-border)] bg-[var(--hw-bg)] px-2.5 py-1.5 font-mono-code text-sm text-[var(--hw-ink)]">
       {value}
     </code>
-    <button
-      type="button"
-      onClick={() => void navigator.clipboard.writeText(value)}
-      className="shrink-0 rounded-lg border border-[var(--hw-border)] bg-[var(--hw-surface)] px-2.5 py-1.5 text-sm font-semibold text-[var(--hw-ink)] hover:border-[var(--hw-accent)] cursor-pointer"
-    >
-      Copy
-    </button>
+    <CopyButton value={value} />
   </div>
 );
 
+const CopyButton: React.FC<{ value: string; className?: string }> = ({ value, className }) => {
+  const [copied, setCopied] = React.useState(false);
+  React.useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(false), 1500);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+  return (
+    <button
+      type="button"
+      onClick={() => {
+        void navigator.clipboard
+          .writeText(value)
+          .then(() => setCopied(true))
+          .catch(() => undefined);
+      }}
+      className={
+        className ??
+        'shrink-0 rounded-lg border border-[var(--hw-border)] bg-[var(--hw-surface)] px-2.5 py-1.5 text-sm font-semibold text-[var(--hw-ink)] hover:border-[var(--hw-accent)] cursor-pointer'
+      }
+      aria-live="polite"
+    >
+      {copied ? 'Copied' : 'Copy'}
+    </button>
+  );
+};
+
 interface SellerVaultCardProps {
   browserVault: SellerVault | null;
+  listingCount?: number;
   vaultSettingsOpen: boolean;
   vaultInitBusy: boolean;
   creatorNameDraft: string;
@@ -47,6 +70,7 @@ interface SellerVaultCardProps {
   domainDraft: string;
   nostrNpubDraft: string;
   nostrBusy: boolean;
+  profileSaving: boolean;
   creatorLinkUrlDraft: string;
   domainBusy: boolean;
   domainVerification: CreatorDomainVerification | null;
@@ -72,6 +96,7 @@ interface SellerVaultCardProps {
 
 export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
   browserVault,
+  listingCount,
   vaultSettingsOpen,
   vaultInitBusy,
   creatorNameDraft,
@@ -80,6 +105,7 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
   domainDraft,
   nostrNpubDraft,
   nostrBusy,
+  profileSaving,
   creatorLinkUrlDraft,
   domainBusy,
   domainVerification,
@@ -103,6 +129,7 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
 }) => {
   const [manualNostrOpen, setManualNostrOpen] = React.useState(false);
   const [manualNostrDraft, setManualNostrDraft] = React.useState('');
+  const [serverSetupOpen, setServerSetupOpen] = React.useState(false);
   const hasNip07 = typeof window !== 'undefined' && Boolean(window.nostr?.signEvent);
   const preferredWalletPayout = walletPayoutXpub || connectedWallet?.address || null;
   const normalizedDomain = normalizeDomainInput(domainDraft);
@@ -110,6 +137,13 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
   const domainRecordName = domainOk ? domainTxtRecordName(normalizedDomain) : '';
   const domainRecordValue =
     browserVault && domainOk ? domainTxtRecordValue(browserVault.identity.creator_id) : '';
+  const keyfileName = `hashwick-seller-keyfile-${
+    browserVault?.identity.creator_id.slice(0, 10) ?? 'seller'
+  }.json`;
+  const resolvedIndexerUrl =
+    INDEXER_URL.trim() ||
+    (typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1:4787');
+  const instantServerCommand = `HASHWICK_INDEXER_URL=${resolvedIndexerUrl} node apps/seller-daemon/dist/cli.js --vault ${keyfileName}`;
   const domainStatusClass =
     domainVerification?.status === 'verified'
       ? 'text-[var(--hw-verified)]'
@@ -128,8 +162,8 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
                     {browserVault.creatorName}
                   </span>
                   <span className="rounded-full px-2.5 py-0.5 font-mono-code text-sm font-medium bg-[var(--hw-surface-subtle)] text-[var(--hw-ink-muted)]">
-                    {Object.keys(browserVault.catalog).length} listing
-                    {Object.keys(browserVault.catalog).length === 1 ? '' : 's'}
+                    {listingCount ?? Object.keys(browserVault.catalog).length} listing
+                    {(listingCount ?? Object.keys(browserVault.catalog).length) === 1 ? '' : 's'}
                   </span>
                 </div>
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
@@ -334,8 +368,8 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
                     <DnsRecordRow label="Name" value={domainRecordName} />
                     <DnsRecordRow label="Value" value={domainRecordValue} />
                     <p className="text-sm text-[var(--hw-ink-faint)]">
-                      Save your profile, then publish or update a listing to claim this domain.
-                      Buyers verify the record live.
+                      Add this DNS TXT record, then click Save Changes. Updates all your listings
+                      immediately.
                     </p>
                     {domainVerification && (
                       <p className={`text-sm font-medium ${domainStatusClass}`}>
@@ -482,15 +516,56 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
                       }}
                     />
                   </label>
+                  <button
+                    type="button"
+                    onClick={() => setServerSetupOpen((open) => !open)}
+                    className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-sm font-semibold border transition-colors cursor-pointer ${
+                      serverSetupOpen
+                        ? 'border-[var(--hw-accent)] bg-[var(--hw-accent-soft)] text-[var(--hw-accent)]'
+                        : 'border-[var(--hw-border)] bg-[var(--hw-surface)] text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)]'
+                    }`}
+                    aria-expanded={serverSetupOpen}
+                  >
+                    <Terminal className="h-3.5 w-3.5" />
+                    Instant server setup
+                    {serverSetupOpen ? (
+                      <ChevronUp className="h-3.5 w-3.5" />
+                    ) : (
+                      <ChevronDown className="h-3.5 w-3.5" />
+                    )}
+                  </button>
                 </div>
 
-                <button
-                  type="submit"
-                  className="rounded-xl px-4 py-2 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] cursor-pointer"
-                >
-                  Save Changes
-                </button>
+                <div className="flex items-center gap-3">
+                  <span className="hidden sm:inline text-sm text-[var(--hw-ink-faint)]">
+                    Updates every listing.
+                  </span>
+                  <button
+                    type="submit"
+                    disabled={profileSaving}
+                    className="inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-60 cursor-pointer"
+                  >
+                    {profileSaving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                    {profileSaving ? 'Saving…' : 'Save Changes'}
+                  </button>
+                </div>
               </div>
+
+              {serverSetupOpen && (
+                <div className="space-y-2.5 rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-3.5">
+                  <p className="text-sm text-[var(--hw-ink-muted)]">
+                    Export your keyfile once to run an Instant server. All new listings, price
+                    changes, and delists sync automatically (re-export only if you change your
+                    payout address).
+                  </p>
+                  <div className="flex items-start gap-2">
+                    <code className="min-w-0 flex-1 break-all rounded-lg border border-[var(--hw-border)] bg-[var(--hw-bg)] px-2.5 py-1.5 font-mono-code text-sm text-[var(--hw-ink)]">
+                      {instantServerCommand}
+                    </code>
+                    <CopyButton value={instantServerCommand} />
+                  </div>
+                </div>
+              )}
             </form>
           </div>
         )}

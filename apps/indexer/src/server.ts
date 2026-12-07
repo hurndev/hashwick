@@ -2,6 +2,7 @@ import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { resolveTxt } from 'node:dns/promises';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import {
+  canonicalCreatorProfileBytes,
   canonicalDirectInvoiceBytes,
   canonicalHeartbeatBytes,
   canonicalJson,
@@ -27,6 +28,7 @@ import {
   type PurchaseRequestRecord,
   type PurchaseRequestStatus,
   type SealedEnvelope,
+  type SignedCreatorProfile,
   type SignedListing,
   type SignedMailboxClaimSubmission,
   type SignedMailboxOfferSubmission,
@@ -81,6 +83,8 @@ export interface IndexerServerOptions {
   domainVerifyRatePerMinute?: number;
   /** Max listing submissions per client IP per minute (default 20). */
   listingSubmitRatePerMinute?: number;
+  /** Max creator profile publications per client IP per minute (default 20). */
+  profileRatePerMinute?: number;
   /** Max defect report submissions and replies per client IP per minute (default 15). */
   reportRatePerMinute?: number;
   /** Max seller heartbeat requests per client IP per minute (default 60). */
@@ -228,6 +232,36 @@ function normalizeDomainInput(raw: string): string | null {
 const DOMAIN_TXT_PREFIX = '_hashwick.';
 const DOMAIN_TXT_VALUE_PREFIX = 'hashwick-verify=';
 
+const PROFILE_DOMAIN_PATTERN = /^[a-z0-9][a-z0-9.-]*\.[a-z]{2,}$/;
+const CASHADDR_CHARSET_PATTERN = /^[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{42,64}$/;
+
+/** Strict lowercase profile domain validation (no scheme/path/port, no unsafe TLDs). */
+function isValidProfileDomain(raw: unknown): raw is string {
+  if (typeof raw !== 'string') return false;
+  const domain = raw.trim().toLowerCase();
+  if (domain.length === 0 || domain.length > 253) return false;
+  if (domain.includes('..')) return false;
+  if (!PROFILE_DOMAIN_PATTERN.test(domain)) return false;
+  if (
+    domain === 'localhost' ||
+    domain.endsWith('.localhost') ||
+    domain === 'internal' ||
+    domain.endsWith('.internal')
+  ) {
+    return false;
+  }
+  return true;
+}
+
+/** Accept `bitcoincash:` / `bchtest:` prefixed (case-insensitive) or bare CashAddr payloads (P2PKH/P2SH20/P2SH32). */
+function isValidCashAddress(raw: unknown): raw is string {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  const body = trimmed.replace(/^(?:bitcoincash|bchtest):/i, '').toLowerCase();
+  return CASHADDR_CHARSET_PATTERN.test(body);
+}
+
 async function defaultResolveDomainTxt(domain: string): Promise<string[]> {
   const records = await resolveTxt(domain);
   return records.map((chunks) => chunks.join('').trim());
@@ -276,6 +310,7 @@ export async function startIndexerServer(
     opts.listingSubmitRatePerMinute ?? 20,
     60_000,
   );
+  const profileLimiter = new FixedWindowRateLimiter(opts.profileRatePerMinute ?? 20, 60_000);
   const reportLimiter = new FixedWindowRateLimiter(opts.reportRatePerMinute ?? 15, 60_000);
   const heartbeatLimiter = new FixedWindowRateLimiter(opts.heartbeatRatePerMinute ?? 60, 60_000);
   const staleRequestTtlMs = opts.staleRequestTtlMs ?? 7 * 24 * 60 * 60 * 1000;
@@ -409,6 +444,7 @@ export async function startIndexerServer(
             : 'awaiting_block';
     return {
       ...row,
+      creatorProfile: store.getCreatorProfile(row.creatorId),
       sellerOnline,
       liveFulfillmentMode,
       lastHeartbeatAt: presence ? new Date(presence.lastSeenMs).toISOString() : null,
@@ -889,6 +925,7 @@ export async function startIndexerServer(
           includeDelisted: isAdmin && url.searchParams.get('includeDelisted') === 'true',
           category: url.searchParams.get('category') ?? undefined,
           query: url.searchParams.get('q') ?? undefined,
+          creatorId: url.searchParams.get('creatorId') ?? undefined,
         });
         let items = rows.map(enrichListing);
         if (modeFilter) {
@@ -1259,6 +1296,13 @@ export async function startIndexerServer(
           signedListing,
         });
 
+        emitToSeller(saved.creatorId, 'listing_updated', {
+          listingId: saved.listingId,
+          revision: saved.revision,
+          status: saved.status,
+          approvalStatus: saved.approvalStatus,
+        });
+
         sendJson(res, 201, { listing: enrichListing(saved) });
         return;
       }
@@ -1497,6 +1541,12 @@ export async function startIndexerServer(
             }
           }
         }
+        emitToSeller(updated.creatorId, 'listing_updated', {
+          listingId: updated.listingId,
+          revision: updated.revision,
+          status: updated.status,
+          approvalStatus: updated.approvalStatus,
+        });
         sendJson(res, 200, { listing: enrichListing(updated), purgedBlobCount });
         return;
       }
@@ -1557,6 +1607,169 @@ export async function startIndexerServer(
         const creatorId = decodeURIComponent(creatorUnbanMatch[1]);
         store.unbanCreator(creatorId);
         sendJson(res, 200, { banned: false, creatorId });
+        return;
+      }
+
+      // 5a-2. Global PQ-signed creator profile (edit once -> applies to all listings)
+      const creatorProfileMatch = path.match(/^\/api\/creators\/([^/]+)\/profile$/);
+      if (creatorProfileMatch && (req.method === 'GET' || req.method === 'POST')) {
+        const creatorId = decodeURIComponent(creatorProfileMatch[1]);
+
+        if (req.method === 'GET') {
+          sendJson(res, 200, { profile: store.getCreatorProfile(creatorId) });
+          return;
+        }
+
+        if (!profileLimiter.consume(clientKey(req, trustProxy)).allowed) {
+          sendJson(
+            res,
+            429,
+            { error: 'Creator profile rate limit exceeded; retry in a minute' },
+            { 'retry-after': '60' },
+          );
+          return;
+        }
+
+        let profile: SignedCreatorProfile;
+        try {
+          const raw = await readBody(req, 128 * 1024);
+          profile = JSON.parse(raw.toString('utf8')) as SignedCreatorProfile;
+        } catch {
+          sendJson(res, 400, { error: 'Invalid creator profile payload (max 128 KB JSON)' });
+          return;
+        }
+
+        if (!profile?.body || !profile.creatorPublicKeyHex || !profile.signatureHex) {
+          sendJson(res, 400, { error: 'Missing SignedCreatorProfile fields' });
+          return;
+        }
+        const profileBody = profile.body;
+        if (profileBody.version !== 1) {
+          sendJson(res, 400, { error: 'profile.body.version must be 1' });
+          return;
+        }
+        if (profileBody.creatorId !== creatorId) {
+          sendJson(res, 400, { error: 'profile.body.creatorId does not match URL creatorId' });
+          return;
+        }
+        if (!Number.isInteger(profileBody.revision) || profileBody.revision < 1) {
+          sendJson(res, 400, { error: 'profile.body.revision must be an integer >= 1' });
+          return;
+        }
+        if (
+          typeof profileBody.creatorName !== 'string' ||
+          profileBody.creatorName.trim().length < 1 ||
+          profileBody.creatorName.trim().length > 80
+        ) {
+          sendJson(res, 400, { error: 'profile.body.creatorName must be 1..80 characters' });
+          return;
+        }
+        if (
+          profileBody.verifiedDomain !== null &&
+          !isValidProfileDomain(profileBody.verifiedDomain)
+        ) {
+          sendJson(res, 400, {
+            error:
+              'profile.body.verifiedDomain must be null or a valid lowercase domain (e.g. example.com)',
+          });
+          return;
+        }
+        if (profileBody.nostrNpub !== null && typeof profileBody.nostrNpub !== 'string') {
+          sendJson(res, 400, { error: 'profile.body.nostrNpub must be null or a string' });
+          return;
+        }
+        if (profileBody.nostrAttestation) {
+          if (!profileBody.nostrNpub) {
+            sendJson(res, 400, { error: 'nostrAttestation requires nostrNpub' });
+            return;
+          }
+          const nostrCheck = verifyMutualNostrAttestation(
+            creatorId,
+            profileBody.nostrNpub,
+            profileBody.nostrAttestation,
+          );
+          if (!nostrCheck.valid) {
+            sendJson(res, 400, {
+              error: `Invalid mutual Nostr attestation: ${nostrCheck.reason}`,
+            });
+            return;
+          }
+        }
+        if (!Array.isArray(profileBody.creatorLinks) || profileBody.creatorLinks.length > 5) {
+          sendJson(res, 400, { error: 'profile.body.creatorLinks must be an array of at most 5 links' });
+          return;
+        }
+        for (const link of profileBody.creatorLinks) {
+          if (
+            !link ||
+            typeof link.label !== 'string' ||
+            link.label.trim().length < 1 ||
+            link.label.trim().length > 40 ||
+            typeof link.url !== 'string'
+          ) {
+            sendJson(res, 400, {
+              error: 'Each creator link requires a label (1..40 chars) and a URL',
+            });
+            return;
+          }
+          let parsedUrl: URL;
+          try {
+            parsedUrl = new URL(link.url);
+          } catch {
+            sendJson(res, 400, { error: `Invalid creator link URL: ${link.url}` });
+            return;
+          }
+          if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+            sendJson(res, 400, { error: 'Creator link URLs must use http or https' });
+            return;
+          }
+        }
+        if (profileBody.tipAddress !== null) {
+          if (
+            typeof profileBody.tipAddress !== 'string' ||
+            profileBody.tipAddress.trim().length === 0 ||
+            profileBody.tipAddress.trim().length > 120 ||
+            !isValidCashAddress(profileBody.tipAddress)
+          ) {
+            sendJson(res, 400, {
+              error: 'profile.body.tipAddress must be null or a valid BCH CashAddress',
+            });
+            return;
+          }
+        }
+
+        const sigCheck = await pqCrypto.verifySignature(
+          profile.creatorPublicKeyHex,
+          canonicalCreatorProfileBytes(profileBody),
+          profile.signatureHex,
+        );
+        if (!sigCheck.valid) {
+          sendJson(res, 400, { error: 'Invalid ML-DSA-65 creator profile signature' });
+          return;
+        }
+        if (sigCheck.creator_id !== creatorId) {
+          sendJson(res, 403, { error: 'Only the creator may publish this profile' });
+          return;
+        }
+        if (store.isCreatorBanned(creatorId)) {
+          sendJson(res, 403, { error: 'Creator is banned on this storefront' });
+          return;
+        }
+
+        const existingProfile = store.getCreatorProfile(creatorId);
+        if (existingProfile && profileBody.revision <= existingProfile.body.revision) {
+          sendJson(res, 409, {
+            error: `Revision must be > ${existingProfile.body.revision}`,
+            currentRevision: existingProfile.body.revision,
+          });
+          return;
+        }
+
+        const savedProfile = store.upsertCreatorProfile(profile);
+        for (const key of [...domainVerifyCache.keys()]) {
+          if (key.startsWith(`${creatorId}:`)) domainVerifyCache.delete(key);
+        }
+        sendJson(res, 200, { profile: savedProfile });
         return;
       }
 

@@ -192,7 +192,9 @@ export function useSellerAutoFulfilment({
           Date.now() >= Date.parse(request.offerDeadlineAt!);
         if (instantWindowClosed) continue;
 
-        if (vault?.catalog[request.listingId]) {
+        if (vault && vault.identity.creator_id === request.creatorId) {
+          // Deterministic K_master derivation also unlocks listings missing from this catalog
+          // (e.g. an export-once backup imported on a second device).
           actions.push({ request, kind: 'offer-browser' });
         } else if (walletStatus) {
           actions.push({ request, kind: 'offer-bridge' });

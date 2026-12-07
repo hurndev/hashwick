@@ -279,6 +279,7 @@ async function main() {
   console.log(`  Indexer Mailbox: ${indexerUrl} (outbound-only · zero port forwarding)`);
   console.log(`  Identity Source: ${loaded.source === 'vault' ? 'imported vault' : 'generated config'}`);
   console.log(`  Catalog:         ${store.listCatalogItems().length} listing(s)`);
+  console.log('  Auto-sync:       enabled (new listings picked up automatically)');
   console.log(`  Delivery Mode:   ${defaultMode} (reverts to Manual automatically on stop)`);
   console.log(`  PQ Creator ID:   ${cfg.creatorIdentity.creator_id}`);
   console.log(`  Cold Payout:     ${cfg.payoutAddress}`);

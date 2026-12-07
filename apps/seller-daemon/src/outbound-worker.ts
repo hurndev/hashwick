@@ -4,9 +4,11 @@ import {
   canonicalDirectInvoiceBytes,
   canonicalHeartbeatBytes,
   canonicalJson,
+  canonicalListingBytes,
   canonicalMailboxClaimSubmissionBytes,
   canonicalMailboxOfferSubmissionBytes,
   canonicalOfferBytes,
+  deriveListingMasterKeyHex,
   INSTANT_REFUND_TIMEOUT_BLOCKS,
   pqCrypto,
   sha256Hex,
@@ -20,6 +22,7 @@ import {
   type PurchaseRequestRecord,
   type SellerHeartbeatBody,
   type SignedDirectPaymentInvoice,
+  type SignedListing,
   type SignedMailboxClaimSubmission,
   type SignedMailboxOfferSubmission,
   type SignedSellerHeartbeat,
@@ -62,6 +65,8 @@ export interface OutboundSellerWorkerOptions {
   defaultMode?: 'instant' | 'next-block';
   heartbeatIntervalMs?: number;
   pollIntervalMs?: number;
+  /** How often to reconcile the local catalog with the creator's live indexer listings (default 20s). */
+  catalogSyncIntervalMs?: number;
   /** Optional predicate selecting which local catalog items this worker serves automatically. */
   autoListingFilter?: (listingId: string) => boolean;
 }
@@ -80,8 +85,13 @@ export class OutboundSellerWorker {
   private running = false;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
+  private catalogSyncTimer: ReturnType<typeof setInterval> | null = null;
   private sseAbort: AbortController | null = null;
   private readonly inFlight = new Set<string>();
+  /** Listings this worker discovered from the indexer (safe to prune when they disappear). */
+  private readonly autoSyncedIds = new Set<string>();
+  private catalogSyncInFlight: Promise<{ added: number; updated: number; removed: number }> | null =
+    null;
   private cachedRates: { bchPerCurrency: Record<FiatCurrencyCode, number>; fetchedAtMs: number } | null =
     null;
 
@@ -136,10 +146,156 @@ export class OutboundSellerWorker {
       .filter((id) => (this.opts.autoListingFilter ? this.opts.autoListingFilter(id) : true));
   }
 
+  /**
+   * Export-once catalog reconciliation.
+   *
+   * Fetches every listing published by this creator identity and ensures the local
+   * `DaemonStore` contains the deterministic `K_master` for it. The indexer is treated as
+   * untrusted: every row's ML-DSA-65 creator signature is verified before its contents are
+   * allowed anywhere near the local keyring.
+   */
+  async syncCreatorCatalog(): Promise<{ added: number; updated: number; removed: number }> {
+    if (this.catalogSyncInFlight) return this.catalogSyncInFlight;
+    const run = this.performCatalogSync().finally(() => {
+      if (this.catalogSyncInFlight === run) this.catalogSyncInFlight = null;
+    });
+    this.catalogSyncInFlight = run;
+    return run;
+  }
+
+  private async performCatalogSync(): Promise<{
+    added: number;
+    updated: number;
+    removed: number;
+  }> {
+    const result = { added: 0, updated: 0, removed: 0 };
+    let listings: SignedListing[];
+    try {
+      const res = await fetch(
+        `${this.opts.indexerUrl}/api/listings?creatorId=${encodeURIComponent(this.opts.creatorId)}`,
+        { signal: AbortSignal.timeout(10_000) },
+      );
+      if (!res.ok) return result;
+      const data = (await res.json()) as { listings?: Array<{ signedListing?: SignedListing }> };
+      if (!Array.isArray(data.listings)) return result;
+      listings = data.listings
+        .map((row) => row.signedListing)
+        .filter((listing): listing is SignedListing => Boolean(listing?.body));
+    } catch {
+      // Transient network failure: keep the existing catalog untouched.
+      return result;
+    }
+
+    const seenIds = new Set<string>();
+    const fulfillmentMode = this.opts.defaultMode ?? 'instant';
+
+    for (const listing of listings) {
+      const body = listing.body;
+      if (!body?.listingId) continue;
+      if (listing.creatorPublicKeyHex !== this.opts.creatorPublicKeyHex) continue;
+
+      // Even a compromised indexer cannot trick the daemon into serving an unauthorized listing.
+      const sigCheck = await pqCrypto
+        .verifySignature(
+          listing.creatorPublicKeyHex,
+          canonicalListingBytes(body),
+          listing.signatureHex,
+        )
+        .catch(() => null);
+      if (!sigCheck?.valid) continue;
+      if (sigCheck.creator_id !== this.opts.creatorId) continue;
+
+      if (body.isFreeRelease || body.priceSats === 0) continue;
+      if (body.status !== 'active') continue;
+
+      const commitment = String(body.masterKeyCommitment ?? '').toLowerCase();
+      if (!/^[0-9a-f]{64}$/.test(commitment)) continue;
+
+      const existing = this.opts.store.getCatalogItem(body.listingId);
+      let kMasterHex: string | null = null;
+
+      // Preserve pre-existing random-key listings already exported to this device.
+      if (existing?.kMasterHex) {
+        try {
+          if (sha256Hex(Buffer.from(existing.kMasterHex, 'hex')) === commitment) {
+            kMasterHex = existing.kMasterHex;
+          }
+        } catch {
+          kMasterHex = null;
+        }
+      }
+
+      // Otherwise derive deterministically from the creator identity + listing ID.
+      if (!kMasterHex) {
+        let derived: string;
+        try {
+          derived = deriveListingMasterKeyHex(this.opts.creatorSecretKeyHex, body.listingId);
+        } catch {
+          continue;
+        }
+        if (sha256Hex(Buffer.from(derived, 'hex')) === commitment) {
+          kMasterHex = derived;
+        }
+      }
+      // Legacy listing encrypted with a key that is neither exported nor derivable.
+      if (!kMasterHex) continue;
+
+      const refundTimeoutBlocks = Number(body.fulfillment?.refundTimeoutBlocks ?? 144);
+      const pricing = body.pricing ?? null;
+      const changed =
+        !existing ||
+        existing.revision !== body.revision ||
+        existing.priceSats !== body.priceSats ||
+        canonicalJson(existing.pricing ?? null) !== canonicalJson(pricing) ||
+        existing.refundTimeoutBlocks !== refundTimeoutBlocks ||
+        existing.kMasterHex !== kMasterHex ||
+        existing.hMasterHex !== commitment ||
+        existing.ciphertextSha256 !== body.archive.sha256 ||
+        existing.fulfillmentMode !== fulfillmentMode;
+
+      if (changed) {
+        this.opts.store.upsertCatalogItem({
+          listingId: body.listingId,
+          revision: body.revision,
+          priceSats: body.priceSats,
+          pricing,
+          refundTimeoutBlocks,
+          kMasterHex,
+          hMasterHex: commitment,
+          ciphertextSha256: body.archive.sha256,
+          fulfillmentMode,
+        });
+        if (existing) result.updated += 1;
+        else result.added += 1;
+      }
+
+      seenIds.add(body.listingId);
+      this.autoSyncedIds.add(body.listingId);
+    }
+
+    // Only prune items this worker itself discovered. Manually seeded local catalog entries
+    // (and listings not yet visible on the indexer) are never deleted implicitly.
+    for (const item of this.opts.store.listCatalogItems()) {
+      if (seenIds.has(item.listingId)) continue;
+      if (!this.autoSyncedIds.has(item.listingId)) continue;
+      this.opts.store.removeCatalogItem(item.listingId);
+      this.autoSyncedIds.delete(item.listingId);
+      result.removed += 1;
+    }
+
+    if (result.added > 0 || result.updated > 0 || result.removed > 0) {
+      await this.sendHeartbeat(false).catch(() => {});
+    }
+    return result;
+  }
+
   async start(): Promise<void> {
     if (this.running) return;
     this.running = true;
 
+    // Export-once: pull every existing listing (encrypted with our deterministic keys)
+    // before the first heartbeat so already-published catalog items flip to Instant at once.
+    await this.syncCreatorCatalog().catch(() => {});
     await this.sendHeartbeat(false);
 
     const hbMs = this.opts.heartbeatIntervalMs ?? 15_000;
@@ -153,6 +309,12 @@ export class OutboundSellerWorker {
       void this.syncPendingRequests().catch(() => {});
     }, pollMs);
     this.pollTimer.unref();
+
+    const catalogMs = this.opts.catalogSyncIntervalMs ?? 20_000;
+    this.catalogSyncTimer = setInterval(() => {
+      void this.syncCreatorCatalog().catch(() => {});
+    }, catalogMs);
+    this.catalogSyncTimer.unref();
 
     void this.syncPendingRequests().catch(() => {});
     void this.runSseLoop();
@@ -168,6 +330,10 @@ export class OutboundSellerWorker {
     if (this.pollTimer) {
       clearInterval(this.pollTimer);
       this.pollTimer = null;
+    }
+    if (this.catalogSyncTimer) {
+      clearInterval(this.catalogSyncTimer);
+      this.catalogSyncTimer = null;
     }
     if (this.sseAbort) {
       this.sseAbort.abort();
@@ -660,6 +826,10 @@ export class OutboundSellerWorker {
   private async handleRequest(request: PurchaseRequestRecord): Promise<void> {
     if (!this.running) return;
     if (this.opts.autoListingFilter && !this.opts.autoListingFilter(request.listingId)) return;
+    if (!this.opts.store.getCatalogItem(request.listingId)) {
+      // Brand-new listing requested before the next periodic sync: reconcile immediately.
+      await this.syncCreatorCatalog().catch(() => {});
+    }
     if (!this.opts.store.getCatalogItem(request.listingId)) return;
     if (this.inFlight.has(request.requestId)) return;
 
@@ -735,6 +905,41 @@ export class OutboundSellerWorker {
                   } catch {
                     // ignore malformed event payload
                   }
+                } else if (currentEvent === 'listing_updated') {
+                  let removedInEvent = false;
+                  try {
+                    const parsed = JSON.parse(currentData) as {
+                      listingId?: string;
+                      status?: string;
+                      approvalStatus?: string;
+                    };
+                    if (
+                      parsed.listingId &&
+                      (parsed.status === 'delisted' || parsed.approvalStatus === 'rejected')
+                    ) {
+                      if (this.opts.store.getCatalogItem(parsed.listingId)) {
+                        this.opts.store.removeCatalogItem(parsed.listingId);
+                        removedInEvent = true;
+                      }
+                      this.autoSyncedIds.delete(parsed.listingId);
+                    }
+                  } catch {
+                    // ignore malformed event payload
+                  }
+                  // Reconcile new/approved/re-priced listings immediately, and push a fresh
+                  // heartbeat right away when an event explicitly removed a delisted/rejected item.
+                  void this.syncCreatorCatalog()
+                    .then(async (syncResult) => {
+                      if (
+                        removedInEvent &&
+                        syncResult.added === 0 &&
+                        syncResult.updated === 0 &&
+                        syncResult.removed === 0
+                      ) {
+                        await this.sendHeartbeat(false).catch(() => {});
+                      }
+                    })
+                    .catch(() => {});
                 }
               }
               currentEvent = 'message';

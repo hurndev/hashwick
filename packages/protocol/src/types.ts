@@ -180,6 +180,38 @@ export interface CreatorExternalLink {
   url: string;
 }
 
+/** Alias kept for callers that refer to the Nostr attestation without the `Identity` qualifier. */
+export type NostrAttestation = NostrIdentityAttestation;
+
+/** One external creator link shown on the global creator profile. */
+export interface CreatorProfileLink {
+  label: string;
+  url: string;
+}
+
+/**
+ * Global, creator-signed profile applied to every past and future listing.
+ * Revisions are monotonic: the indexer rejects stale or replayed updates.
+ */
+export interface CreatorProfileBody {
+  version: 1;
+  creatorId: string;
+  revision: number;
+  creatorName: string;
+  verifiedDomain: string | null;
+  nostrNpub: string | null;
+  nostrAttestation: NostrAttestation | null;
+  creatorLinks: CreatorProfileLink[];
+  tipAddress: string | null;
+  updatedAt: string;
+}
+
+export interface SignedCreatorProfile {
+  body: CreatorProfileBody;
+  creatorPublicKeyHex: string;
+  signatureHex: string;
+}
+
 export type FiatCurrencyCode = 'USD' | 'EUR' | 'GBP';
 
 /** Optional live fiat-pegged unit price converted to locked sats at offer time. */
