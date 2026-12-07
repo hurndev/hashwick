@@ -82,17 +82,22 @@ const configPath = resolve(dataDir, 'seller-keys.json');
 
 function vaultPathFromArgs(): string | null {
   const args = process.argv.slice(2);
-  const flagIndex = args.findIndex((arg) => arg === '--vault' || arg === '--vault-file');
+  const flagIndex = args.findIndex(
+    (arg) => arg === '--backup' || arg === '--vault' || arg === '--vault-file',
+  );
   if (flagIndex >= 0) {
     const value = args[flagIndex + 1];
     if (!value) {
-      throw new Error('--vault requires a path to an exported Hashwick seller keyfile');
+      throw new Error('--backup requires a path to an exported Hashwick seller backup file');
     }
     return resolve(value);
   }
-  const equalsForm = args.find((arg) => arg.startsWith('--vault='));
+  const equalsForm = args.find(
+    (arg) => arg.startsWith('--backup=') || arg.startsWith('--vault='),
+  );
   if (equalsForm) return resolve(equalsForm.split('=').slice(1).join('='));
-  return process.env.HASHWICK_VAULT_FILE ? resolve(process.env.HASHWICK_VAULT_FILE) : null;
+  const envPath = process.env.HASHWICK_BACKUP_FILE ?? process.env.HASHWICK_VAULT_FILE;
+  return envPath ? resolve(envPath) : null;
 }
 
 function requireString(value: string | undefined, label: string): string {

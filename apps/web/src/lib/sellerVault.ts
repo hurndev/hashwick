@@ -650,7 +650,7 @@ export function updateSellerVaultProfile(updates: {
   tipAddress?: string;
 }): SellerVault {
   const vault = loadSellerVault();
-  if (!vault) throw new Error('Seller vault is not initialized yet');
+  if (!vault) throw new Error('Seller identity is not initialized yet');
   const payoutPatch =
     updates.payoutAddress !== undefined ? applyPayoutInput(vault, updates.payoutAddress) : {};
   const nextNpub =
@@ -877,7 +877,7 @@ export function importSellerVaultJson(rawText: string): SellerVault {
     !candidate?.identity?.secret_key_hex ||
     !candidate?.escrowClaimKey?.privateKeyHex
   ) {
-    throw new Error('Invalid Hashwick seller vault backup file');
+    throw new Error('Invalid Hashwick seller backup file');
   }
   const normalized: SellerVault = {
     version: 1,
@@ -1401,7 +1401,7 @@ export async function prepareListingRevisionFromBrowserVault(params: {
     );
     if (!resolvedKMaster && nextBody.masterKeyCommitment) {
       throw new Error(
-        `Master key (K_master) for "${nextBody.listingId}" could not be found or derived from this Seller Vault. Import the keyfile that created it.`,
+        `Master key (K_master) for "${nextBody.listingId}" could not be found or derived from this seller identity. Import the backup that created it.`,
       );
     }
     existingCatalogEntry = {
@@ -1513,7 +1513,7 @@ export async function approveRequestFromBrowserVault(
     const row = rows?.find((candidate) => candidate.listingId === request.listingId);
     if (!row || row.creatorId !== vaultWithKem.identity.creator_id) {
       throw new Error(
-        `Master key (K_master) for "${request.listingId}" is not in this browser's Seller Vault.`,
+        `Master key (K_master) for "${request.listingId}" is not in this browser's seller backup.`,
       );
     }
     const body = row.signedListing.body;
@@ -1540,7 +1540,7 @@ export async function approveRequestFromBrowserVault(
   }
   if (!item || !listingKMasterHex) {
     throw new Error(
-      `Master key (K_master) for "${request.listingId}" could not be found or derived from this Seller Vault.`,
+      `Master key (K_master) for "${request.listingId}" could not be found or derived from this seller backup.`,
     );
   }
 
@@ -1589,7 +1589,7 @@ export async function approveRequestFromBrowserVault(
   // Existing-owner extra-copy direct invoice: skip pi_wrap & HashLockEscrow!
   if (request.requestKind === 'direct_invoice') {
     if (!offerPayoutAddress) {
-      throw new Error('Set a BCH payout xpub or address in your Seller Vault to issue direct invoices.');
+      throw new Error('Set a BCH payout xpub or address in Settings & Backup to issue direct invoices.');
     }
     const invoiceId = generateUuid();
     const invoiceBody = {
@@ -1773,7 +1773,7 @@ export async function claimRequestFromBrowserVault(
   if (request.sealedFundingEnvelope) {
     if (!vault.kemKey?.decapsKeyHex) {
       throw new Error(
-        'Cannot decrypt buyer funding notice: Seller Vault is missing its ML-KEM-768 decryption key.',
+        'Cannot decrypt buyer funding notice: seller identity is missing its ML-KEM-768 decryption key.',
       );
     }
     const openedBytes = await wasmCrypto.openEnvelope(
@@ -1807,7 +1807,7 @@ export async function claimRequestFromBrowserVault(
     );
   if (!session) {
     throw new Error(
-      `Preimage for request ${request.requestId.slice(0, 8)}… not found in this browser's Seller Vault.`,
+      `Preimage for request ${request.requestId.slice(0, 8)}… not found in this browser's seller data.`,
     );
   }
   const payoutAddress =
@@ -1816,7 +1816,7 @@ export async function claimRequestFromBrowserVault(
       ? derivePayoutAddressFromXpub(vault.payoutXpub, vault.nextPayoutIndex ?? 0, network)
       : vault.payoutAddress.trim());
   if (!payoutAddress) {
-    throw new Error('Set a BCH payout xpub or address in your Seller Vault before claiming.');
+    throw new Error('Set a BCH payout xpub or address in Settings & Backup before claiming.');
   }
   if (!escrowAddress || !buyerPubkeyHex) {
     throw new Error('Request is missing escrow address or buyer pubkey.');

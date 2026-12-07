@@ -479,7 +479,9 @@ export const PublishPage: React.FC<PublishPageProps> = ({
       if (editingListing) {
         const vault = loadSellerVault();
         if (!vault) {
-          throw new Error('Import or create a Seller Vault in Seller Dashboard to sign revisions.');
+          throw new Error(
+            'Import a backup or create a seller identity in Seller Dashboard to sign revisions.',
+          );
         }
         if (!connectedWallet) {
           onOpenWalletConnect?.();

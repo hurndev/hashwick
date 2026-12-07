@@ -137,13 +137,13 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
   const domainRecordName = domainOk ? domainTxtRecordName(normalizedDomain) : '';
   const domainRecordValue =
     browserVault && domainOk ? domainTxtRecordValue(browserVault.identity.creator_id) : '';
-  const keyfileName = `hashwick-seller-keyfile-${
+  const backupFileName = `hashwick-seller-backup-${
     browserVault?.identity.creator_id.slice(0, 10) ?? 'seller'
   }.json`;
   const resolvedIndexerUrl =
     INDEXER_URL.trim() ||
     (typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1:4787');
-  const instantServerCommand = `HASHWICK_INDEXER_URL=${resolvedIndexerUrl} node apps/seller-daemon/dist/cli.js --vault ${keyfileName}`;
+  const instantServerCommand = `HASHWICK_INDEXER_URL=${resolvedIndexerUrl} node apps/seller-daemon/dist/cli.js --backup ${backupFileName}`;
   const domainStatusClass =
     domainVerification?.status === 'verified'
       ? 'text-[var(--hw-verified)]'
@@ -498,7 +498,7 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
                     type="button"
                     onClick={onDownloadKeyfile}
                     className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-sm font-semibold border border-[var(--hw-border)] bg-[var(--hw-surface)] text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)] cursor-pointer"
-                    title="Download your seller keyfile for backup or running an Instant server"
+                    title="Download your seller backup file for recovery or running the seller server"
                   >
                     <Download className="h-3.5 w-3.5" />
                     Export backup
@@ -554,9 +554,8 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
               {serverSetupOpen && (
                 <div className="space-y-2.5 rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-3.5">
                   <p className="text-sm text-[var(--hw-ink-muted)]">
-                    Export your keyfile once to run an Instant server. All new listings, price
-                    changes, and delists sync automatically (re-export only if you change your
-                    payout address).
+                    Run the command below to start the seller server. Download the backup file with
+                    the &lsquo;Export backup&rsquo; button above.
                   </p>
                   <div className="flex items-start gap-2">
                     <code className="min-w-0 flex-1 break-all rounded-lg border border-[var(--hw-border)] bg-[var(--hw-bg)] px-2.5 py-1.5 font-mono-code text-sm text-[var(--hw-ink)]">

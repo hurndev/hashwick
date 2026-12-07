@@ -465,7 +465,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
   const handleArchiveListing = async (row: RemoteSignedListingRow) => {
     const vault = loadSellerVault();
     if (!vault) {
-      setErrorMessage('Import or create a Seller Vault to sign listing revisions.');
+      setErrorMessage('Import a backup or create a seller identity to sign listing revisions.');
       return;
     }
     if (!connectedWallet) {
@@ -606,7 +606,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
         onCheckDomain={() => void handleCheckDomain()}
         onDownloadKeyfile={() =>
           downloadJsonFile(
-            `hashwick-seller-keyfile-${browserVault?.identity.creator_id.slice(0, 10) ?? 'seller'}.json`,
+            `hashwick-seller-backup-${browserVault?.identity.creator_id.slice(0, 10) ?? 'seller'}.json`,
             browserVault ? exportSellerVaultJson(browserVault) : '',
           )
         }
