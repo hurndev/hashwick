@@ -1,6 +1,8 @@
 import React from 'react';
 import { Check, Clock, Zap } from 'lucide-react';
+import { hoursToRefundBlocks, type HashwickChain } from '../lib/chainConfig';
 import {
+  KASPA_REFUND_TIMEOUT_OPTIONS,
   MANUAL_WAIT_OPTIONS,
   REFUND_TIMEOUT_OPTIONS,
   formatRefundWindow,
@@ -10,6 +12,7 @@ interface OrderFulfillmentFieldsProps {
   autoSpeed: 'instant' | 'next-block';
   manualTypicalWait: string;
   maxRefundHours: string;
+  chain?: HashwickChain;
   onAutoSpeedChange: (value: 'instant' | 'next-block') => void;
   onManualTypicalWaitChange: (value: string) => void;
   onMaxRefundHoursChange: (value: string) => void;
@@ -36,64 +39,70 @@ export const OrderFulfillmentFields: React.FC<OrderFulfillmentFieldsProps> = ({
   autoSpeed,
   manualTypicalWait,
   maxRefundHours,
+  chain = 'bch',
   onAutoSpeedChange,
   onManualTypicalWaitChange,
   onMaxRefundHoursChange,
 }) => {
-  const manualBlocks = Math.max(6, Math.round(Number(maxRefundHours || '48') * 6));
+  const isKaspa = chain === 'kaspa';
+  const manualBlocks = hoursToRefundBlocks(Number(maxRefundHours || '48'), chain);
+  const refundOptions = isKaspa ? KASPA_REFUND_TIMEOUT_OPTIONS : REFUND_TIMEOUT_OPTIONS;
 
   return (
     <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-6 space-y-5">
       <div className="space-y-1">
         <h2 className="text-sm font-semibold text-[var(--hw-ink)]">Order Fulfillment</h2>
         <p className="text-sm text-[var(--hw-ink-muted)] leading-relaxed">
-          Orders complete automatically while your dashboard or seller server is online, and fall
-          back to manual approval when offline.
+          {isKaspa
+            ? 'Orders confirm on Kaspa in seconds and complete automatically while your dashboard or seller server is online, falling back to manual approval when offline.'
+            : 'Orders complete automatically while your dashboard or seller server is online, and fall back to manual approval when offline.'}
         </p>
       </div>
 
-      <div className="space-y-2.5">
-        <div className="text-sm font-medium text-[var(--hw-ink-muted)]">Payment confirmation</div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          {CONFIRMATION_OPTIONS.map((opt) => {
-            const Icon = opt.icon;
-            const active = autoSpeed === opt.id;
-            return (
-              <button
-                key={opt.id}
-                type="button"
-                aria-pressed={active}
-                onClick={() => onAutoSpeedChange(opt.id)}
-                className={`text-left rounded-xl border p-4 transition-colors cursor-pointer space-y-1.5 ${
-                  active
-                    ? 'border-[var(--hw-accent)] bg-[var(--hw-accent-soft)]'
-                    : 'border-[var(--hw-border)] bg-[var(--hw-bg)] hover:border-[var(--hw-border-strong)]'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 text-sm font-semibold text-[var(--hw-ink)]">
-                    <Icon className="h-4 w-4 text-[var(--hw-accent)] shrink-0" />
-                    <span>{opt.title}</span>
-                    <span className="font-mono-code text-sm font-normal text-[var(--hw-ink-faint)]">
-                      · {opt.tag}
+      {!isKaspa && (
+        <div className="space-y-2.5">
+          <div className="text-sm font-medium text-[var(--hw-ink-muted)]">Payment confirmation</div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {CONFIRMATION_OPTIONS.map((opt) => {
+              const Icon = opt.icon;
+              const active = autoSpeed === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => onAutoSpeedChange(opt.id)}
+                  className={`text-left rounded-xl border p-4 transition-colors cursor-pointer space-y-1.5 ${
+                    active
+                      ? 'border-[var(--hw-accent)] bg-[var(--hw-accent-soft)]'
+                      : 'border-[var(--hw-border)] bg-[var(--hw-bg)] hover:border-[var(--hw-border-strong)]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-sm font-semibold text-[var(--hw-ink)]">
+                      <Icon className="h-4 w-4 text-[var(--hw-accent)] shrink-0" />
+                      <span>{opt.title}</span>
+                      <span className="font-mono-code text-sm font-normal text-[var(--hw-ink-faint)]">
+                        · {opt.tag}
+                      </span>
+                    </div>
+                    <span
+                      className={`flex h-5 w-5 items-center justify-center rounded-full border shrink-0 ${
+                        active
+                          ? 'border-[var(--hw-accent)] bg-[var(--hw-accent)] text-[var(--hw-accent-fg)]'
+                          : 'border-[var(--hw-border-strong)]'
+                      }`}
+                    >
+                      {active && <Check className="h-3 w-3 stroke-[3]" />}
                     </span>
                   </div>
-                  <span
-                    className={`flex h-5 w-5 items-center justify-center rounded-full border shrink-0 ${
-                      active
-                        ? 'border-[var(--hw-accent)] bg-[var(--hw-accent)] text-[var(--hw-accent-fg)]'
-                        : 'border-[var(--hw-border-strong)]'
-                    }`}
-                  >
-                    {active && <Check className="h-3 w-3 stroke-[3]" />}
-                  </span>
-                </div>
-                <p className="text-sm leading-relaxed text-[var(--hw-ink-muted)]">{opt.desc}</p>
-              </button>
-            );
-          })}
+                  <p className="text-sm leading-relaxed text-[var(--hw-ink-muted)]">{opt.desc}</p>
+                </button>
+              );
+            })}
+          </div>
         </div>
-      </div>
+      )}
 
       <div className="space-y-2.5 pt-2 border-t border-[var(--hw-border)]">
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -128,12 +137,14 @@ export const OrderFulfillmentFields: React.FC<OrderFulfillmentFieldsProps> = ({
               onChange={(event) => onMaxRefundHoursChange(event.target.value)}
               className="hw-input w-full rounded-xl px-3.5 py-2.5 text-sm"
             >
-              {!REFUND_TIMEOUT_OPTIONS.some((opt) => opt.hours === maxRefundHours) && (
+              {!refundOptions.some((opt) => opt.hours === maxRefundHours) && (
                 <option value={maxRefundHours}>
-                  {formatRefundWindow(manualBlocks)} ({manualBlocks} blocks)
+                  {isKaspa
+                    ? formatRefundWindow(manualBlocks, chain)
+                    : `${formatRefundWindow(manualBlocks, chain)} (${manualBlocks} blocks)`}
                 </option>
               )}
-              {REFUND_TIMEOUT_OPTIONS.map((opt) => (
+              {refundOptions.map((opt) => (
                 <option key={opt.hours} value={opt.hours}>
                   {opt.label}
                 </option>

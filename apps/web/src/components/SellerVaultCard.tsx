@@ -10,6 +10,12 @@ import {
   Terminal,
 } from 'lucide-react';
 import { isValidHdXpub } from '@hashwick/contracts/browser';
+import {
+  chainTicker,
+  isValidChainAddress,
+  type HashwickChain,
+  type HashwickNetwork,
+} from '../lib/chainConfig';
 import { INDEXER_URL, type CreatorDomainVerification } from '../lib/liveApi';
 import type { ConnectedWalletState } from '../lib/walletConnector';
 import {
@@ -78,6 +84,8 @@ interface SellerVaultCardProps {
   domainBusy: boolean;
   domainVerification: CreatorDomainVerification | null;
   connectedWallet: ConnectedWalletState | null;
+  chain?: HashwickChain;
+  network?: HashwickNetwork;
   /** Receive-path xpub exposed by the connected wallet, when available. */
   walletPayoutXpub: string | null;
   onOpenWalletConnect?: () => void;
@@ -114,6 +122,8 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
   domainBusy,
   domainVerification,
   connectedWallet,
+  chain = 'bch',
+  network = 'chipnet',
   walletPayoutXpub,
   onOpenWalletConnect,
   onToggleSettings,
@@ -160,9 +170,12 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
     browserVault?.identity.creator_id.slice(0, 10) ?? 'seller'
   }.json`;
   const hasRecoveryPhrase = Boolean(browserVault?.recoveryPhrase);
+  const chainEnv =
+    chain === 'kaspa' ? `HASHWICK_CHAIN=kaspa HASHWICK_NETWORK=${network} ` : '';
+  const ticker = chainTicker(chain);
   const instantServerCommand = hasRecoveryPhrase
-    ? `HASHWICK_INDEXER_URL=${resolvedIndexerUrl} HASHWICK_SELLER_PHRASE="<your 24-word recovery phrase>" ${payoutEnv} node apps/seller-daemon/dist/cli.js`
-    : `HASHWICK_INDEXER_URL=${resolvedIndexerUrl} node apps/seller-daemon/dist/cli.js --vault ${legacyBackupFileName}`;
+    ? `${chainEnv}HASHWICK_INDEXER_URL=${resolvedIndexerUrl} HASHWICK_SELLER_PHRASE="<your 24-word recovery phrase>" ${payoutEnv} node apps/seller-daemon/dist/cli.js`
+    : `${chainEnv}HASHWICK_INDEXER_URL=${resolvedIndexerUrl} node apps/seller-daemon/dist/cli.js --vault ${legacyBackupFileName}`;
   const recoveryWords = browserVault?.recoveryPhrase
     ? browserVault.recoveryPhrase.split(' ')
     : [];
@@ -386,7 +399,7 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between gap-2">
                     <label className="block text-sm font-medium text-[var(--hw-ink-muted)]">
-                      BCH payout (private)
+                      {ticker} payout (private)
                     </label>
                     {connectedWallet && payoutDraft !== preferredWalletPayout && preferredWalletPayout && (
                       <button
@@ -411,7 +424,13 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
                     type="text"
                     value={payoutDraft}
                     onChange={(e) => onPayoutChange(e.target.value)}
-                    placeholder="xpub... / tpub... (recommended) or bchtest:q..."
+                    placeholder={
+                      chain === 'kaspa'
+                        ? network === 'mainnet'
+                          ? 'kaspa:q... or kpub...'
+                          : 'kaspatest:q... or ktub...'
+                        : 'xpub... / tpub... (recommended) or bchtest:q...'
+                    }
                     className="w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface)] px-3.5 py-2.5 font-mono-code text-sm text-[var(--hw-ink)] focus:outline-none focus:border-[var(--hw-accent)]"
                   />
                   {isValidHdXpub(payoutDraft) && (
@@ -531,15 +550,26 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
 
               <div className="space-y-1.5">
                 <label className="block text-sm font-medium text-[var(--hw-ink-muted)]">
-                  Public tip BCH address (optional)
+                  Public tip {ticker} address (optional)
                 </label>
                 <input
                   type="text"
                   value={tipAddressDraft}
                   onChange={(event) => onTipAddressChange(event.target.value)}
-                  placeholder="bitcoincash:q... or bchtest:q..."
+                  placeholder={
+                    chain === 'kaspa'
+                      ? network === 'mainnet'
+                        ? 'kaspa:q...'
+                        : 'kaspatest:q...'
+                      : 'bitcoincash:q... or bchtest:q...'
+                  }
                   className="hw-input w-full rounded-xl px-3.5 py-2.5 font-mono-code text-sm"
                 />
+                {tipAddressDraft.trim() && !isValidChainAddress(tipAddressDraft, chain, network) && (
+                  <p className="text-sm text-[var(--hw-warning)]">
+                    Enter a valid {chain === 'kaspa' ? 'Kaspa' : 'BCH'} tip address.
+                  </p>
+                )}
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[var(--hw-border)]">

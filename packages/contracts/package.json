@@ -18,11 +18,14 @@
   "scripts": {
     "compile:contract": "cashc contracts/HashLockEscrow.cash --output src/artifacts/HashLockEscrow.json",
     "build": "npm run compile:contract && tsc -p tsconfig.json",
-    "test": "npm run build && node --test dist/**/*.test.js"
+    "test": "npm run build && node --test dist/**/*.test.js",
+    "test:tn10": "npm run build && node dist/kaspa-tn10-live.js"
   },
   "dependencies": {
     "@bitauth/libauth": "^3.1.0-next.8",
     "@hashwick/protocol": "0.1.0",
+    "@noble/curves": "^1.8.0",
+    "@noble/hashes": "^1.7.0",
     "cashscript": "^0.14.0"
   },
   "devDependencies": {

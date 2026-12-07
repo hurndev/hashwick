@@ -2,13 +2,17 @@ export * from './wallet.js';
 export * from './escrow.js';
 export * from './anchor.js';
 export * from './zeroconf.js';
+export * from './kaspa.js';
+export * from './kaspaRest.js';
 export {
   HASH_LOCK_ESCROW_CONTRACT_NAME,
   HASH_LOCK_ESCROW_SOURCE,
   MAX_ESCROW_CLAIM_INPUTS,
   addressToPkhHex,
   decodeAnchorOpReturnBrowser,
+  deriveKaspaPayoutAddressFromXpub,
   derivePayoutAddressFromXpub,
+  derivePerOfferKaspaSellerKeypair,
   derivePerOfferSellerKeypairBrowser,
   deriveSellerSeedMaterialFromPhrase,
   extractPreimageFromClaimTxBrowser,

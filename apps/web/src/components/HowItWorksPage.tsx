@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { chainName, type HashwickChain } from '../lib/chainConfig';
 import {
   ArrowLeft,
   CheckCircle2,
@@ -20,6 +21,7 @@ import {
 } from 'lucide-react';
 
 interface HowItWorksPageProps {
+  chain?: HashwickChain;
   onBackToAbout: () => void;
 }
 
@@ -106,6 +108,7 @@ const PhaseHeading: React.FC<{ eyebrow: string; title: string; description: stri
 );
 
 export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
+  chain = 'bch',
   onBackToAbout,
 }) => {
   const [flowMode, setFlowMode] = useState<FlowMode>('instant');
@@ -131,7 +134,7 @@ export const HowItWorksPage: React.FC<HowItWorksPageProps> = ({
             How Hashwick works under the hood
           </h1>
           <p className="text-base sm:text-lg leading-relaxed text-[var(--hw-ink-muted)]">
-            Hashwick swaps Bitcoin Cash directly for a file&apos;s decryption key on-chain.
+            Hashwick swaps {chainName(chain)} directly for a file&apos;s decryption key on-chain.
             Storefronts relay encrypted data and signatures, but never hold funds or see plaintext
             keys.
           </p>

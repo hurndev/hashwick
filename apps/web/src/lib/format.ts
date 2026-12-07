@@ -1,3 +1,5 @@
+import type { HashwickChain } from './chainConfig';
+
 /** Shared fulfillment preset options used by Publish and Seller Dashboard revision editing. */
 export const MANUAL_WAIT_OPTIONS = [
   { value: '~6 hours', label: 'Usually ~6 hours' },
@@ -16,8 +18,37 @@ export const REFUND_TIMEOUT_OPTIONS = [
   { hours: '720', blocks: 4320, label: '1 month (4,320 blocks)' },
 ] as const;
 
+/** Kaspa refund timeout presets expressed in DAA scores (~10 BPS). */
+export const KASPA_REFUND_TIMEOUT_OPTIONS = [
+  { hours: '24', blocks: 864_000, label: '1 day' },
+  { hours: '48', blocks: 1_728_000, label: '2 days' },
+  { hours: '72', blocks: 2_592_000, label: '3 days' },
+  { hours: '168', blocks: 6_048_000, label: '1 week' },
+  { hours: '336', blocks: 12_096_000, label: '2 weeks' },
+  { hours: '720', blocks: 25_920_000, label: '1 month' },
+] as const;
+
+function formatKaspaRefundWindow(blocks: number): string {
+  const safeBlocks = Math.max(1, Math.round(blocks));
+  if (safeBlocks % 864_000 === 0) {
+    const days = safeBlocks / 864_000;
+    if (days === 30) return '1 month';
+    if (days % 7 === 0) {
+      const weeks = days / 7;
+      return `${weeks} week${weeks === 1 ? '' : 's'}`;
+    }
+    return `${days} day${days === 1 ? '' : 's'}`;
+  }
+  if (safeBlocks % 36_000 === 0) {
+    const hours = safeBlocks / 36_000;
+    return `${hours} hour${hours === 1 ? '' : 's'}`;
+  }
+  return `~${Math.max(1, Math.round(safeBlocks / 600))} min`;
+}
+
 /** Shared display formatting so refund wording cannot drift between checkout, purchases, and catalog. */
-export function formatRefundWindow(blocks: number): string {
+export function formatRefundWindow(blocks: number, chain: HashwickChain = 'bch'): string {
+  if (chain === 'kaspa') return formatKaspaRefundWindow(blocks);
   const safeBlocks = Math.max(1, Math.round(blocks));
   if (safeBlocks === 2) return '2 blocks (~20 min)';
   if (safeBlocks % 144 === 0) {
@@ -45,8 +76,13 @@ export function formatWaitBadge(typicalWaitLabel: string): string {
     .replace(/\s+hours?/i, 'h');
 }
 
-export function formatBlocksRemaining(blocks: number): string {
+export function formatBlocksRemaining(blocks: number, chain: HashwickChain = 'bch'): string {
   const safeBlocks = Math.max(0, Math.round(blocks));
+  if (chain === 'kaspa') {
+    if (safeBlocks === 0) return '0s';
+    if (safeBlocks < 600) return `~${Math.ceil(safeBlocks / 10)}s`;
+    return `~${Math.ceil(safeBlocks / 600)} min`;
+  }
   return `${safeBlocks} block${safeBlocks === 1 ? '' : 's'}`;
 }
 
@@ -56,7 +92,25 @@ export function formatFileSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-// Display-only estimate. The indexer never quotes fiat prices; checkout always settles in BCH.
+/**
+ * Compute a display-only USD estimate strictly from a live spot rate.
+ * Returns `0` (so the UI hides the USD estimate) whenever no live rate is available — never
+ * falls back to a hardcoded coin price for BCH, Kaspa, or any future chain.
+ */
+export function computeLiveUsdEstimate(priceCoins: number, usdPerCoin?: number): number {
+  if (
+    !Number.isFinite(priceCoins) ||
+    priceCoins <= 0 ||
+    typeof usdPerCoin !== 'number' ||
+    !Number.isFinite(usdPerCoin) ||
+    usdPerCoin <= 0
+  ) {
+    return 0;
+  }
+  return Number((priceCoins * usdPerCoin).toFixed(2));
+}
+
+// Legacy helper retained for unit test compatibility; live storefront UI uses `computeLiveUsdEstimate`.
 const USD_PER_BCH = 400;
 
 export function estimateUsdFromBch(priceBch: number): number {

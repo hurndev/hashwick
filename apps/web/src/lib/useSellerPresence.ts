@@ -18,6 +18,8 @@ export interface SellerPresenceState {
 export function useSellerPresence(
   vault: SellerVault | null,
   enabled: boolean,
+  listingIds?: string[],
+  onOnline?: () => void,
 ): SellerPresenceState {
   const [state, setState] = useState<SellerPresenceState>({
     advertising: false,
@@ -27,11 +29,22 @@ export function useSellerPresence(
     error: null,
   });
   const inFlightRef = useRef(false);
-  const listingCount = vault ? Object.keys(vault.catalog).length : 0;
-  const ready = Boolean(enabled && vault && listingCount > 0 && hasSellerPayoutConfigured(vault));
+  const wasOnlineRef = useRef(false);
+  const resolvedIds = listingIds ?? (vault ? Object.keys(vault.catalog) : []);
+  const listingIdsKey = resolvedIds.join(',');
+  const creatorId = vault?.identity.creator_id ?? '';
+  const ready = Boolean(
+    enabled && vault && resolvedIds.length > 0 && hasSellerPayoutConfigured(vault),
+  );
+
+  // Keep latest vault/listingIds/callback in refs so routine vault updates (saving a session or
+  // profile) never fire a spurious `offline: true` cleanup heartbeat that races with the next beat.
+  const latestRef = useRef({ vault, resolvedIds, onOnline });
+  latestRef.current = { vault, resolvedIds, onOnline };
 
   useEffect(() => {
-    if (!ready || !vault) {
+    if (!ready || !creatorId) {
+      wasOnlineRef.current = false;
       setState({
         advertising: false,
         online: false,
@@ -44,11 +57,15 @@ export function useSellerPresence(
 
     let active = true;
     const beat = async () => {
-      if (inFlightRef.current) return;
+      const currentVault = latestRef.current.vault;
+      const currentIds = latestRef.current.resolvedIds;
+      if (!currentVault || currentIds.length === 0 || inFlightRef.current) return;
       inFlightRef.current = true;
       try {
-        const result = await sendBrowserSellerHeartbeat(vault);
+        const result = await sendBrowserSellerHeartbeat(currentVault, false, currentIds);
         if (!active) return;
+        const justCameOnline = !wasOnlineRef.current;
+        wasOnlineRef.current = true;
         setState({
           advertising: true,
           online: true,
@@ -56,8 +73,12 @@ export function useSellerPresence(
           lastHeartbeatAt: Date.now(),
           error: null,
         });
+        if (justCameOnline) {
+          latestRef.current.onOnline?.();
+        }
       } catch (error) {
         if (!active) return;
+        wasOnlineRef.current = false;
         setState((previous) => ({
           ...previous,
           advertising: true,
@@ -79,12 +100,26 @@ export function useSellerPresence(
 
     return () => {
       active = false;
+      wasOnlineRef.current = false;
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', handleVisibility);
       // A best-effort offline notice supplements the indexer's 45-second lease expiry.
-      void sendBrowserSellerHeartbeat(vault, true).catch(() => {});
+      const lastVault = latestRef.current.vault;
+      const lastIds = latestRef.current.resolvedIds;
+      if (lastVault && lastIds.length > 0) {
+        void sendBrowserSellerHeartbeat(lastVault, true, lastIds).catch(() => {});
+      }
     };
-  }, [ready, vault]);
+  }, [ready, creatorId]);
+
+  // If the seller's active listing set changes while already online, immediately beat with the new IDs.
+  useEffect(() => {
+    if (!ready || !listingIdsKey) return;
+    const currentVault = latestRef.current.vault;
+    const currentIds = latestRef.current.resolvedIds;
+    if (!currentVault || currentIds.length === 0 || inFlightRef.current) return;
+    void sendBrowserSellerHeartbeat(currentVault, false, currentIds).catch(() => {});
+  }, [ready, listingIdsKey]);
 
   return state;
 }

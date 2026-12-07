@@ -7,6 +7,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { BrowserBchNetwork } from '@hashwick/contracts/browser';
+import { chainTicker, getActiveChain, type HashwickChain } from './chainConfig';
 import {
   approveManualRequestLive,
   claimManualRequestLive,
@@ -77,6 +78,7 @@ export interface SellerAutoFulfilmentOptions {
   requests: LivePurchaseRequest[];
   walletStatus: LiveWalletStatus | null;
   network: BrowserBchNetwork;
+  chain?: HashwickChain;
   onRefresh: () => Promise<void>;
   /** Called after a browser-vault action persists a new offer session / claim state. */
   onVaultChanged?: () => void;
@@ -121,9 +123,11 @@ export function useSellerAutoFulfilment({
   requests,
   walletStatus,
   network,
+  chain = getActiveChain(),
   onRefresh,
   onVaultChanged,
 }: SellerAutoFulfilmentOptions): SellerAutoFulfilment {
+  const ticker = chainTicker(chain);
   const [entriesByKey, setEntriesByKey] = useState<Record<string, SellerFulfilmentEntry>>({});
   const [retryNonce, setRetryNonce] = useState(0);
 
@@ -213,7 +217,7 @@ export function useSellerAutoFulfilment({
               request,
               action: 'claim-escrow',
               message:
-                'Add a BCH payout xpub or address in Settings & Backup so funded escrows can be claimed automatically.',
+                `Add a ${ticker === 'KAS' ? 'Kaspa' : 'BCH'} payout xpub or address in Settings & Backup so funded escrows can be claimed automatically.`,
             });
           } else {
             actions.push({ request, kind: 'claim-browser' });
@@ -305,7 +309,7 @@ export function useSellerAutoFulfilment({
         let message = '';
         if (action.kind === 'offer-browser') {
           if (!vault) throw new Error('Browser Seller Vault is unavailable.');
-          const updated = await approveRequestFromBrowserVault(vault, request, network);
+          const updated = await approveRequestFromBrowserVault(vault, request, chain, network);
           message = `Sealed offer for "${request.listingId}" and sent it to the buyer${
             updated.offerId ? ` (${updated.offerId.slice(0, 8)}…)` : ''
           }.`;
@@ -314,11 +318,11 @@ export function useSellerAutoFulfilment({
           message = `Sealed offer for "${request.listingId}" and sent it to the buyer.`;
         } else if (action.kind === 'claim-browser') {
           if (!vault) throw new Error('Browser Seller Vault is unavailable.');
-          const result = await claimRequestFromBrowserVault(vault, request, network);
-          message = `Claimed ${(result.payoutSats / 1e8).toFixed(6)} BCH for "${request.listingId}" · txid: ${result.claimTxId}`;
+          const result = await claimRequestFromBrowserVault(vault, request, chain, network);
+          message = `Claimed ${(result.payoutSats / 1e8).toFixed(6)} ${ticker} for "${request.listingId}" · txid: ${result.claimTxId}`;
         } else {
           const result = await claimManualRequestLive(request.requestId);
-          message = `Claimed "${request.listingId}" on BCH · txid: ${result.claimTxId}`;
+          message = `Claimed "${request.listingId}" on ${ticker} · txid: ${result.claimTxId}`;
         }
 
         completedRef.current.add(key);
@@ -401,7 +405,7 @@ export function useSellerAutoFulfilment({
         inFlightRef.current.delete(request.requestId);
       }
     }
-  }, [enabled, network, onRefresh, onVaultChanged, recordEntry, removeEntry, requests, walletStatus]);
+  }, [enabled, network, chain, ticker, onRefresh, onVaultChanged, recordEntry, removeEntry, requests, walletStatus]);
 
   processRef.current = processPending;
 
@@ -425,7 +429,7 @@ export function useSellerAutoFulfilment({
 
   useEffect(() => {
     pump();
-  }, [pump, requests, walletStatus, network, enabled, retryNonce]);
+  }, [pump, requests, walletStatus, network, chain, enabled, retryNonce]);
 
   const retry = useCallback((entry: SellerFulfilmentEntry) => {
     attemptsRef.current.delete(entry.key);

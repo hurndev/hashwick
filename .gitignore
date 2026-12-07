@@ -12,6 +12,7 @@ pkg/
 *.sqlite
 *.tsbuildinfo
 .chipnet-wallet.json
+.kaspa-testnet-wallet.json
 /data/
 
 

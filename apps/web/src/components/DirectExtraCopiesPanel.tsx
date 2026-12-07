@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { CheckCircle2, Copy, Download, Loader2, ShieldCheck, Wallet, X } from 'lucide-react';
 import type { Listing } from '../data/catalog';
+import { chainTicker, type HashwickChain } from '../lib/chainConfig';
+import { kaspaWalletConnector } from '../lib/kaspaWalletConnector';
 import {
   exportHashwickReceiptJson,
   upsertBuyerSwap,
@@ -23,6 +25,7 @@ import { QrCodeSvg } from './QrCodeSvg';
 
 interface DirectExtraCopiesPanelProps {
   listing: Listing;
+  chain?: HashwickChain;
   ownedSwap: StoredBuyerSwap;
   connectedWallet: ConnectedWalletState | null;
   onVaultChange?: () => void;
@@ -31,11 +34,14 @@ interface DirectExtraCopiesPanelProps {
 
 export const DirectExtraCopiesPanel: React.FC<DirectExtraCopiesPanelProps> = ({
   listing,
+  chain = 'bch',
   ownedSwap,
   connectedWallet,
   onVaultChange,
   onClose,
 }) => {
+  const ticker = chainTicker(chain);
+  const isKaspa = chain === 'kaspa';
   const [quantity, setQuantity] = useState(1);
   const [phase, setPhase] = useState<'pick' | 'waiting_invoice' | 'pay' | 'paid'>('pick');
   const [requestId, setRequestId] = useState<string | null>(null);
@@ -151,13 +157,20 @@ export const DirectExtraCopiesPanel: React.FC<DirectExtraCopiesPanelProps> = ({
     setPaying(true);
     setError(null);
     try {
-      const result = await bchWalletConnector.sendDirectPaymentWithConnectedWallet({
-        recipientAddress: signedInvoice.body.payoutAddress,
-        amountSats: signedInvoice.body.amountSats,
-        memoLabel: `Buy ${signedInvoice.body.quantity} extra copy${signedInvoice.body.quantity === 1 ? '' : ' copies'} of "${listing.title}"`,
-      });
+      const txid = isKaspa
+        ? await kaspaWalletConnector.sendKaspa(
+            signedInvoice.body.payoutAddress,
+            signedInvoice.body.amountSats,
+          )
+        : (
+            await bchWalletConnector.sendDirectPaymentWithConnectedWallet({
+              recipientAddress: signedInvoice.body.payoutAddress,
+              amountSats: signedInvoice.body.amountSats,
+              memoLabel: `Buy ${signedInvoice.body.quantity} extra copy${signedInvoice.body.quantity === 1 ? '' : ' copies'} of "${listing.title}"`,
+            })
+          ).txid;
       const receiptSwap: StoredBuyerSwap = {
-        id: result.txid,
+        id: txid,
         listingId: listing.id,
         listingTitle: listing.title,
         creatorId: listing.creatorId,
@@ -184,7 +197,7 @@ export const DirectExtraCopiesPanel: React.FC<DirectExtraCopiesPanelProps> = ({
         ciphertextSha256: listing.protocol.ciphertextHash,
         fileSize: listing.fileSize,
         formatSummary: listing.formatSummary,
-        fundTxId: result.txid,
+        fundTxId: txid,
         fundVout: 0,
         status: 'unlocked',
         lastNote: `Direct extra-copy receipt (${signedInvoice.body.quantity}×)`,
@@ -194,7 +207,7 @@ export const DirectExtraCopiesPanel: React.FC<DirectExtraCopiesPanelProps> = ({
       upsertBuyerSwap(receiptSwap);
       onVaultChange?.();
       setSavedReceiptSwap(receiptSwap);
-      setPaidTxId(result.txid);
+      setPaidTxId(txid);
       setPhase('paid');
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -224,7 +237,7 @@ export const DirectExtraCopiesPanel: React.FC<DirectExtraCopiesPanelProps> = ({
           </div>
           <p className="mt-0.5 text-sm text-[var(--hw-ink-muted)]">
             You already own the decryption key. Skip escrow and settle additional licenses in 1
-            direct BCH transaction with a creator-signed receipt.
+            direct {ticker} transaction with a creator-signed receipt.
           </p>
         </div>
         <button
@@ -267,7 +280,7 @@ export const DirectExtraCopiesPanel: React.FC<DirectExtraCopiesPanelProps> = ({
               </button>
             </div>
             <span className="font-mono-code text-sm font-semibold text-[var(--hw-ink)]">
-              {totalBch} BCH
+              {totalBch} {ticker}
             </span>
           </div>
           <button
@@ -291,7 +304,7 @@ export const DirectExtraCopiesPanel: React.FC<DirectExtraCopiesPanelProps> = ({
         <div className="space-y-4">
           <div className="rounded-xl border border-[var(--hw-verified)]/30 bg-[var(--hw-verified-soft)]/30 px-3.5 py-2.5 flex items-center gap-2 text-sm text-[var(--hw-verified)]">
             <ShieldCheck className="h-4 w-4 shrink-0" />
-            Creator ML-DSA-65 invoice verified · {signedInvoice.body.quantity}× ({totalBch} BCH)
+            Creator ML-DSA-65 invoice verified · {signedInvoice.body.quantity}× ({totalBch} {ticker})
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-[auto_1fr] gap-4 items-center">
             <div className="rounded-xl bg-white p-2.5 w-fit">
@@ -315,11 +328,11 @@ export const DirectExtraCopiesPanel: React.FC<DirectExtraCopiesPanelProps> = ({
                   ) : (
                     <Wallet className="h-4 w-4" />
                   )}
-                  {paying ? 'Sending…' : `Pay ${totalBch} BCH via ${connectedWallet.walletName}`}
+                  {paying ? 'Sending…' : `Pay ${totalBch} {ticker} via ${connectedWallet.walletName}`}
                 </button>
               ) : (
                 <p className="text-sm text-[var(--hw-ink-muted)]">
-                  Scan the QR code with your BCH wallet, or connect a wallet to pay in one click.
+                  Scan the QR code with your {ticker} wallet, or connect a wallet to pay in one click.
                 </p>
               )}
             </div>
@@ -333,7 +346,7 @@ export const DirectExtraCopiesPanel: React.FC<DirectExtraCopiesPanelProps> = ({
             <CheckCircle2 className="h-4 w-4 shrink-0" />
             Direct payment sent · {quantity} extra {quantity === 1 ? 'copy' : 'copies'} recorded
           </div>
-          <CopyableHash label="BCH txid:" value={paidTxId} />
+          <CopyableHash label={`${ticker} txid:`} value={paidTxId} />
           <button
             type="button"
             onClick={() =>

@@ -17,27 +17,43 @@ import {
   type ConnectedWalletState,
   type WalletProtocol,
 } from '../lib/walletConnector';
+import {
+  chainNetworkBadgeLabel,
+  type HashwickChain,
+  type HashwickNetwork,
+} from '../lib/chainConfig';
+import {
+  detectKaspaWallets,
+  kaspaWalletConnector,
+} from '../lib/kaspaWalletConnector';
 import { QrCodeSvg } from './QrCodeSvg';
 import { CopyableHash } from './CopyableHash';
 
 interface WalletConnectModalProps {
   open: boolean;
-  network: BrowserBchNetwork;
+  chain?: HashwickChain;
+  network: HashwickNetwork;
   connectedWallet: ConnectedWalletState | null;
   onClose: () => void;
 }
 
 export const WalletConnectModal: React.FC<WalletConnectModalProps> = ({
   open,
+  chain = 'bch',
   network,
   connectedWallet,
   onClose,
 }) => {
+  const isKaspa = chain === 'kaspa';
+  const kaspaNetwork = network === 'mainnet' ? 'mainnet' : 'testnet-10';
+  const bchNetwork: BrowserBchNetwork = network === 'mainnet' ? 'mainnet' : 'chipnet';
   const [tab, setTab] = useState<WalletProtocol>('wizardconnect');
   const [qrUri, setQrUri] = useState<string | null>(null);
   const [pairing, setPairing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copiedUri, setCopiedUri] = useState(false);
+  const [kaspaConnecting, setKaspaConnecting] = useState<'kasware' | 'kastle' | null>(null);
+  const [kaspaWallets, setKaspaWallets] = useState(() => detectKaspaWallets());
   const wcProjectId = getSavedWcProjectId();
   const cancelRef = useRef<(() => void) | null>(null);
 
@@ -56,6 +72,11 @@ export const WalletConnectModal: React.FC<WalletConnectModalProps> = ({
       setError(null);
       return;
     }
+    if (isKaspa) {
+      stopPendingPairing();
+      setKaspaWallets(detectKaspaWallets());
+      return;
+    }
     if (connectedWallet) {
       stopPendingPairing();
       return;
@@ -71,14 +92,14 @@ export const WalletConnectModal: React.FC<WalletConnectModalProps> = ({
       stopPendingPairing();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, tab, connectedWallet?.address]);
+  }, [open, tab, connectedWallet?.address, isKaspa]);
 
   const startWizard = () => {
     stopPendingPairing();
     setError(null);
     setPairing(true);
     try {
-      const session = bchWalletConnector.startWizardConnect(network);
+      const session = bchWalletConnector.startWizardConnect(bchNetwork);
       cancelRef.current = session.cancel;
       setQrUri(session.qrUri);
       void session.waitForConnection
@@ -108,7 +129,7 @@ export const WalletConnectModal: React.FC<WalletConnectModalProps> = ({
     setError(null);
     setPairing(true);
     try {
-      const session = await bchWalletConnector.startWalletConnect(network, pid);
+      const session = await bchWalletConnector.startWalletConnect(bchNetwork, pid);
       cancelRef.current = session.cancel;
       setQrUri(session.qrUri);
       await session.waitForConnection;
@@ -122,6 +143,23 @@ export const WalletConnectModal: React.FC<WalletConnectModalProps> = ({
         setError(msg);
       }
       setPairing(false);
+    }
+  };
+
+  const connectKaspa = async (protocol: 'kasware' | 'kastle') => {
+    setError(null);
+    setKaspaConnecting(protocol);
+    try {
+      if (protocol === 'kasware') {
+        await kaspaWalletConnector.connectKasware(kaspaNetwork);
+      } else {
+        await kaspaWalletConnector.connectKastle(kaspaNetwork);
+      }
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setKaspaConnecting(null);
     }
   };
 
@@ -149,7 +187,13 @@ export const WalletConnectModal: React.FC<WalletConnectModalProps> = ({
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="font-wordmark text-lg font-bold text-[var(--hw-ink)] flex items-center gap-2">
                 <Wallet className="h-5 w-5 text-[var(--hw-accent)]" />
-                {connectedWallet ? 'Connected BCH Wallet' : 'Connect BCH Wallet'}
+                {isKaspa
+                  ? connectedWallet
+                    ? 'Connected Kaspa Wallet'
+                    : 'Connect Kaspa Wallet'
+                  : connectedWallet
+                    ? 'Connected BCH Wallet'
+                    : 'Connect BCH Wallet'}
               </h2>
               <span
                 className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-sm font-semibold ${
@@ -158,12 +202,18 @@ export const WalletConnectModal: React.FC<WalletConnectModalProps> = ({
                     : 'bg-[var(--hw-warning-soft)] text-[var(--hw-warning)]'
                 }`}
               >
-                {(connectedWallet?.network ?? network) === 'mainnet' ? 'BCH Mainnet' : 'BCH Chipnet'}
+                {isKaspa
+                  ? chainNetworkBadgeLabel('kaspa', connectedWallet?.network ?? network)
+                  : (connectedWallet?.network ?? network) === 'mainnet'
+                    ? 'BCH Mainnet'
+                    : 'BCH Chipnet'}
               </span>
             </div>
             {!connectedWallet && (
               <p className="text-sm text-[var(--hw-ink-muted)]">
-                Sign listing anchors and optional 1-tap escrow payments directly from your wallet.
+                {isKaspa
+                  ? 'Connect a Kaspa browser extension for 1-tap payments — or just scan the checkout QR with any Kaspa wallet.'
+                  : 'Sign listing anchors and optional 1-tap escrow payments directly from your wallet.'}
               </p>
             )}
           </div>
@@ -187,7 +237,11 @@ export const WalletConnectModal: React.FC<WalletConnectModalProps> = ({
                 <span className="rounded-full px-2.5 py-0.5 font-mono-code text-sm bg-[var(--hw-surface)] text-[var(--hw-ink-muted)] border border-[var(--hw-border)]">
                   {connectedWallet.protocol === 'wizardconnect'
                     ? 'WizardConnect'
-                    : 'WalletConnect v2'}
+                    : connectedWallet.protocol === 'wc2'
+                      ? 'WalletConnect v2'
+                      : connectedWallet.protocol === 'kasware'
+                        ? 'KasWare'
+                        : 'Kastle'}
                 </span>
               </div>
               <CopyableHash
@@ -200,13 +254,90 @@ export const WalletConnectModal: React.FC<WalletConnectModalProps> = ({
 
             <button
               onClick={() => {
-                void bchWalletConnector.disconnect();
+                void (isKaspa ? kaspaWalletConnector : bchWalletConnector).disconnect();
               }}
               className="w-full inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold border border-[var(--hw-border-strong)] bg-[var(--hw-bg)] text-[var(--hw-ink)] hover:border-[var(--hw-warning)] hover:text-[var(--hw-warning)] transition-colors cursor-pointer"
             >
               <LogOut className="h-4 w-4" />
               Disconnect Wallet
             </button>
+          </div>
+        ) : isKaspa ? (
+          <div className="space-y-4">
+            <div className="rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] p-4 space-y-4">
+              <div className="flex items-start justify-between gap-3">
+                <div className="space-y-0.5">
+                  <div className="text-sm font-semibold text-[var(--hw-ink)]">KasWare</div>
+                  <p className="text-sm text-[var(--hw-ink-muted)]">
+                    Popular Kaspa browser extension wallet.
+                  </p>
+                </div>
+                {kaspaWallets.kasware ? (
+                  <button
+                    type="button"
+                    onClick={() => void connectKaspa('kasware')}
+                    disabled={kaspaConnecting !== null}
+                    className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-60 cursor-pointer shrink-0"
+                  >
+                    {kaspaConnecting === 'kasware' ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : null}
+                    Connect
+                  </button>
+                ) : (
+                  <a
+                    href="https://kasware.xyz"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-sm font-semibold text-[var(--hw-accent)] hover:underline shrink-0"
+                  >
+                    Install KasWare
+                  </a>
+                )}
+              </div>
+
+              <div className="border-t border-[var(--hw-border)] pt-4 flex items-start justify-between gap-3">
+                <div className="space-y-0.5">
+                  <div className="text-sm font-semibold text-[var(--hw-ink)]">Kastle</div>
+                  <p className="text-sm text-[var(--hw-ink-muted)]">
+                    Multi-chain Kaspa wallet extension.
+                  </p>
+                </div>
+                {kaspaWallets.kastle ? (
+                  <button
+                    type="button"
+                    onClick={() => void connectKaspa('kastle')}
+                    disabled={kaspaConnecting !== null}
+                    className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-60 cursor-pointer shrink-0"
+                  >
+                    {kaspaConnecting === 'kastle' ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : null}
+                    Connect
+                  </button>
+                ) : (
+                  <a
+                    href="https://kastle.cc"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-sm font-semibold text-[var(--hw-accent)] hover:underline shrink-0"
+                  >
+                    Install Kastle
+                  </a>
+                )}
+              </div>
+            </div>
+
+            <p className="text-sm leading-relaxed text-[var(--hw-ink-muted)]">
+              Using a mobile or desktop wallet like Kaspium or Kaspa NG? You can skip connecting an
+              extension entirely and scan the payment QR directly at checkout.
+            </p>
+
+            {error && (
+              <div className="rounded-xl bg-[var(--hw-warning-soft)] border border-[var(--hw-warning)]/30 px-4 py-3 text-sm text-[var(--hw-warning)]">
+                {error}
+              </div>
+            )}
           </div>
         ) : (
           <div className="space-y-4">

@@ -1,0 +1,580 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  canonicalCreatorProfileBytes,
+  canonicalListingBytes,
+  pqCrypto,
+  type CreatorProfileBody,
+  type IndexerInfo,
+  type ListingBody,
+  type SignedListing,
+} from '@hashwick/protocol';
+import {
+  deriveKaspaEscrowAddress,
+  generateKaspaKeypair,
+  KaspaRestClient,
+  type KaspaTransaction,
+} from '@hashwick/contracts';
+import { startIndexerServer, type RunningIndexer } from '../index.js';
+
+const jsonResponse = (body: unknown, status = 200): Response =>
+  new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  });
+
+interface MockKaspaState {
+  virtualDaaScore: number;
+  utxos: Array<Record<string, unknown>>;
+  transactions: Map<string, Record<string, unknown>>;
+  accepted: Set<string>;
+  broadcastTxId: string;
+  priceUsd: number;
+}
+
+/** Deterministic Kaspa REST mock: routes only the endpoints the indexer actually calls. */
+function createKaspaMock(): {
+  state: MockKaspaState;
+  client: KaspaRestClient;
+} {
+  const state: MockKaspaState = {
+    virtualDaaScore: 100_000,
+    utxos: [],
+    transactions: new Map(),
+    accepted: new Set(),
+    broadcastTxId: 'cd'.repeat(32),
+    priceUsd: 0.123,
+  };
+
+  const fetchImpl: typeof fetch = async (input, init) => {
+    const url = new URL(
+      typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url,
+    );
+    const path = url.pathname;
+    const method = (init?.method ?? 'GET').toUpperCase();
+
+    if (method === 'GET' && path === '/info/blockdag') {
+      return jsonResponse({
+        networkName: 'testnet-10',
+        blockCount: '0',
+        headerCount: '0',
+        tipHashes: [],
+        difficulty: 1,
+        pastMedianTime: '0',
+        virtualParentHashes: [],
+        pruningPointHash: '00'.repeat(32),
+        virtualDaaScore: String(state.virtualDaaScore),
+        sink: '00'.repeat(32),
+      });
+    }
+    if (method === 'GET' && /^\/addresses\/[^/]+\/utxos$/.test(path)) {
+      return jsonResponse(state.utxos);
+    }
+    if (method === 'POST' && path === '/transactions/acceptance') {
+      const body = JSON.parse(String(init?.body ?? '{}')) as { transactionIds?: string[] };
+      return jsonResponse(
+        (body.transactionIds ?? []).map((transactionId) => ({
+          transactionId,
+          accepted: state.accepted.has(transactionId),
+        })),
+      );
+    }
+    if (method === 'GET' && path.startsWith('/transactions/')) {
+      const txId = decodeURIComponent(path.slice('/transactions/'.length));
+      const tx = state.transactions.get(txId);
+      return tx
+        ? jsonResponse(tx)
+        : jsonResponse({ error: 'transaction not found' }, 404);
+    }
+    if (method === 'POST' && path === '/transactions/mass') {
+      return jsonResponse({ mass: 1000, storage_mass: 1000, compute_mass: 100 });
+    }
+    if (method === 'POST' && path === '/transactions') {
+      return jsonResponse({ transactionId: state.broadcastTxId });
+    }
+    if (method === 'GET' && path === '/info/fee-estimate') {
+      return jsonResponse({ priorityBucket: { feerate: 1, estimatedSeconds: 1 } });
+    }
+    if (method === 'GET' && path === '/info/price') {
+      return jsonResponse({ price: state.priceUsd });
+    }
+    return jsonResponse({ error: `unmocked Kaspa REST path: ${method} ${path}` }, 500);
+  };
+
+  return {
+    state,
+    client: new KaspaRestClient({
+      network: 'testnet-10',
+      baseUrl: 'https://kaspa.test',
+      fetchImpl,
+    }),
+  };
+}
+
+function listingBody(creatorId: string, overrides: Partial<ListingBody> = {}): ListingBody {
+  return {
+    version: 1,
+    listingId: 'kaspa-listing',
+    revision: 1,
+    status: 'active',
+    creatorId,
+    creatorName: 'Kaspa Creator',
+    verifiedDomain: null,
+    title: 'Kaspa digital goods',
+    subtitle: 'Kaspa support test',
+    description: 'Sold alongside BCH with the same PQ envelope.',
+    category: 'Software',
+    formatSummary: 'ZIP',
+    contents: ['bundle.zip'],
+    priceSats: 2_500,
+    fulfillment: {
+      mode: 'manual',
+      daemonEndpoint: null,
+      typicalWaitLabel: '~1 hour',
+      refundTimeoutBlocks: 400,
+    },
+    masterKeyCommitment: '11'.repeat(32),
+    archive: {
+      sha256: '22'.repeat(32),
+      sizeBytes: 128,
+      mimeType: 'application/octet-stream',
+      mirrors: [],
+    },
+    cover: null,
+    previews: [],
+    publishedAt: new Date().toISOString(),
+    ...overrides,
+  };
+}
+
+async function signListing(
+  identity: Awaited<ReturnType<typeof pqCrypto.generateIdentity>>,
+  body: ListingBody,
+): Promise<SignedListing> {
+  const { signature_hex } = await pqCrypto.sign(
+    identity.public_key_hex,
+    identity.secret_key_hex,
+    canonicalListingBytes(body),
+  );
+  return {
+    body,
+    creatorPublicKeyHex: identity.public_key_hex,
+    signatureHex: signature_hex,
+  };
+}
+
+function profileBody(creatorId: string, tipAddress: string | null): CreatorProfileBody {
+  return {
+    version: 1,
+    creatorId,
+    revision: 1,
+    creatorName: 'Kaspa Creator',
+    verifiedDomain: null,
+    nostrNpub: null,
+    nostrAttestation: null,
+    creatorLinks: [],
+    tipAddress,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+async function signProfile(
+  identity: Awaited<ReturnType<typeof pqCrypto.generateIdentity>>,
+  body: CreatorProfileBody,
+) {
+  const { signature_hex } = await pqCrypto.sign(
+    identity.public_key_hex,
+    identity.secret_key_hex,
+    canonicalCreatorProfileBytes(body),
+  );
+  return {
+    body,
+    creatorPublicKeyHex: identity.public_key_hex,
+    signatureHex: signature_hex,
+  };
+}
+
+async function postJson(
+  indexer: RunningIndexer,
+  path: string,
+  body: unknown,
+): Promise<Response> {
+  return fetch(`${indexer.baseUrl}${path}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+}
+
+test('Kaspa chain mode: discovery, chain helpers, preimage cache, broadcast and fee estimate', async () => {
+  const workDir = mkdtempSync(join(tmpdir(), 'hashwick-kaspa-'));
+  const { state, client } = createKaspaMock();
+  let indexer: RunningIndexer | null = null;
+  try {
+    indexer = await startIndexerServer({
+      dbPath: join(workDir, 'indexer.sqlite'),
+      blobDir: join(workDir, 'blobs'),
+      chain: 'kaspa',
+      network: 'testnet-10',
+      kaspaClient: client,
+      name: 'Kaspa Storefront',
+      policy: 'free',
+      feeAddress: null,
+      minFeeSats: 0,
+      approvalRequired: false,
+      adminToken: 'kaspa-admin',
+      chainRatePerMinute: 1000,
+      listingSubmitRatePerMinute: 1000,
+      profileRatePerMinute: 1000,
+    });
+    const base = indexer.baseUrl;
+
+    // 1. Discovery reports the Kaspa chain + testnet-10 network (no BCH default leak).
+    const info = (await (await fetch(`${base}/api/indexer-info`)).json()) as IndexerInfo;
+    assert.equal(info.chain, 'kaspa');
+    assert.equal(info.network, 'testnet-10');
+
+    // 2. Virtual DAA score surface.
+    const status = (await (await fetch(`${base}/api/chain/status`)).json()) as {
+      chain: string;
+      network: string;
+      blockHeight: number;
+      virtualDaaScore: number;
+    };
+    assert.equal(status.chain, 'kaspa');
+    assert.equal(status.network, 'testnet-10');
+    assert.equal(status.blockHeight, state.virtualDaaScore);
+    assert.equal(status.virtualDaaScore, state.virtualDaaScore);
+
+    // 3. Escrow address derivation matches the canonical contracts helper.
+    const buyerPubkeyHex = '11'.repeat(32);
+    const sellerPubkeyHex = '22'.repeat(32);
+    const hashLockHex = createHash('sha256').update('kaspa-preimage').digest('hex');
+    const escrowRes = await postJson(indexer, '/api/chain/escrow-address', {
+      buyerPubkeyHex,
+      sellerPubkeyHex,
+      hashLockHex,
+      refundTimeoutBlocks: 400,
+    });
+    assert.equal(escrowRes.status, 200);
+    const derived = (await escrowRes.json()) as {
+      escrowAddress: string;
+      buyerPubkeyHex: string;
+      redeemScriptHex: string;
+      scriptPublicKeyHex: string;
+    };
+    const expected = deriveKaspaEscrowAddress({
+      buyerPubkeyHex,
+      sellerPubkeyHex,
+      hashLockHex,
+      refundTimeoutDaaScores: 400,
+      network: 'testnet-10',
+    });
+    assert.equal(derived.escrowAddress, expected.escrowAddress);
+    assert.match(derived.escrowAddress, /^kaspatest:/);
+    assert.equal(derived.redeemScriptHex, expected.redeemScriptHex);
+    assert.equal(derived.scriptPublicKeyHex, expected.scriptPublicKeyHex);
+    assert.equal(derived.buyerPubkeyHex, buyerPubkeyHex);
+
+    // 4. UTXO listing maps Kaspa REST outpoints, sompi and DAA scores.
+    const fundTxId = 'ab'.repeat(32);
+    const scriptPublicKeyHex = 'aa20' + '33'.repeat(32) + '87';
+    state.utxos = [
+      {
+        address: derived.escrowAddress,
+        outpoint: { transactionId: fundTxId, index: 0 },
+        utxoEntry: {
+          amount: '500000000',
+          scriptPublicKey: { version: 0, scriptPublicKey: scriptPublicKeyHex },
+          blockDaaScore: '99500',
+        },
+      },
+    ];
+    const utxos = (await (
+      await fetch(`${base}/api/chain/utxos?address=${encodeURIComponent(derived.escrowAddress)}`)
+    ).json()) as { utxos: Array<Record<string, number | string>> };
+    assert.equal(utxos.utxos.length, 1);
+    assert.equal(utxos.utxos[0].txid, fundTxId);
+    assert.equal(utxos.utxos[0].vout, 0);
+    assert.equal(utxos.utxos[0].satoshis, 500_000_000);
+    assert.equal(utxos.utxos[0].blockDaaScore, 99_500);
+    assert.equal(utxos.utxos[0].scriptPublicKeyHex, scriptPublicKeyHex);
+
+    // 5. DAA-score confirmations & refund maturity.
+    const escrowStatus = (await (
+      await postJson(indexer, '/api/chain/escrow-status', {
+        escrowAddress: derived.escrowAddress,
+        fundTxId,
+        refundTimeoutBlocks: 400,
+      })
+    ).json()) as {
+      confirmations: number;
+      blocksRemaining: number;
+      canRefund: boolean;
+      spent: boolean;
+      virtualDaaScore: number;
+    };
+    assert.equal(escrowStatus.virtualDaaScore, 100_000);
+    assert.equal(escrowStatus.confirmations, 500);
+    assert.equal(escrowStatus.blocksRemaining, 0);
+    assert.equal(escrowStatus.canRefund, true);
+    assert.equal(escrowStatus.spent, false);
+
+    const notMature = (await (
+      await postJson(indexer, '/api/chain/escrow-status', {
+        escrowAddress: derived.escrowAddress,
+        fundTxId,
+        refundTimeoutBlocks: 600,
+      })
+    ).json()) as { blocksRemaining: number; canRefund: boolean };
+    assert.equal(notMature.blocksRemaining, 100);
+    assert.equal(notMature.canRefund, false);
+
+    // A spent escrow UTXO is detected via acceptance lookup even when absent from /utxos.
+    state.utxos = [];
+    state.accepted.add(fundTxId);
+    const spent = (await (
+      await postJson(indexer, '/api/chain/escrow-status', {
+        escrowAddress: derived.escrowAddress,
+        fundTxId,
+        refundTimeoutBlocks: 400,
+      })
+    ).json()) as { spent: boolean; canRefund: boolean };
+    assert.equal(spent.spent, true);
+    assert.equal(spent.canRefund, false);
+
+    // 6. Preimage extraction from a REST tx, then from the permanent SQLite cache after pruning.
+    const claimPreimage = 'ab'.repeat(32);
+    const claimHashLock = createHash('sha256').update(Buffer.from(claimPreimage, 'hex')).digest('hex');
+    const claimTxId = 'ef'.repeat(32);
+    state.transactions.set(claimTxId, {
+      transaction_id: claimTxId,
+      inputs: [{ signature_script: `20${claimPreimage}` }],
+    });
+    const fromTx = await postJson(indexer, '/api/chain/extract-preimage', {
+      claimTxId,
+      hashLockHex: claimHashLock,
+    });
+    assert.equal(fromTx.status, 200);
+    assert.equal(((await fromTx.json()) as { preimageTHex: string }).preimageTHex, claimPreimage);
+
+    // Kaspa nodes prune old txs: simulate the tx disappearing and rely on the cache.
+    state.transactions.delete(claimTxId);
+    const fromCache = await postJson(indexer, '/api/chain/extract-preimage', {
+      claimTxId,
+      hashLockHex: claimHashLock,
+    });
+    assert.equal(fromCache.status, 200);
+    assert.equal(
+      ((await fromCache.json()) as { preimageTHex: string }).preimageTHex,
+      claimPreimage,
+    );
+
+    const fromJson = await postJson(indexer, '/api/chain/extract-preimage', {
+      claimTxJson: { inputs: [{ signature_script: `20${claimPreimage}` }] },
+      hashLockHex: claimHashLock,
+    });
+    assert.equal(fromJson.status, 200);
+    assert.equal(((await fromJson.json()) as { preimageTHex: string }).preimageTHex, claimPreimage);
+
+    const fromHex = await postJson(indexer, '/api/chain/extract-preimage', {
+      claimTxHex: `20${claimPreimage}`,
+      hashLockHex: claimHashLock,
+    });
+    assert.equal(fromHex.status, 200);
+    assert.equal(((await fromHex.json()) as { preimageTHex: string }).preimageTHex, claimPreimage);
+
+    // 7. Broadcast accepts a Kaspa transaction object and JSON-stringified wire payloads.
+    const kaspaTx: KaspaTransaction = {
+      version: 0,
+      inputs: [
+        {
+          previousOutpoint: { transactionId: fundTxId, index: 0 },
+          signatureScript: '',
+          sequence: 0,
+          sigOpCount: 1,
+        },
+      ],
+      outputs: [
+        {
+          amount: 1000,
+          scriptPublicKey: { version: 0, scriptPublicKey: `20${'44'.repeat(32)}ac` },
+        },
+      ],
+      lockTime: 0,
+    };
+    const broadcast = await postJson(indexer, '/api/chain/broadcast', { transaction: kaspaTx });
+    assert.equal(broadcast.status, 200);
+    assert.equal(
+      ((await broadcast.json()) as { txid: string }).txid,
+      state.broadcastTxId,
+    );
+    const broadcastWire = await postJson(indexer, '/api/chain/broadcast', {
+      rawTxHex: JSON.stringify({ transaction: kaspaTx }),
+    });
+    assert.equal(broadcastWire.status, 200);
+
+    // 8. Fee estimation: tx mass x feerate with the 5,000 sompi floor, or bare feerate.
+    const estimate = (await (
+      await postJson(indexer, '/api/chain/fee-estimate', { transaction: kaspaTx })
+    ).json()) as { feeSompi: number; mass: number; feerate: number };
+    assert.equal(estimate.mass, 1000);
+    assert.equal(estimate.feerate, 1);
+    assert.equal(estimate.feeSompi, 5000);
+    const rateOnly = (await (
+      await postJson(indexer, '/api/chain/fee-estimate', {})
+    ).json()) as { feerate: number };
+    assert.equal(rateOnly.feerate, 1);
+
+    // 9. Free ML-DSA-65-signed listings need no BCH OP_RETURN anchor in Kaspa mode.
+    const creator = await pqCrypto.generateIdentity();
+    const freeListing = await signListing(
+      creator,
+      listingBody(creator.creator_id, { listingId: 'kaspa-free-listing' }),
+    );
+    const freeRes = await postJson(indexer, '/api/listings', { signedListing: freeListing });
+    assert.equal(freeRes.status, 201);
+    const freeSaved = (await freeRes.json()) as { listing: { anchorTxId: string } };
+    assert.match(freeSaved.listing.anchorTxId, /^kaspa-free-[0-9a-f]{32}$/);
+
+    // 10. Creator profiles accept network-correct Kaspa tip addresses only.
+    const tipAddress = generateKaspaKeypair('testnet-10').address;
+    const goodProfile = await signProfile(creator, profileBody(creator.creator_id, tipAddress));
+    const profileRes = await postJson(
+      indexer,
+      `/api/creators/${encodeURIComponent(creator.creator_id)}/profile`,
+      goodProfile,
+    );
+    assert.equal(profileRes.status, 200);
+
+    const badAddress = await signProfile(
+      creator,
+      profileBody(creator.creator_id, 'not-a-kaspa-address'),
+    );
+    const badRes = await postJson(
+      indexer,
+      `/api/creators/${encodeURIComponent(creator.creator_id)}/profile`,
+      badAddress,
+    );
+    assert.equal(badRes.status, 400);
+
+    const wrongNetwork = await signProfile(
+      creator,
+      profileBody(creator.creator_id, generateKaspaKeypair('mainnet').address),
+    );
+    const wrongRes = await postJson(
+      indexer,
+      `/api/creators/${encodeURIComponent(creator.creator_id)}/profile`,
+      wrongNetwork,
+    );
+    assert.equal(wrongRes.status, 400);
+  } finally {
+    if (indexer) await indexer.close();
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test('Kaspa fee policy: on-chain anchor verification, sompi fee output and anchor reuse guard', async () => {
+  const workDir = mkdtempSync(join(tmpdir(), 'hashwick-kaspa-fee-'));
+  const { state, client } = createKaspaMock();
+  let indexer: RunningIndexer | null = null;
+  try {
+    const feeAddress = generateKaspaKeypair('testnet-10').address;
+    indexer = await startIndexerServer({
+      dbPath: join(workDir, 'indexer.sqlite'),
+      blobDir: join(workDir, 'blobs'),
+      chain: 'kaspa',
+      network: 'testnet-10',
+      kaspaClient: client,
+      name: 'Kaspa Fee Storefront',
+      policy: 'fee',
+      feeAddress,
+      minFeeSats: 2_500,
+      approvalRequired: false,
+      adminToken: 'kaspa-admin',
+      listingSubmitRatePerMinute: 1000,
+    });
+
+    const creator = await pqCrypto.generateIdentity();
+    const anchorTxId = 'aa'.repeat(32);
+    const underpaidTxId = 'bb'.repeat(32);
+    state.transactions.set(anchorTxId, {
+      transaction_id: anchorTxId,
+      inputs: [],
+      outputs: [
+        { amount: 5_000, script_public_key_address: feeAddress },
+        { amount: 1_000, script_public_key_address: feeAddress },
+      ],
+    });
+    state.transactions.set(underpaidTxId, {
+      transaction_id: underpaidTxId,
+      outputs: [{ amount: 100, script_public_key_address: feeAddress }],
+    });
+
+    // Fee listings must reference a real 64-hex Kaspa txid.
+    const missingAnchor = await signListing(
+      creator,
+      listingBody(creator.creator_id, { listingId: 'kaspa-fee-missing' }),
+    );
+    const missingRes = await postJson(indexer, '/api/listings', {
+      signedListing: missingAnchor,
+    });
+    assert.equal(missingRes.status, 400);
+
+    // A txid that the node does not know is rejected.
+    const bogus = await signListing(
+      creator,
+      listingBody(creator.creator_id, { listingId: 'kaspa-fee-bogus' }),
+    );
+    const bogusRes = await postJson(indexer, '/api/listings', {
+      signedListing: bogus,
+      anchorTxId: 'cc'.repeat(32),
+    });
+    assert.equal(bogusRes.status, 400);
+
+    // Underpaid fee tx is rejected with 402.
+    const underpaid = await signListing(
+      creator,
+      listingBody(creator.creator_id, { listingId: 'kaspa-fee-underpaid' }),
+    );
+    const underpaidRes = await postJson(indexer, '/api/listings', {
+      signedListing: underpaid,
+      anchorTxId: underpaidTxId,
+    });
+    assert.equal(underpaidRes.status, 402);
+
+    // Correct fee output (summed across matching outputs) is accepted.
+    const paid = await signListing(
+      creator,
+      listingBody(creator.creator_id, { listingId: 'kaspa-fee-paid' }),
+    );
+    const paidRes = await postJson(indexer, '/api/listings', {
+      signedListing: paid,
+      anchorTxId,
+    });
+    assert.equal(paidRes.status, 201);
+    const paidSaved = (await paidRes.json()) as {
+      listing: { anchorTxId: string; feePaidSats: number };
+    };
+    assert.equal(paidSaved.listing.anchorTxId, anchorTxId);
+    assert.equal(paidSaved.listing.feePaidSats, 6_000);
+
+    // The same on-chain anchor cannot be reused by a different listing.
+    const reused = await signListing(
+      creator,
+      listingBody(creator.creator_id, { listingId: 'kaspa-fee-reused' }),
+    );
+    const reusedRes = await postJson(indexer, '/api/listings', {
+      signedListing: reused,
+      anchorTxId,
+    });
+    assert.equal(reusedRes.status, 409);
+  } finally {
+    if (indexer) await indexer.close();
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});

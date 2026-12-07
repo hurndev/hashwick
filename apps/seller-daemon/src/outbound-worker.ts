@@ -10,6 +10,7 @@ import {
   canonicalOfferBytes,
   deriveListingMasterKeyHex,
   INSTANT_REFUND_TIMEOUT_BLOCKS,
+  KASPA_INSTANT_REFUND_TIMEOUT_DAA,
   pqCrypto,
   sha256Hex,
   type ClaimedEscrowNotice,
@@ -25,27 +26,64 @@ import {
   type SignedListing,
   type SignedMailboxClaimSubmission,
   type SignedMailboxOfferSubmission,
+  type HashwickChain,
+  type HashwickNetwork,
   type SignedSellerHeartbeat,
   type SignedWrappedOffer,
   type WrappedOfferBody,
 } from '@hashwick/protocol';
 import {
   buildClaimEscrowTx,
+  buildKaspaClaimTx,
   checkZeroConfSafety,
   createHashLockEscrow,
+  deriveKaspaEscrowAddress,
+  deriveKaspaPayoutAddressFromXpub,
   derivePayoutAddressFromXpub,
+  derivePerOfferKaspaSellerKeypair,
   derivePerOfferSellerKeypair,
   isValidHdXpub,
+  kaspaKeypairFromPrivateKey,
+  kaspaTxToRestModel,
   MAX_ESCROW_CLAIM_INPUTS,
   type BchNetwork,
+  type KaspaNetwork,
+  type KaspaRestClient,
+  type KaspaUtxo,
   type ZeroConfElectrumClient,
 } from '@hashwick/contracts';
-import type { DaemonCatalogItem, DaemonStore } from './store.js';
+import type { DaemonCatalogItem, DaemonStore, SwapSessionRow } from './store.js';
+
+/** Kaspa runs at 10 BPS (10 DAA scores/sec): 1 hour ≈ 36,000 DAA scores. */
+export const KASPA_DEFAULT_REFUND_TIMEOUT_DAA = 36_000;
+/** Values at/above this are treated as explicit Kaspa DAA-score timeouts rather than BCH blocks. */
+export const KASPA_MIN_REFUND_TIMEOUT_DAA = 300;
+
+/** Resolve a Kaspa HTLC relative timeout in DAA scores from a listing's configured timeout. */
+export function resolveKaspaRefundTimeoutDaa(
+  configured: number,
+  minDaa: number = KASPA_MIN_REFUND_TIMEOUT_DAA,
+): number {
+  if (
+    Number.isInteger(configured) &&
+    configured >= minDaa &&
+    configured > 0 &&
+    configured <= 0xffffffff
+  ) {
+    return configured;
+  }
+  return KASPA_DEFAULT_REFUND_TIMEOUT_DAA;
+}
 
 export interface OutboundSellerWorkerOptions {
   indexerUrl: string;
   store: DaemonStore;
-  provider: NetworkProvider;
+  /** BCH chain provider. Required for `chain === 'bch'`; unused in Kaspa mode. */
+  provider?: NetworkProvider;
+  /** Kaspa REST client used when `chain === 'kaspa'`. */
+  kaspaClient?: KaspaRestClient;
+  /** Settlement chain (default `'bch'`, preserving existing behavior). */
+  chain?: HashwickChain;
   electrumClient?: ZeroConfElectrumClient;
   dsProofWaitMs?: number;
   creatorId: string;
@@ -54,11 +92,24 @@ export interface OutboundSellerWorkerOptions {
   /** Root 0-balance BCH key used to derive unique per-offer escrow signing keys. */
   sellerBchPrivateKeyHex: string;
   sellerBchPublicKeyHex: string;
-  /** Fallback cold payout CashAddress (used when payoutXpub is not configured). */
+  /**
+   * Root Kaspa claim key used to derive unique per-offer BIP-340 Schnorr escrow keys.
+   * Falls back to `sellerBchPrivateKeyHex` when omitted.
+   */
+  sellerKaspaPrivateKeyHex?: string;
+  sellerKaspaPublicKeyHex?: string;
+  /** Fallback cold payout address (BCH CashAddress or Kaspa address). */
   payoutAddress: string;
   /** Optional watch-only BIP32 xpub/tpub for deriving a fresh payout address per offer. */
   payoutXpub?: string;
-  network?: BchNetwork;
+  /** `chipnet`/`mainnet` for BCH; `testnet-10`/`mainnet` for Kaspa. */
+  network?: HashwickNetwork;
+  /** Override the minimum value treated as an explicit Kaspa DAA timeout (default 300). */
+  kaspaMinRefundTimeoutDaa?: number;
+  /** Short retry loop for Kaspa REST UTXO indexing lag (default 5 attempts). */
+  kaspaUtxoRetryAttempts?: number;
+  /** Delay between Kaspa UTXO retries (default 1000ms). */
+  kaspaUtxoRetryDelayMs?: number;
   /** Optional ML-KEM-768 keypair for decrypting buyer-encrypted funding notices. */
   sellerKemEncapsKeyHex?: string;
   sellerKemDecapsKeyHex?: string;
@@ -96,6 +147,37 @@ export class OutboundSellerWorker {
     null;
 
   constructor(private readonly opts: OutboundSellerWorkerOptions) {}
+
+  private get chain(): HashwickChain {
+    return this.opts.chain ?? 'bch';
+  }
+
+  private get bchNetwork(): BchNetwork {
+    return this.opts.network === 'mainnet' ? 'mainnet' : 'chipnet';
+  }
+
+  private get kaspaNetwork(): KaspaNetwork {
+    return this.opts.network === 'mainnet' ? 'mainnet' : 'testnet-10';
+  }
+
+  /** Root Kaspa claim secret; falls back to the BCH claim secret when only that is configured. */
+  private kaspaRootPrivateKeyHex(): string {
+    if (this.opts.sellerKaspaPrivateKeyHex) return this.opts.sellerKaspaPrivateKeyHex;
+    return kaspaKeypairFromPrivateKey(this.opts.sellerBchPrivateKeyHex, this.kaspaNetwork)
+      .privateKeyHex;
+  }
+
+  private kaspaRootPublicKeyHex(): string {
+    if (this.opts.sellerKaspaPublicKeyHex) return this.opts.sellerKaspaPublicKeyHex;
+    if (this.opts.sellerKaspaPrivateKeyHex) {
+      return kaspaKeypairFromPrivateKey(
+        this.opts.sellerKaspaPrivateKeyHex,
+        this.kaspaNetwork,
+      ).publicKeyHex;
+    }
+    return kaspaKeypairFromPrivateKey(this.opts.sellerBchPrivateKeyHex, this.kaspaNetwork)
+      .publicKeyHex;
+  }
 
   private async resolveLiveUnitSats(
     item: DaemonCatalogItem,
@@ -426,12 +508,14 @@ export class OutboundSellerWorker {
       }
       totalPriceSats = request.offerSats;
     }
-    const network: BchNetwork = this.opts.network ?? 'chipnet';
+    const isKaspa = this.chain === 'kaspa';
     let offerPayoutAddress = this.opts.payoutAddress;
     let payoutIndex: number | null = null;
     if (this.opts.payoutXpub && isValidHdXpub(this.opts.payoutXpub)) {
       payoutIndex = this.opts.store.allocatePayoutIndex();
-      offerPayoutAddress = derivePayoutAddressFromXpub(this.opts.payoutXpub, payoutIndex, network);
+      offerPayoutAddress = isKaspa
+        ? deriveKaspaPayoutAddressFromXpub(this.opts.payoutXpub, payoutIndex, this.kaspaNetwork)
+        : derivePayoutAddressFromXpub(this.opts.payoutXpub, payoutIndex, this.bchNetwork);
     }
 
     // Direct extra-copy invoice path (existing owners already hold K_master -> skip pi_wrap & escrow!)
@@ -493,16 +577,30 @@ export class OutboundSellerWorker {
     }
 
     const purchaseMode = request.purchaseMode;
-    const refundTimeoutBlocks =
-      purchaseMode === 'instant' ? INSTANT_REFUND_TIMEOUT_BLOCKS : item.refundTimeoutBlocks;
+    // Kaspa timeouts are expressed in DAA scores (10/sec), not BCH blocks.
+    const refundTimeoutBlocks = isKaspa
+      ? purchaseMode === 'instant'
+        ? KASPA_INSTANT_REFUND_TIMEOUT_DAA
+        : resolveKaspaRefundTimeoutDaa(
+            item.refundTimeoutBlocks,
+            this.opts.kaspaMinRefundTimeoutDaa ?? KASPA_MIN_REFUND_TIMEOUT_DAA,
+          )
+      : purchaseMode === 'instant'
+        ? INSTANT_REFUND_TIMEOUT_BLOCKS
+        : item.refundTimeoutBlocks;
     const proven = await pqCrypto.proveWrap({ kMasterHex: item.kMasterHex });
     const offerId = randomUUID();
-    const perOfferKey = derivePerOfferSellerKeypair(
-      this.opts.sellerBchPrivateKeyHex,
-      offerId,
-      network,
-    );
-    const offerBody: WrappedOfferBody = {
+    const perOfferKey = isKaspa
+      ? derivePerOfferKaspaSellerKeypair(
+          this.kaspaRootPrivateKeyHex(),
+          offerId,
+          this.kaspaNetwork,
+        )
+      : derivePerOfferSellerKeypair(this.opts.sellerBchPrivateKeyHex, offerId, this.bchNetwork);
+    // Kaspa offers carry the 64-hex x-only Schnorr key both in the legacy field (for existing
+    // buyers) and in an explicit `sellerPubkeyHex` field (for chain-aware buyers).
+    type ChainAwareOfferBody = WrappedOfferBody & { sellerPubkeyHex?: string };
+    const offerBody: ChainAwareOfferBody = {
       version: 1,
       offerId,
       listingId: item.listingId,
@@ -511,6 +609,7 @@ export class OutboundSellerWorker {
       wrappedKeyHex: proven.e_hex,
       piWrapHex: proven.pi_wrap_hex,
       sellerBchPubkeyHex: perOfferKey.publicKeyHex,
+      ...(isKaspa ? { sellerPubkeyHex: perOfferKey.publicKeyHex } : {}),
       payoutAddress: offerPayoutAddress,
       ...(this.opts.sellerKemEncapsKeyHex
         ? { sellerKemPubkeyHex: this.opts.sellerKemEncapsKeyHex }
@@ -593,15 +692,17 @@ export class OutboundSellerWorker {
     claimTxId: string,
     claimTxHex: string,
     useBlindSealedClaim: boolean,
+    preimageTHex?: string,
   ): Promise<PurchaseRequestRecord> {
     let payload: unknown;
     if (useBlindSealedClaim) {
-      const notice: ClaimedEscrowNotice = {
+      const notice: ClaimedEscrowNotice & { preimageTHex?: string } = {
         version: 1,
         requestId: request.requestId,
         offerId,
         claimTxId,
         claimTxHex,
+        ...(preimageTHex ? { preimageTHex } : {}),
       };
       const sealedClaimEnvelope = await pqCrypto.sealEnvelope(
         request.buyerKemPubkeyHex,
@@ -626,7 +727,7 @@ export class OutboundSellerWorker {
       };
       payload = submission;
     } else {
-      payload = { claimTxId, claimTxHex };
+      payload = { claimTxId, claimTxHex, ...(preimageTHex ? { preimageTHex } : {}) };
     }
 
     const reportRes = await fetch(
@@ -713,11 +814,25 @@ export class OutboundSellerWorker {
       };
     }
 
+    if (this.chain === 'kaspa') {
+      return this.claimFundedKaspaRequest({
+        request,
+        session,
+        buyerPubkeyHex,
+        escrowTxId,
+        isPrivateFunding,
+      });
+    }
+
+    const provider = this.opts.provider;
+    if (!provider) {
+      throw new Error('A BCH NetworkProvider is required when chain is "bch"');
+    }
     const sellerPubkeyHex = session.sellerBchPubKeyHex || this.opts.sellerBchPublicKeyHex;
     const sellerPrivkeyHex = session.sellerBchPrivKeyHex || this.opts.sellerBchPrivateKeyHex;
     const payoutAddress = session.payoutAddress || this.opts.payoutAddress;
 
-    const escrow = createHashLockEscrow(this.opts.provider, {
+    const escrow = createHashLockEscrow(provider, {
       buyerPubkey: buyerPubkeyHex,
       sellerPubkey: sellerPubkeyHex,
       hashLock: session.hashLockHex,
@@ -795,14 +910,14 @@ export class OutboundSellerWorker {
     }
 
     const claimTx = await buildClaimEscrowTx({
-      provider: this.opts.provider,
+      provider,
       escrow,
       escrowUtxos: claimUtxos,
       sellerPrivateKey: sellerPrivkeyHex,
       preimage: session.preimageTHex,
       payoutAddress,
       ...(buyerChangePkhHex
-        ? { priceSats: session.priceSats, buyerChangePkh: buyerChangePkhHex, network: this.opts.network }
+        ? { priceSats: session.priceSats, buyerChangePkh: buyerChangePkhHex, network: this.bchNetwork }
         : {}),
     }).send();
 
@@ -819,6 +934,195 @@ export class OutboundSellerWorker {
       status: 'claimed',
       claimTxId: claimTx.txid,
       claimTxHex: claimTx.hex,
+      request: updated,
+    };
+  }
+
+  /**
+   * Kaspa REST UTXOs can lag the indexer's SSE notification by a few seconds. Poll briefly so a
+   * fresh funding transaction is picked up without waiting for the next full sync cycle.
+   */
+  private async fetchKaspaUtxosWithRetry(
+    client: KaspaRestClient,
+    address: string,
+    minimum = 1,
+  ): Promise<KaspaUtxo[]> {
+    const attempts = Math.max(1, this.opts.kaspaUtxoRetryAttempts ?? 5);
+    const delayMs = Math.max(0, this.opts.kaspaUtxoRetryDelayMs ?? 1000);
+    let utxos: KaspaUtxo[] = [];
+    for (let attempt = 0; attempt < attempts; attempt++) {
+      utxos = await client.getUtxos(address);
+      if (utxos.length >= minimum) return utxos;
+      if (attempt + 1 < attempts && delayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+      }
+    }
+    return utxos;
+  }
+
+  /** Verify every claim input is accepted on-chain; otherwise emit a signed waiting-confirm. */
+  private async ensureKaspaEscrowAccepted(
+    client: KaspaRestClient,
+    requestId: string,
+    utxos: KaspaUtxo[],
+  ): Promise<{ ok: true } | { ok: false; message: string }> {
+    const confirmed = new Set<string>();
+    const unconfirmed = new Set<string>();
+    for (const utxo of utxos) {
+      const txid = utxo.outpoint.transactionId;
+      const score = utxo.utxoEntry.blockDaaScore;
+      if (score !== undefined && score !== null && Number.isFinite(Number(score))) {
+        confirmed.add(txid);
+      } else if (!confirmed.has(txid)) {
+        unconfirmed.add(txid);
+      }
+    }
+    const pending = [...unconfirmed].filter((txid) => !confirmed.has(txid));
+    if (pending.length === 0) return { ok: true };
+
+    try {
+      const acceptance = await client.getTransactionAcceptance(pending);
+      for (const entry of acceptance ?? []) {
+        const txid = entry.transactionId;
+        if (entry.accepted && txid && pending.includes(txid)) confirmed.add(txid);
+      }
+    } catch {
+      // Treat an unavailable acceptance endpoint as "not yet accepted" and retry next cycle.
+    }
+    if (pending.every((txid) => confirmed.has(txid))) return { ok: true };
+
+    const message =
+      'Kaspa escrow transaction detected — waiting for on-chain acceptance (~1–10s) before claiming.';
+    const payload = await this.buildWaitingConfirmPayload(requestId, message);
+    await fetch(`${this.opts.indexerUrl}/api/requests/${requestId}/waiting-confirm`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    }).catch(() => {});
+    return { ok: false, message };
+  }
+
+  /** Build, fee-estimate, broadcast, and report a Kaspa P2SH HashLockEscrow claim. */
+  private async claimFundedKaspaRequest(params: {
+    request: PurchaseRequestRecord;
+    session: SwapSessionRow;
+    buyerPubkeyHex: string;
+    escrowTxId?: string | null;
+    isPrivateFunding: boolean;
+  }): Promise<
+    | { status: 'claimed'; claimTxId: string; claimTxHex: string; request: PurchaseRequestRecord }
+    | { status: 'waiting_confirmation'; message: string }
+  > {
+    const { request, session, buyerPubkeyHex, escrowTxId, isPrivateFunding } = params;
+    const kaspaClient = this.opts.kaspaClient;
+    if (!kaspaClient) {
+      throw new Error('A KaspaRestClient is required when chain is "kaspa"');
+    }
+    const sellerPubkeyHex = session.sellerBchPubKeyHex || this.kaspaRootPublicKeyHex();
+    const sellerPrivateKeyHex = session.sellerBchPrivKeyHex || this.kaspaRootPrivateKeyHex();
+    const payoutAddress = session.payoutAddress || this.opts.payoutAddress;
+    if (!payoutAddress) {
+      throw new Error('A Kaspa payout address is required to claim escrow funds');
+    }
+
+    const normalizedBuyerPubkeyHex =
+      buyerPubkeyHex.length === 66 ? buyerPubkeyHex.slice(2) : buyerPubkeyHex;
+    const normalizedSellerPubkeyHex =
+      sellerPubkeyHex.length === 66 ? sellerPubkeyHex.slice(2) : sellerPubkeyHex;
+    const escrow = deriveKaspaEscrowAddress({
+      buyerPubkeyHex: normalizedBuyerPubkeyHex,
+      sellerPubkeyHex: normalizedSellerPubkeyHex,
+      hashLockHex: session.hashLockHex,
+      refundTimeoutDaaScores: session.refundTimeoutBlocks,
+      network: this.kaspaNetwork,
+    });
+
+    const utxos = await this.fetchKaspaUtxosWithRetry(kaspaClient, escrow.escrowAddress);
+    const targetPrice = BigInt(session.priceSats);
+    const amountOf = (utxo: KaspaUtxo): bigint => BigInt(utxo.utxoEntry.amount);
+
+    const matchingSingle = escrowTxId
+      ? utxos.find(
+          (utxo) =>
+            utxo.outpoint.transactionId === escrowTxId && amountOf(utxo) >= targetPrice,
+        )
+      : null;
+    let claimUtxos = matchingSingle ? [matchingSingle] : [];
+    if (claimUtxos.length === 0) {
+      const sorted = [...utxos].sort((a, b) => (amountOf(b) > amountOf(a) ? 1 : -1));
+      let sum = 0n;
+      const picked: KaspaUtxo[] = [];
+      for (const utxo of sorted) {
+        if (picked.length >= MAX_ESCROW_CLAIM_INPUTS) break;
+        picked.push(utxo);
+        sum += amountOf(utxo);
+        if (sum >= targetPrice) {
+          claimUtxos = picked;
+          break;
+        }
+      }
+    }
+    if (claimUtxos.length === 0) {
+      throw new Error(
+        `No funded Kaspa UTXO(s) >= ${session.priceSats} sompi at ${escrow.escrowAddress}`,
+      );
+    }
+    const totalIn = claimUtxos.reduce((sum, utxo) => sum + amountOf(utxo), 0n);
+    if (totalIn < targetPrice) {
+      throw new Error(
+        `Funded Kaspa amount (${totalIn} sompi) is below the offer price (${session.priceSats} sompi)`,
+      );
+    }
+
+    const acceptance = await this.ensureKaspaEscrowAccepted(
+      kaspaClient,
+      request.requestId,
+      claimUtxos,
+    );
+    if (!acceptance.ok) {
+      return { status: 'waiting_confirmation', message: acceptance.message };
+    }
+
+    const buildParams = {
+      utxos: claimUtxos,
+      redeemScriptHex: escrow.redeemScriptHex,
+      sellerPrivateKeyHex,
+      preimageHex: session.preimageTHex,
+      payoutAddress,
+    };
+    const draftClaim = buildKaspaClaimTx({ ...buildParams, feeSompi: 50_000n });
+    let feeSompi = 50_000n;
+    try {
+      const estimate = await kaspaClient.estimateFeeForTransaction(draftClaim.transaction);
+      if (estimate.feeSompi > 0n) feeSompi = estimate.feeSompi;
+    } catch {
+      // Offline/mocked REST failures fall back to the conservative 50,000 sompi floor.
+    }
+    if (totalIn <= feeSompi) {
+      throw new Error(
+        `Kaspa escrow amount (${totalIn} sompi) cannot cover the estimated ${feeSompi} sompi fee`,
+      );
+    }
+
+    const builtClaim = buildKaspaClaimTx({ ...buildParams, feeSompi });
+    const finalClaim = { ...builtClaim, request: builtClaim.transaction };
+    await kaspaClient.submitTransaction(finalClaim.request);
+    const claimTxHex = JSON.stringify(kaspaTxToRestModel(finalClaim.transaction));
+
+    this.opts.store.markClaimed(session.offerId, finalClaim.txid, claimTxHex);
+
+    const updated = await this.reportClaimToIndexer(
+      request,
+      session.offerId,
+      finalClaim.txid,
+      claimTxHex,
+      isPrivateFunding,
+      session.preimageTHex,
+    );
+    return {
+      status: 'claimed',
+      claimTxId: finalClaim.txid,
+      claimTxHex,
       request: updated,
     };
   }

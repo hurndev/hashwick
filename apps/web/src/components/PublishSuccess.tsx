@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { CheckCircle2, Clock, Loader2 } from 'lucide-react';
+import type { HashwickChain } from '../lib/chainConfig';
 import { formatRefundWindow } from '../lib/format';
 import { fetchLiveListings } from '../lib/liveApi';
 import { revealRandomSamplesForListing } from '../lib/sellerRandomSamples';
@@ -7,6 +8,7 @@ import { loadSellerVault } from '../lib/sellerVault';
 import { CopyableHash } from './CopyableHash';
 
 interface PublishSuccessProps {
+  chain?: HashwickChain;
   isEditing?: boolean;
   revision?: number;
   livePublish: {
@@ -28,6 +30,7 @@ interface PublishSuccessProps {
 }
 
 export const PublishSuccess: React.FC<PublishSuccessProps> = ({
+  chain = 'bch',
   isEditing = false,
   revision,
   livePublish,
@@ -41,8 +44,13 @@ export const PublishSuccess: React.FC<PublishSuccessProps> = ({
   onBack,
   onAddAnother,
 }) => {
+  const isKaspa = chain === 'kaspa';
+  const isLivePublished = Boolean(livePublish?.listingId || livePublish?.anchorTxId);
+  const hasOnChainAnchorTx = Boolean(
+    livePublish?.anchorTxId && /^[0-9a-f]{64}$/i.test(livePublish.anchorTxId),
+  );
   const needsSampleReveal = Boolean(
-    randomSamplingEnabled && !isEditing && livePublish?.listingId && livePublish?.anchorTxId,
+    randomSamplingEnabled && !isEditing && livePublish?.listingId,
   );
   const [samplePhase, setSamplePhase] = useState<'awaiting_block' | 'publishing' | 'ready' | 'error'>(
     'awaiting_block',
@@ -104,12 +112,12 @@ export const PublishSuccess: React.FC<PublishSuccessProps> = ({
         <CheckCircle2 className="h-5 w-5 shrink-0" />
         {isEditing
           ? `Listing updated${revision ? ` (revision #${revision})` : ''}`
-          : livePublish?.anchorTxId
+          : isLivePublished
             ? 'Listing added'
             : 'Preview Anchor Built'}
       </div>
 
-      {livePublish?.anchorTxId && approvalRequired && (
+      {isLivePublished && approvalRequired && (
         <div className="flex items-start gap-3 rounded-xl border border-[var(--hw-accent)]/30 bg-[var(--hw-accent-soft)] p-4 text-sm">
           <Clock className="h-5 w-5 shrink-0 text-[var(--hw-accent)] mt-0.5" />
           <p className="text-[var(--hw-ink-muted)]">
@@ -155,7 +163,7 @@ export const PublishSuccess: React.FC<PublishSuccessProps> = ({
         )
       )}
 
-      {livePublish?.anchorTxId && (
+      {hasOnChainAnchorTx && livePublish?.anchorTxId && (
         <CopyableHash
           variant="box"
           label="Anchor tx"
@@ -192,8 +200,12 @@ export const PublishSuccess: React.FC<PublishSuccessProps> = ({
         <div className="font-mono-code">
           <span className="text-[var(--hw-ink-faint)]">Delivery: </span>
           <span className="text-[var(--hw-ink)]">
-            {autoSpeed === 'instant' ? 'Instant 0-conf' : 'Next block (1-conf)'} when online · Manual (
-            {manualTypicalWait}) when offline · Refund{' '}
+            {isKaspa
+              ? 'Instant (~10s finality)'
+              : autoSpeed === 'instant'
+                ? 'Instant 0-conf'
+                : 'Next block (1-conf)'}{' '}
+            when online · Manual ({manualTypicalWait}) when offline · Refund{' '}
             {formatRefundWindow(Math.max(6, Math.round(Number(maxRefundHours || '48') * 6)))}
           </span>
         </div>

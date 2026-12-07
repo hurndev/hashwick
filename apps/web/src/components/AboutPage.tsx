@@ -13,14 +13,17 @@ import {
   Upload,
   Zap,
 } from 'lucide-react';
+import { chainName, type HashwickChain } from '../lib/chainConfig';
 import { BackButton } from './BackButton';
 
 interface AboutPageProps {
+  chain?: HashwickChain;
   onOpenHowItWorks: () => void;
   onBack: () => void;
 }
 
 export const AboutPage: React.FC<AboutPageProps> = ({
+  chain = 'bch',
   onOpenHowItWorks,
   onBack,
 }) => {
@@ -251,7 +254,7 @@ export const AboutPage: React.FC<AboutPageProps> = ({
           </h2>
           <p className="text-sm text-[var(--hw-ink-muted)]">
             See how the blind post-quantum mailbox, automatic or manual fulfillment, zero-knowledge
-            proof, and Bitcoin Cash escrow work together.
+            proof, and {chainName(chain)} escrow work together.
           </p>
         </div>
 

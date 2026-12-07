@@ -1,12 +1,14 @@
 import React from 'react';
 import { AlertTriangle, ArrowUpRight, Globe } from 'lucide-react';
 import type { Listing } from '../data/catalog';
+import { chainTicker, type HashwickChain } from '../lib/chainConfig';
 import { formatFiatCents } from '../lib/liveApi';
 import { CoverArt } from './CoverArt';
 import { FulfillmentBadge } from './FulfillmentBadge';
 
 interface ListingCardProps {
   listing: Listing;
+  chain?: HashwickChain;
   onOpenListing: (listingId: string) => void;
   onOpenCreator?: (creatorId: string) => void;
   showCreator?: boolean;
@@ -14,10 +16,12 @@ interface ListingCardProps {
 
 export const ListingCard: React.FC<ListingCardProps> = ({
   listing,
+  chain = 'bch',
   onOpenListing,
   onOpenCreator,
   showCreator = true,
 }) => {
+  const ticker = chainTicker(chain);
   const handleKeyDown = (event: React.KeyboardEvent) => {
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
@@ -114,7 +118,7 @@ export const ListingCard: React.FC<ListingCardProps> = ({
                 <>
                   <span className="inline-flex items-center rounded-full px-3 py-1 font-mono-code text-sm font-bold leading-none bg-[var(--hw-lime)] text-[var(--hw-lime-fg)]">
                     {listing.priceBch}
-                    {listing.allowPayWhatYouWant ? '+' : ''} BCH
+                    {listing.allowPayWhatYouWant ? '+' : ''} {ticker}
                   </span>
                   {listing.pricing ? (
                     <span className="font-mono-code text-sm text-[var(--hw-ink-muted)]">

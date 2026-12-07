@@ -38,11 +38,14 @@ import {
   type LivePurchaseRequestStatus,
 } from '../lib/liveApi';
 import { isEscrowLockedSwap, isRequestOffered } from '../lib/requestStatus';
+import { chainTicker, type HashwickChain, type HashwickNetwork } from '../lib/chainConfig';
 import { downloadJsonFile } from '../lib/download';
 import { BackButton } from './BackButton';
 import { CopyableHash } from './CopyableHash';
 
 interface PurchasesPageProps {
+  chain?: HashwickChain;
+  network?: HashwickNetwork;
   hasDevWallet: boolean;
   connectedWalletAddress?: string | null;
   onResumeSwap: (swap: StoredBuyerSwap) => void;
@@ -52,6 +55,8 @@ interface PurchasesPageProps {
 }
 
 export const PurchasesPage: React.FC<PurchasesPageProps> = ({
+  chain = 'bch',
+  network = 'chipnet',
   hasDevWallet: _hasDevWallet,
   connectedWalletAddress = null,
   onResumeSwap,
@@ -59,6 +64,13 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
   onRefreshLive,
   onBack,
 }) => {
+  const ticker = chainTicker(chain);
+  const refundAddressPlaceholder =
+    chain === 'kaspa'
+      ? network === 'mainnet'
+        ? 'kaspa:q...'
+        : 'kaspatest:q...'
+      : 'bchtest:q... or bitcoincash:q...';
   const [vault, setVault] = useState<BuyerVault>(() => loadBuyerVault());
   const [refundAddrDraft, setRefundAddrDraft] = useState(
     () => loadBuyerVault().defaultRefundAddress || connectedWalletAddress || '',
@@ -463,7 +475,7 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
                   type="text"
                   value={refundAddrDraft}
                   onChange={(e) => setRefundAddrDraft(e.target.value)}
-                  placeholder="bchtest:q... or bitcoincash:q..."
+                  placeholder={refundAddressPlaceholder}
                   className="w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] pl-9 pr-3 py-2.5 font-mono-code text-sm text-[var(--hw-ink)] placeholder:text-[var(--hw-ink-faint)] focus:outline-none focus:border-[var(--hw-accent)]"
                 />
               </div>
@@ -594,7 +606,7 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
                         </div>
                         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-sm text-[var(--hw-ink-muted)]">
                           <span className="font-mono-code font-semibold text-[var(--hw-ink)]">
-                            {swap.priceBch} BCH
+                            {swap.priceBch} {ticker}
                           </span>
                           <span>·</span>
                           <span>

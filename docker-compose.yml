@@ -63,5 +63,78 @@ services:
       - indexer
     restart: unless-stopped
 
+  # Optional single-chain Kaspa storefront (separate ports & data volume; enable with `--profile kaspa`).
+  kaspa-indexer:
+    profiles: ["kaspa"]
+    build:
+      context: .
+      args:
+        VITE_HASHWICK_CHAIN: kaspa
+        VITE_HASHWICK_NETWORK: ${HASHWICK_KASPA_NETWORK:-testnet-10}
+        VITE_HASHWICK_INDEXER_URL: ${VITE_HASHWICK_KASPA_INDEXER_URL:-http://localhost:4797}
+        VITE_HASHWICK_WALLET_URL: ""
+    command: ["node", "apps/indexer/dist/cli.js"]
+    environment:
+      HASHWICK_HOST: 0.0.0.0
+      HASHWICK_CHAIN: kaspa
+      HASHWICK_NETWORK: ${HASHWICK_KASPA_NETWORK:-testnet-10}
+      HASHWICK_KASPA_API_URL: ${HASHWICK_KASPA_API_URL:-}
+      HASHWICK_INDEXER_PORT: 4797
+      HASHWICK_INDEXER_PUBLIC_URL: ${HASHWICK_KASPA_INDEXER_PUBLIC_URL:-http://localhost:4797}
+      HASHWICK_STOREFRONT_NAME: ${HASHWICK_KASPA_STOREFRONT_NAME:-Hashwick}
+      HASHWICK_FEE_POLICY: ${HASHWICK_KASPA_FEE_POLICY:-free}
+      HASHWICK_FEE_ADDRESS: ${HASHWICK_KASPA_FEE_ADDRESS:-}
+      HASHWICK_MIN_FEE_SATS: ${HASHWICK_KASPA_MIN_FEE_SATS:-250000}
+      HASHWICK_APPROVAL_REQUIRED: ${HASHWICK_KASPA_APPROVAL_REQUIRED:-false}
+      HASHWICK_ADMIN_TOKEN: ${HASHWICK_KASPA_ADMIN_TOKEN:-change-me-admin}
+      HASHWICK_MAX_UPLOAD_BYTES: ${HASHWICK_MAX_UPLOAD_BYTES:-262144000}
+      HASHWICK_MAX_TOTAL_BLOB_BYTES: ${HASHWICK_MAX_TOTAL_BLOB_BYTES:-21474836480}
+      HASHWICK_TRUST_PROXY: ${HASHWICK_TRUST_PROXY:-true}
+      HASHWICK_DATA_DIR: /data/indexer
+    ports:
+      - "4797:4797"
+    volumes:
+      - hashwick_kaspa_data:/data
+    restart: unless-stopped
+
+  kaspa-seller-daemon:
+    profiles: ["kaspa"]
+    build:
+      context: .
+    command: ["node", "apps/seller-daemon/dist/cli.js"]
+    environment:
+      HASHWICK_CHAIN: kaspa
+      HASHWICK_NETWORK: ${HASHWICK_KASPA_NETWORK:-testnet-10}
+      HASHWICK_KASPA_API_URL: ${HASHWICK_KASPA_API_URL:-}
+      HASHWICK_INDEXER_URL: ${HASHWICK_KASPA_INDEXER_URL:-http://kaspa-indexer:4797}
+      HASHWICK_DELIVERY_MODE: ${HASHWICK_DELIVERY_MODE:-instant}
+      HASHWICK_PAYOUT_ADDRESS: ${HASHWICK_KASPA_PAYOUT_ADDRESS:-}
+      HASHWICK_PAYOUT_XPUB: ${HASHWICK_KASPA_PAYOUT_XPUB:-}
+      HASHWICK_SELLER_PHRASE: ${HASHWICK_KASPA_SELLER_PHRASE:-}
+      HASHWICK_SELLER_PHRASE_FILE: ${HASHWICK_KASPA_SELLER_PHRASE_FILE:-}
+      HASHWICK_DATA_DIR: /data/daemon
+    depends_on:
+      - kaspa-indexer
+    volumes:
+      - hashwick_kaspa_data:/data
+    restart: unless-stopped
+
+  kaspa-web:
+    profiles: ["kaspa"]
+    build:
+      context: .
+      args:
+        VITE_HASHWICK_CHAIN: kaspa
+        VITE_HASHWICK_NETWORK: ${HASHWICK_KASPA_NETWORK:-testnet-10}
+        VITE_HASHWICK_INDEXER_URL: ${VITE_HASHWICK_KASPA_INDEXER_URL:-http://localhost:4797}
+        VITE_HASHWICK_WALLET_URL: ""
+    command: ["npm", "run", "preview", "--workspace=apps/web", "--", "--host", "0.0.0.0", "--port", "4173"]
+    ports:
+      - "4183:4173"
+    depends_on:
+      - kaspa-indexer
+    restart: unless-stopped
+
 volumes:
   hashwick_data:
+  hashwick_kaspa_data:

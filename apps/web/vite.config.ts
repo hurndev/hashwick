@@ -6,6 +6,7 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   build: {
     target: 'esnext',
+    chunkSizeWarningLimit: 2000,
   },
   optimizeDeps: {
     esbuildOptions: {

@@ -20,13 +20,16 @@ import { binToHex, hexToBin, stringify as libauthStringify } from '@bitauth/liba
 import { DappConnectionManager } from '@wizardconnect/dapp';
 import { initiateDappRelay, PATH_RECEIVE, type DappRelayResult, type PathName } from '@wizardconnect/core';
 import type SignClientType from '@walletconnect/sign-client';
+import type { HashwickChain, HashwickNetwork } from './chainConfig';
 import { INDEXER_URL } from './liveApi';
 
-export type WalletProtocol = 'wizardconnect' | 'wc2';
+export type WalletProtocol = 'wizardconnect' | 'wc2' | 'kasware' | 'kastle';
 
 export interface ConnectedWalletState {
   protocol: WalletProtocol;
-  network: BrowserBchNetwork;
+  /** Settlement chain of the connected wallet. Defaults to BCH for legacy callers. */
+  chain?: HashwickChain;
+  network: HashwickNetwork;
   address: string;
   walletName: string;
 }
@@ -531,7 +534,7 @@ class BchWalletConnector {
     if (!this.state) throw new Error('No BCH wallet connected.');
 
     if (this.state.protocol === 'wizardconnect' && this.wizardManager) {
-      const network = this.state.network;
+      const network = this.state.network as BrowserBchNetwork;
       const found: Array<
         BrowserUtxo & { address: string; pathName?: PathName; pathIndex?: number }
       > = [];
@@ -704,7 +707,7 @@ class BchWalletConnector {
       );
     }
 
-    const network = this.state?.network ?? 'chipnet';
+    const network = (this.state?.network ?? 'chipnet') as BrowserBchNetwork;
     const verified = verifyAndDecodeUnsignedWcTx(wcTx, {
       network,
       escrowParams: params.escrowParams ? { ...params.escrowParams, network } : undefined,
@@ -874,7 +877,7 @@ class BchWalletConnector {
       );
     }
 
-    const network = this.state?.network ?? 'chipnet';
+    const network = (this.state?.network ?? 'chipnet') as BrowserBchNetwork;
     const verified = verifyAndDecodeUnsignedWcTx(wcTx, {
       network,
       expectedAnchor: {

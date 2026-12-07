@@ -7,6 +7,15 @@ import {
   X,
 } from 'lucide-react';
 import { LISTING_CATEGORIES, STOREFRONT_INFO, type Category } from '../data/catalog';
+import {
+  chainName,
+  chainTicker,
+  hoursToRefundBlocks,
+  isValidChainAddress,
+  refundBlocksToHours,
+  type HashwickChain,
+  type HashwickNetwork,
+} from '../lib/chainConfig';
 import { formatFileSize } from '../lib/format';
 import {
   convertFiatCentsToSats,
@@ -34,6 +43,7 @@ import {
   type ConnectedWalletState,
   type PreparedWalletTransaction,
 } from '../lib/walletConnector';
+import { kaspaWalletConnector } from '../lib/kaspaWalletConnector';
 import { wasmCrypto } from '../lib/wasmCrypto';
 import {
   clampSampleCountForPackage,
@@ -54,6 +64,8 @@ import {
 import { TransactionBreakdown } from './TransactionBreakdown';
 
 interface PublishPageProps {
+  chain?: HashwickChain;
+  network?: HashwickNetwork;
   liveMode?: boolean;
   hasDevWallet?: boolean;
   connectedWallet?: ConnectedWalletState | null;
@@ -76,7 +88,7 @@ const PUBLISH_DRAFT_STORAGE_KEY = 'hashwick.publish-draft.v1';
 interface PublishCheckpoint {
   fingerprint: string;
   prepared: BrowserPreparedListing;
-  anchor?: { anchorTxHex: string; anchorTxId: string };
+  anchor?: { anchorTxHex?: string; anchorTxId?: string };
 }
 
 interface PendingAnchorReview {
@@ -140,6 +152,8 @@ function bytesToBase64(bytes: Uint8Array): string {
 }
 
 export const PublishPage: React.FC<PublishPageProps> = ({
+  chain = 'bch',
+  network = 'chipnet',
   liveMode = false,
   hasDevWallet = false,
   connectedWallet = null,
@@ -152,6 +166,9 @@ export const PublishPage: React.FC<PublishPageProps> = ({
 }) => {
   const isEditing = Boolean(editingListing);
   const editBody = editingListing?.signedListing.body ?? null;
+  const isKaspa = chain === 'kaspa';
+  const ticker = chainTicker(chain);
+  const [kaspaFeeTxId, setKaspaFeeTxId] = useState('');
   const [initialDraft] = useState(() => (editingListing ? null : loadPublishDraft()));
   const [title, setTitle] = useState(editBody?.title ?? initialDraft?.title ?? '');
   const [payoutAddress, setPayoutAddress] = useState(
@@ -169,7 +186,8 @@ export const PublishPage: React.FC<PublishPageProps> = ({
       initialDraft?.payoutAddress ||
       '';
     if (initial) return isValidHdXpub(initial) ? 'anonymous' : 'transparent';
-    const xpub = connectedWallet ? bchWalletConnector.getReceiveXpub() : null;
+    const xpub =
+      !isKaspa && connectedWallet ? bchWalletConnector.getReceiveXpub() : null;
     return xpub && isValidHdXpub(xpub) ? 'anonymous' : 'transparent';
   });
   const [savedXpubDraft, setSavedXpubDraft] = useState(() =>
@@ -221,8 +239,8 @@ export const PublishPage: React.FC<PublishPageProps> = ({
   );
   const [maxRefundHours, setMaxRefundHours] = useState(() =>
     editBody
-      ? String(Math.max(1, Math.round(editBody.fulfillment.refundTimeoutBlocks / 6)))
-      : (initialDraft?.maxRefundHours ?? '48'),
+      ? String(refundBlocksToHours(editBody.fulfillment.refundTimeoutBlocks, chain))
+      : (initialDraft?.maxRefundHours ?? (chain === 'kaspa' ? '24' : '48')),
   );
   const [selectedFiles, setSelectedFiles] = useState<
     Array<{ file: File; label: string; provableSample: boolean }>
@@ -270,12 +288,16 @@ export const PublishPage: React.FC<PublishPageProps> = ({
   }, [pricingMode]);
 
   const walletPayoutXpub = (() => {
-    if (!connectedWallet) return null;
+    if (!connectedWallet || chain === 'kaspa') return null;
     const xpub = bchWalletConnector.getReceiveXpub();
     return xpub && isValidHdXpub(xpub) ? xpub : null;
   })();
 
+  const prevConnectedAddressRef = React.useRef<string | null>(connectedWallet?.address ?? null);
   useEffect(() => {
+    const currentAddr = connectedWallet?.address ?? null;
+    const justConnected = Boolean(currentAddr && currentAddr !== prevConnectedAddressRef.current);
+    prevConnectedAddressRef.current = currentAddr;
     if (!connectedWallet) return;
     if (payoutMode === 'anonymous') {
       if (walletPayoutXpub) {
@@ -283,11 +305,17 @@ export const PublishPage: React.FC<PublishPageProps> = ({
           const trimmed = current.trim();
           return !trimmed || trimmed === connectedWallet.address ? walletPayoutXpub : current;
         });
+      } else if (justConnected && !payoutAddress.trim() && connectedWallet.address) {
+        // Wallet just connected without an extended public key (e.g. KasWare, Kastle, WC2):
+        // default to Transparent mode with the connected address (while still letting the user
+        // manually click Anonymous to paste a kpub / xpub).
+        setPayoutMode('transparent');
+        setPayoutAddress(connectedWallet.address);
       }
     } else if (connectedWallet.address) {
       setPayoutAddress((current) => (!current.trim() ? connectedWallet.address : current));
     }
-  }, [connectedWallet, walletPayoutXpub, payoutMode]);
+  }, [connectedWallet, walletPayoutXpub, payoutMode, payoutAddress]);
 
   const handleSelectPayoutMode = (nextMode: 'anonymous' | 'transparent') => {
     if (nextMode === payoutMode) return;
@@ -308,7 +336,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
     if (isValidHdXpub(trimmed)) {
       setSavedXpubDraft(trimmed);
       if (payoutMode !== 'anonymous') setPayoutMode('anonymous');
-    } else if (/^(?:bitcoincash|bchtest):[qp][a-z0-9]{20,}$/i.test(trimmed)) {
+    } else if (isValidChainAddress(trimmed, chain, network)) {
       setSavedAddressDraft(trimmed);
       if (payoutMode !== 'transparent') setPayoutMode('transparent');
     }
@@ -347,8 +375,11 @@ export const PublishPage: React.FC<PublishPageProps> = ({
   ]);
 
   // Listing always stores the seller's manual/fallback refund timeout; live Instant
-  // orders enforce a fixed 2-block (~20 min) timeout automatically while online.
-  const manualRefundTimeoutBlocks = Math.max(6, Math.round(Number(maxRefundHours || '48') * 6));
+  // orders enforce a chain-native fixed timeout automatically while online.
+  const manualRefundTimeoutBlocks = hoursToRefundBlocks(
+    Number(maxRefundHours || (chain === 'kaspa' ? '24' : '48')),
+    chain,
+  );
   const effectiveRefundTimeoutBlocks = manualRefundTimeoutBlocks;
   const submissionFeeBch =
     indexerInfo && indexerInfo.policy === 'fee'
@@ -454,17 +485,24 @@ export const PublishPage: React.FC<PublishPageProps> = ({
           }
           const activeRates = fiatRates ?? (await fetchFiatRatesLive());
           priceSats = convertFiatCentsToSats(targetCents, fiatCurrency, activeRates);
+          if (!Number.isFinite(priceSats) || priceSats < 2000) {
+            throw new Error(
+              `Live ${ticker}/${fiatCurrency} exchange rate is unavailable right now. Switch to Fixed ${ticker} pricing or retry shortly.`,
+            );
+          }
           pricingSpec = { displayCurrency: fiatCurrency, targetCents };
         } else {
           priceSats = Math.round(Number(priceBch) * 1e8);
           if (!Number.isFinite(priceSats) || priceSats < 2000) {
-            throw new Error('Enter a valid price of at least 0.00002 BCH.');
+            throw new Error(`Enter a valid price of at least 0.00002 ${ticker}.`);
           }
         }
       }
       if (!cleanTitle) throw new Error('Enter a title for your listing.');
       if (!isFreeRelease && !payoutAddress.trim()) {
-        throw new Error('Enter the BCH xpub, tpub, or address where you want to receive sales.');
+        throw new Error(
+          `Enter the ${isKaspa ? 'Kaspa xpub or address' : 'BCH xpub, tpub, or address'} where you want to receive sales.`,
+        );
       }
       if (!isFreeRelease && !manualTypicalWait.trim()) {
         throw new Error('Choose an expected reply time for Manual delivery.');
@@ -483,9 +521,9 @@ export const PublishPage: React.FC<PublishPageProps> = ({
             'Restore your recovery phrase or create a seller identity in Seller Dashboard to sign revisions.',
           );
         }
-        if (!connectedWallet) {
+        if (!connectedWallet && !isKaspa) {
           onOpenWalletConnect?.();
-          throw new Error('Connect a BCH wallet to sign and broadcast the revision anchor.');
+          throw new Error(`Connect a ${ticker} wallet to sign and broadcast the revision anchor.`);
         }
 
         setWorkingLabel('Signing revision in WASM…');
@@ -508,42 +546,46 @@ export const PublishPage: React.FC<PublishPageProps> = ({
           },
         });
 
-        const preparedTx =
-          pendingAnchorReview?.kind === 'revision' &&
-          pendingAnchorReview.prepared.listingSha256 === prepared.listingSha256
-            ? pendingAnchorReview.preparedTx
-            : await bchWalletConnector.prepareAnchorWithConnectedWallet({
-                creatorIdPrefixHex: prepared.creatorIdPrefixHex,
-                listingSha256Hex: prepared.listingSha256,
-                listingTitle: prepared.signedListing.body.title,
-              });
+        let anchored: { signedTransaction: string; txid: string } | null = null;
+        if (!isKaspa && connectedWallet) {
+          const preparedTx =
+            pendingAnchorReview?.kind === 'revision' &&
+            pendingAnchorReview.prepared.listingSha256 === prepared.listingSha256
+              ? pendingAnchorReview.preparedTx
+              : await bchWalletConnector.prepareAnchorWithConnectedWallet({
+                  creatorIdPrefixHex: prepared.creatorIdPrefixHex,
+                  listingSha256Hex: prepared.listingSha256,
+                  listingTitle: prepared.signedListing.body.title,
+                });
 
-        if (mode === 'review') {
-          setPendingAnchorReview({
-            kind: 'revision',
-            vault,
-            prepared,
-            preparedTx,
-          });
-          setShowAnchorReview(true);
-          return;
+          if (mode === 'review') {
+            setPendingAnchorReview({
+              kind: 'revision',
+              vault,
+              prepared,
+              preparedTx,
+            });
+            setShowAnchorReview(true);
+            return;
+          }
+
+          setWalletConfirmationPending(true);
+          setWorkingLabel(
+            `Confirm revision #${prepared.signedListing.body.revision} in ${connectedWallet.walletName}…`,
+          );
+          anchored = await bchWalletConnector.signPreparedWalletTransaction(preparedTx);
+          setWalletConfirmationPending(false);
+          setPendingAnchorReview(null);
+          setShowAnchorReview(false);
         }
-
-        setWalletConfirmationPending(true);
-        setWorkingLabel(
-          `Confirm revision #${prepared.signedListing.body.revision} in ${connectedWallet.walletName}…`,
-        );
-        const anchored = await bchWalletConnector.signPreparedWalletTransaction(preparedTx);
-        setWalletConfirmationPending(false);
-        setPendingAnchorReview(null);
-        setShowAnchorReview(false);
 
         setWorkingLabel('Submitting revision to storefront…');
         const submittedRes = await finalizeBrowserListingSubmission({
           vault,
           prepared,
-          anchorTxHex: anchored.signedTransaction,
-          anchorTxId: anchored.txid,
+          ...(anchored
+            ? { anchorTxHex: anchored.signedTransaction, anchorTxId: anchored.txid }
+            : {}),
         });
 
         setLivePublish({
@@ -574,8 +616,11 @@ export const PublishPage: React.FC<PublishPageProps> = ({
       if (randomSamplingEnabled && !randomSamplingSupported) {
         throw new Error('Random sampling requires a paid listing with at least one file.');
       }
-      if (useRandomSampling && (!liveMode || !connectedWallet)) {
-        throw new Error('Connect a BCH wallet to publish a randomly sampled listing.');
+      if (useRandomSampling && !liveMode) {
+        throw new Error('Storefront is unreachable right now — reconnect to publish a randomly sampled listing.');
+      }
+      if (useRandomSampling && !connectedWallet && !isKaspa) {
+        throw new Error(`Connect a ${ticker} wallet to publish a randomly sampled listing.`);
       }
 
       let publishFiles = selectedFiles.map((entry) => ({
@@ -642,19 +687,27 @@ export const PublishPage: React.FC<PublishPageProps> = ({
         randomSamplingSourceFiles = sliced.sourceFiles;
       }
 
-      // Path 1: Browser Seller Vault + Connected BCH Wallet (WizardConnect / WalletConnect — zero :4789 bridge!)
-      if (liveMode && connectedWallet) {
+      // Path 1: Browser Seller Vault (+ a connected wallet, or a Kaspa free/pasted-fee listing).
+      const canPublishFromBrowserVault =
+        liveMode &&
+        (Boolean(connectedWallet) ||
+          (isKaspa && (indexerInfo?.policy === 'free' || Boolean(kaspaFeeTxId.trim()))));
+      if (canPublishFromBrowserVault) {
         const effectivePayout =
           payoutAddress.trim() ||
-          (payoutMode === 'anonymous' ? (walletPayoutXpub ?? '') : connectedWallet.address);
+          (payoutMode === 'anonymous'
+            ? (walletPayoutXpub ?? '')
+            : (connectedWallet?.address ?? ''));
         if (!isFreeRelease) {
           if (payoutMode === 'anonymous' && !isValidHdXpub(effectivePayout)) {
             throw new Error(
-              'Anonymous payout mode requires a valid xpub or tpub (or switch to Transparent mode to use a standard BCH address).',
+              isKaspa
+                ? 'Anonymous payout mode requires a valid kpub, ktub, xpub, or tpub (or switch to Transparent mode to use a standard Kaspa address).'
+                : 'Anonymous payout mode requires a valid xpub or tpub (or switch to Transparent mode to use a standard BCH address).',
             );
           }
           if (payoutMode === 'transparent' && !effectivePayout) {
-            throw new Error('Enter a BCH payout address or connect a wallet.');
+            throw new Error(`Enter a ${isKaspa ? 'Kaspa' : 'BCH'} payout address or connect a wallet.`);
           }
         }
         const vault = await ensureSellerVault({
@@ -754,39 +807,68 @@ export const PublishPage: React.FC<PublishPageProps> = ({
 
         let anchor = checkpoint.anchor;
         if (!anchor) {
-          const preparedTx =
-            pendingAnchorReview?.kind === 'publish' &&
-            pendingAnchorReview.prepared.listingSha256 === prepared.listingSha256
-              ? pendingAnchorReview.preparedTx
-              : await bchWalletConnector.prepareAnchorWithConnectedWallet({
-                  creatorIdPrefixHex: prepared.creatorIdPrefixHex,
-                  listingSha256Hex: prepared.listingSha256,
-                  listingTitle: cleanTitle,
-                  storefrontFeeAddress:
-                    indexerInfo?.policy === 'fee' ? indexerInfo.feeAddress : undefined,
-                  storefrontFeeSats:
-                    indexerInfo?.policy === 'fee' ? indexerInfo.minFeeSats : 0,
-                });
+          if (isKaspa) {
+            if (indexerInfo?.policy === 'fee' && indexerInfo.feeAddress) {
+              const pastedTxId = kaspaFeeTxId.trim();
+              if (pastedTxId) {
+                if (!/^[0-9a-f]{64}$/i.test(pastedTxId)) {
+                  throw new Error('Paste the 64-character Kaspa fee payment transaction id.');
+                }
+                anchor = { anchorTxId: pastedTxId };
+              } else if (connectedWallet) {
+                setWalletConfirmationPending(true);
+                setWorkingLabel(`Confirm the ${indexerInfo.minFeeSats} sompi listing fee in ${connectedWallet.walletName}…`);
+                const feeTxId = await kaspaWalletConnector.sendKaspa(
+                  indexerInfo.feeAddress,
+                  indexerInfo.minFeeSats,
+                );
+                setWalletConfirmationPending(false);
+                anchor = { anchorTxId: feeTxId };
+              } else {
+                onOpenWalletConnect?.();
+                throw new Error(
+                  'Connect KasWare or Kastle to pay the Kaspa listing fee, or paste a paid Kaspa fee transaction id.',
+                );
+              }
+            } else {
+              // Free Kaspa listing: the creator's ML-DSA-65 signature is the anchor.
+              anchor = {};
+            }
+          } else {
+            const preparedTx =
+              pendingAnchorReview?.kind === 'publish' &&
+              pendingAnchorReview.prepared.listingSha256 === prepared.listingSha256
+                ? pendingAnchorReview.preparedTx
+                : await bchWalletConnector.prepareAnchorWithConnectedWallet({
+                    creatorIdPrefixHex: prepared.creatorIdPrefixHex,
+                    listingSha256Hex: prepared.listingSha256,
+                    listingTitle: cleanTitle,
+                    storefrontFeeAddress:
+                      indexerInfo?.policy === 'fee' ? indexerInfo.feeAddress : undefined,
+                    storefrontFeeSats:
+                      indexerInfo?.policy === 'fee' ? indexerInfo.minFeeSats : 0,
+                  });
 
-          if (mode === 'review') {
-            setPendingAnchorReview({
-              kind: 'publish',
-              vault,
-              prepared,
-              preparedTx,
-              checkpoint,
-            });
-            setShowAnchorReview(true);
-            return;
+            if (mode === 'review') {
+              setPendingAnchorReview({
+                kind: 'publish',
+                vault,
+                prepared,
+                preparedTx,
+                checkpoint,
+              });
+              setShowAnchorReview(true);
+              return;
+            }
+
+            setWalletConfirmationPending(true);
+            setWorkingLabel(`Confirm in ${connectedWallet!.walletName}…`);
+            const anchored = await bchWalletConnector.signPreparedWalletTransaction(preparedTx);
+            setWalletConfirmationPending(false);
+            setPendingAnchorReview(null);
+            setShowAnchorReview(false);
+            anchor = { anchorTxHex: anchored.signedTransaction, anchorTxId: anchored.txid };
           }
-
-          setWalletConfirmationPending(true);
-          setWorkingLabel(`Confirm in ${connectedWallet.walletName}…`);
-          const anchored = await bchWalletConnector.signPreparedWalletTransaction(preparedTx);
-          setWalletConfirmationPending(false);
-          setPendingAnchorReview(null);
-          setShowAnchorReview(false);
-          anchor = { anchorTxHex: anchored.signedTransaction, anchorTxId: anchored.txid };
           checkpoint = { ...checkpoint, anchor };
           setPublishCheckpoint(checkpoint);
         } else if (mode === 'review') {
@@ -798,8 +880,8 @@ export const PublishPage: React.FC<PublishPageProps> = ({
         const submittedRes = await finalizeBrowserListingSubmission({
           vault,
           prepared,
-          anchorTxHex: anchor.anchorTxHex,
-          anchorTxId: anchor.anchorTxId,
+          ...(anchor.anchorTxHex ? { anchorTxHex: anchor.anchorTxHex } : {}),
+          ...(anchor.anchorTxId ? { anchorTxId: anchor.anchorTxId } : {}),
         });
         setPublishCheckpoint(null);
 
@@ -857,7 +939,9 @@ export const PublishPage: React.FC<PublishPageProps> = ({
       if (liveMode && !connectedWallet && !hasDevWallet) {
         onOpenWalletConnect?.();
         setPublishError(
-          'Connect a BCH wallet (WizardConnect or WalletConnect) to sign the on-chain listing anchor.',
+          isKaspa
+            ? 'Connect KasWare or Kastle to publish a paid Kaspa listing, or choose a free listing.'
+            : 'Connect a BCH wallet (WizardConnect or WalletConnect) to sign the on-chain listing anchor.',
         );
         return;
       }
@@ -1015,6 +1099,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
 
       {submitted ? (
         <PublishSuccess
+          chain={chain}
           isEditing={isEditing}
           revision={livePublish?.revision}
           livePublish={livePublish}
@@ -1104,7 +1189,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
             <section className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-5 sm:p-6 space-y-5">
               <div className="space-y-1">
                 <h2 className="text-base font-semibold text-[var(--hw-ink)]">Price &amp; payout</h2>
-                <p className="text-sm text-[var(--hw-ink-muted)]">Buyers pay you directly in Bitcoin Cash.</p>
+                <p className="text-sm text-[var(--hw-ink-muted)]">Buyers pay you directly in {chainName(chain)}.</p>
               </div>
 
               {(() => {
@@ -1166,7 +1251,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                         : 'text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)]'
                     }`}
                   >
-                    Anonymous (xpub / tpub)
+                    {isKaspa ? 'Anonymous (kpub / xpub)' : 'Anonymous (xpub / tpub)'}
                   </button>
                   <button
                     type="button"
@@ -1177,7 +1262,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                         : 'text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)]'
                     }`}
                   >
-                    Transparent (BCH address)
+                    Transparent ({ticker} address)
                   </button>
                 </div>
 
@@ -1188,8 +1273,16 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                   onChange={(e) => handlePayoutInputChange(e.target.value)}
                   placeholder={
                     payoutMode === 'anonymous'
-                      ? walletPayoutXpub || 'Paste an xpub or tpub from your wallet'
-                      : connectedWallet?.address || 'bchtest:q... or bitcoincash:q...'
+                      ? walletPayoutXpub ||
+                        (isKaspa
+                          ? 'Paste a kpub / ktub (e.g. from Kaspium) or xpub'
+                          : 'Paste an xpub or tpub from your wallet')
+                      : connectedWallet?.address ||
+                        (isKaspa
+                          ? network === 'mainnet'
+                            ? 'kaspa:q...'
+                            : 'kaspatest:q...'
+                          : 'bchtest:q... or bitcoincash:q...')
                   }
                   className="w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-4 py-2.5 font-mono-code text-sm text-[var(--hw-ink)] placeholder:text-[var(--hw-ink-faint)] focus:outline-none focus:border-[var(--hw-accent)]"
                 />
@@ -1197,7 +1290,9 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                   {payoutMode === 'anonymous'
                     ? isValidHdXpub(payoutAddress) || walletPayoutXpub
                       ? 'Fresh payout address for every purchase.'
-                      : 'Fresh payout address for every purchase — paste an xpub or tpub from your wallet.'
+                      : isKaspa
+                        ? 'Fresh payout address for every purchase — paste a kpub / ktub (e.g. from Kaspium) or xpub.'
+                        : 'Fresh payout address for every purchase — paste an xpub or tpub from your wallet.'
                     : 'Same payout address for every purchase.'}
                 </p>
               </div>
@@ -1212,7 +1307,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                   <div className={`grid gap-1 rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] p-1 ${isEditing ? 'grid-cols-1 min-[420px]:grid-cols-2' : 'grid-cols-1 min-[420px]:grid-cols-3'}`}>
                     {(
                       [
-                        ['bch', 'Fixed BCH'],
+                        ['bch', `Fixed ${ticker}`],
                         ['fiat', 'Fiat-pegged'],
                         ...(isEditing ? [] : [['free', 'Free ($0)']]),
                       ] as Array<['bch' | 'fiat' | 'free', string]>
@@ -1237,7 +1332,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                   {pricingMode === 'bch' && (
                     <div>
                       <label className="block text-sm font-medium text-[var(--hw-ink-muted)] mb-1.5">
-                        {allowPayWhatYouWant ? 'Minimum price (BCH)' : 'Price (BCH)'} <span className="font-normal text-[var(--hw-ink-faint)]">(required)</span>
+                        {allowPayWhatYouWant ? `Minimum price (${ticker})` : `Price (${ticker})`} <span className="font-normal text-[var(--hw-ink-faint)]">(required)</span>
                       </label>
                       <input
                         type="text"
@@ -1278,7 +1373,9 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                           className="min-w-0 w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-4 py-2.5 font-mono-code text-sm text-[var(--hw-ink)] focus:outline-none focus:border-[var(--hw-accent)]"
                         />
                       </div>
-                      {fiatRates && Number(fiatAmount) > 0 && (
+                      {fiatRates &&
+                        fiatRates.bchPerCurrency[fiatCurrency] > 0 &&
+                        Number(fiatAmount) > 0 && (
                         <p className="text-sm font-mono-code text-[var(--hw-ink-faint)]">
                           Live quote: ≈{' '}
                           {(
@@ -1288,7 +1385,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                               fiatRates,
                             ) / 1e8
                           ).toFixed(6)}{' '}
-                          BCH at the current rate
+                          {ticker} at the current rate
                         </p>
                       )}
                     </div>
@@ -1296,7 +1393,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
 
                   {pricingMode === 'free' && (
                     <div className="rounded-xl border border-[var(--hw-verified)]/30 bg-[var(--hw-verified-soft)] px-4 py-3 text-sm text-[var(--hw-verified)]">
-                      Anyone can download this release for free and optionally send you a BCH tip.
+                      Anyone can download this release for free and optionally send you a {ticker} tip.
                     </div>
                   )}
 
@@ -1312,6 +1409,26 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                     />
                     Let buyers pay more than the minimum
                   </label>
+                )}
+
+                {isKaspa && indexerInfo?.policy === 'fee' && (
+                  <div className="space-y-1.5 rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] p-4">
+                    <label className="block text-sm font-medium text-[var(--hw-ink-muted)]">
+                      Kaspa listing fee payment (required)
+                    </label>
+                    <p className="text-sm text-[var(--hw-ink-muted)]">
+                      {connectedWallet
+                        ? `Pay the ${indexerInfo.minFeeSats} sompi fee with ${connectedWallet.walletName} when you publish, or paste an already-paid transaction id.`
+                        : `Connect KasWare or Kastle to pay the ${indexerInfo.minFeeSats} sompi fee, or paste an already-paid Kaspa transaction id.`}
+                    </p>
+                    <input
+                      type="text"
+                      value={kaspaFeeTxId}
+                      onChange={(event) => setKaspaFeeTxId(event.target.value)}
+                      placeholder="Paste a 64-character paid Kaspa fee txid (optional)"
+                      className="w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface)] px-3.5 py-2.5 font-mono-code text-sm text-[var(--hw-ink)] placeholder:text-[var(--hw-ink-faint)] focus:outline-none focus:border-[var(--hw-accent)]"
+                    />
+                  </div>
                 )}
 
               </div>
@@ -1499,7 +1616,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                         Random free samples
                       </span>
                       <span className="block text-sm leading-relaxed text-[var(--hw-ink-muted)]">
-                        Share random partial previews chosen by the confirmed BCH block—whole files are never revealed.
+                        Share random partial previews chosen by the confirmed {ticker === 'KAS' ? 'Kaspa' : 'BCH'} block—whole files are never revealed.
                       </span>
                     </span>
                   </label>
@@ -1639,6 +1756,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                 autoSpeed={autoSpeed}
                 manualTypicalWait={manualTypicalWait}
                 maxRefundHours={maxRefundHours}
+                chain={chain}
                 onAutoSpeedChange={setAutoSpeed}
                 onManualTypicalWaitChange={setManualTypicalWait}
                 onMaxRefundHoursChange={setMaxRefundHours}
@@ -1649,6 +1767,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
           <PublishSummary
             isEditing={isEditing}
             isFreeRelease={pricingMode === 'free'}
+            chain={chain}
             nextRevision={editingListing ? editingListing.revision + 1 : undefined}
             submissionFeeBch={submissionFeeBch}
             effectiveRefundTimeoutBlocks={effectiveRefundTimeoutBlocks}

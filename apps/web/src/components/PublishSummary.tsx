@@ -1,6 +1,7 @@
 import React from 'react';
 import { FileSearch, Loader2, Shield, Upload, Wallet } from 'lucide-react';
 import type { ConnectedWalletState } from '../lib/walletConnector';
+import { chainTicker, type HashwickChain } from '../lib/chainConfig';
 import { formatRefundWindow } from '../lib/format';
 import { CryptoProgressPanel } from './CryptoProgressPanel';
 
@@ -10,6 +11,7 @@ interface PublishSummaryProps {
   nextRevision?: number;
   submissionFeeBch: number;
   effectiveRefundTimeoutBlocks: number;
+  chain?: HashwickChain;
   connectedWallet: ConnectedWalletState | null;
   hasDevWallet: boolean;
   liveMode: boolean;
@@ -28,6 +30,7 @@ export const PublishSummary: React.FC<PublishSummaryProps> = ({
   nextRevision,
   submissionFeeBch,
   effectiveRefundTimeoutBlocks,
+  chain = 'bch',
   connectedWallet,
   hasDevWallet,
   liveMode,
@@ -38,7 +41,12 @@ export const PublishSummary: React.FC<PublishSummaryProps> = ({
   working,
   workingLabel,
   encryptionProgress,
-}) => (
+}) => {
+  const ticker = chainTicker(chain);
+  const isKaspa = chain === 'kaspa';
+  const canPublishWithoutWallet = isKaspa && (submissionFeeBch === 0 || isEditing);
+  const needsWallet = liveMode && !connectedWallet && !hasDevWallet && !canPublishWithoutWallet;
+  return (
   <div className="lg:col-span-5 lg:sticky lg:top-24">
     <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-6 space-y-5">
       <h2 className="text-sm font-semibold text-[var(--hw-ink)]">Summary</h2>
@@ -55,14 +63,14 @@ export const PublishSummary: React.FC<PublishSummaryProps> = ({
         <div className="flex items-center justify-between gap-2">
           <span className="text-[var(--hw-ink-muted)]">Submission fee</span>
           <span className="font-mono-code font-semibold text-[var(--hw-ink)]">
-            {isEditing ? 'Free (revision)' : `${submissionFeeBch} BCH`}
+            {isEditing ? 'Free (revision)' : `${submissionFeeBch} ${ticker}`}
           </span>
         </div>
         {!isFreeRelease && (
           <div className="flex items-center justify-between gap-2">
             <span className="text-[var(--hw-ink-muted)]">Manual refund window</span>
             <span className="font-mono-code font-semibold text-[var(--hw-ink)]">
-              {formatRefundWindow(effectiveRefundTimeoutBlocks)}
+              {formatRefundWindow(effectiveRefundTimeoutBlocks, chain)}
             </span>
           </div>
         )}
@@ -72,14 +80,14 @@ export const PublishSummary: React.FC<PublishSummaryProps> = ({
         </div>
       </div>
 
-      {liveMode && !connectedWallet && !hasDevWallet && onOpenWalletConnect && (
+      {needsWallet && onOpenWalletConnect && (
         <button
           type="button"
           onClick={onOpenWalletConnect}
           className="w-full inline-flex items-center justify-center gap-2 rounded-xl py-2.5 text-sm font-bold border border-[var(--hw-accent)] bg-[var(--hw-accent-soft)] text-[var(--hw-accent)] hover:opacity-90 transition-opacity cursor-pointer"
         >
           <Wallet className="h-4 w-4" />
-          Connect BCH wallet
+          Connect {ticker} wallet
         </button>
       )}
 
@@ -87,8 +95,10 @@ export const PublishSummary: React.FC<PublishSummaryProps> = ({
         <Shield className="h-4 w-4 shrink-0 mt-0.5 text-[var(--hw-verified)]" />
         <span>
           {isEditing
-            ? 'Revisions are free apart from the standard BCH network fee. Your files stay unchanged.'
-            : 'One-time anti-spam fee paid in the BCH anchor transaction.'}
+            ? `Revisions are free apart from the standard ${ticker} network fee. Your files stay unchanged.`
+            : isKaspa
+              ? 'Kaspa listings confirm in seconds. No on-chain anchor is required unless the storefront charges a submission fee.'
+              : 'One-time anti-spam fee paid in the BCH anchor transaction.'}
         </span>
       </p>
 
@@ -125,7 +135,7 @@ export const PublishSummary: React.FC<PublishSummaryProps> = ({
       )}
 
       <div className="space-y-2.5">
-        {liveMode && connectedWallet && onReviewTransaction && (
+        {liveMode && connectedWallet && !isKaspa && onReviewTransaction && (
           <button
             type="button"
             disabled={working}
@@ -146,18 +156,17 @@ export const PublishSummary: React.FC<PublishSummaryProps> = ({
           {working
             ? workingLabel
             : isEditing
-              ? connectedWallet
+              ? connectedWallet || isKaspa
                 ? 'Save revision'
                 : 'Connect wallet to save'
               : liveMode
-                ? connectedWallet
+                ? connectedWallet || hasDevWallet || canPublishWithoutWallet
                   ? 'Publish listing'
-                  : hasDevWallet
-                    ? 'Publish listing'
-                    : 'Connect wallet to publish'
+                  : 'Connect wallet to publish'
                 : 'Preview listing'}
         </button>
       </div>
     </div>
   </div>
-);
+  );
+};

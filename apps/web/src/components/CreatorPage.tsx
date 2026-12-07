@@ -6,6 +6,7 @@ import {
   Heart,
 } from 'lucide-react';
 import type { Listing } from '../data/catalog';
+import type { HashwickChain } from '../lib/chainConfig';
 import {
   fetchCreatorDomainVerificationLive,
   fetchCreatorProfileLive,
@@ -20,6 +21,7 @@ import { ListingCard } from './ListingCard';
 
 interface CreatorPageProps {
   creatorId: string;
+  chain?: HashwickChain;
   listings: Listing[];
   connectedWallet?: ConnectedWalletState | null;
   onOpenListing: (listingId: string) => void;
@@ -28,6 +30,7 @@ interface CreatorPageProps {
 
 export const CreatorPage: React.FC<CreatorPageProps> = ({
   creatorId,
+  chain = 'bch',
   listings,
   connectedWallet = null,
   onOpenListing,
@@ -225,6 +228,7 @@ export const CreatorPage: React.FC<CreatorPageProps> = ({
             <ListingCard
               key={listing.id}
               listing={listing}
+              chain={chain}
               onOpenListing={onOpenListing}
               showCreator={false}
             />

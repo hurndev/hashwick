@@ -1,5 +1,7 @@
 import React, { useState } from 'react';
 import { CheckCircle2, Heart, Loader2, Wallet, X } from 'lucide-react';
+import { chainTicker, type HashwickChain } from '../lib/chainConfig';
+import { kaspaWalletConnector } from '../lib/kaspaWalletConnector';
 import { bchWalletConnector, type ConnectedWalletState } from '../lib/walletConnector';
 import { CopyableHash } from './CopyableHash';
 import { QrCodeSvg } from './QrCodeSvg';
@@ -9,6 +11,7 @@ interface DirectSupportPanelProps {
   listingTitle?: string;
   payoutAddress: string;
   defaultAmountBch?: number;
+  chain?: HashwickChain;
   connectedWallet: ConnectedWalletState | null;
   onClose: () => void;
 }
@@ -22,9 +25,12 @@ export const DirectSupportPanel: React.FC<DirectSupportPanelProps> = ({
   listingTitle,
   payoutAddress,
   defaultAmountBch,
+  chain = 'bch',
   connectedWallet,
   onClose,
 }) => {
+  const ticker = chainTicker(chain);
+  const isKaspa = chain === 'kaspa';
   const hasListingBase = typeof defaultAmountBch === 'number' && defaultAmountBch > 0;
   const initialBch = hasListingBase ? defaultAmountBch : 0.01;
   const [amountInput, setAmountInput] = useState(() => formatBchInput(initialBch));
@@ -47,9 +53,9 @@ export const DirectSupportPanel: React.FC<DirectSupportPanelProps> = ({
         { label: '5×', bch: defaultAmountBch * 5 },
       ]
     : [
-        { label: '0.005 BCH', bch: 0.005 },
-        { label: '0.01 BCH', bch: 0.01 },
-        { label: '0.05 BCH', bch: 0.05 },
+        { label: `0.005 ${ticker}`, bch: 0.005 },
+        { label: `0.01 ${ticker}`, bch: 0.01 },
+        { label: `0.05 ${ticker}`, bch: 0.05 },
       ];
 
   const handleDirectWalletSend = async () => {
@@ -57,6 +63,11 @@ export const DirectSupportPanel: React.FC<DirectSupportPanelProps> = ({
     setSending(true);
     setError(null);
     try {
+      if (isKaspa) {
+        const txid = await kaspaWalletConnector.sendKaspa(payoutAddress, amountSats);
+        setSentTxId(txid);
+        return;
+      }
       const res = await bchWalletConnector.sendDirectPaymentWithConnectedWallet({
         recipientAddress: payoutAddress,
         amountSats,
@@ -79,7 +90,7 @@ export const DirectSupportPanel: React.FC<DirectSupportPanelProps> = ({
             Tip {creatorName}
           </h2>
           <p className="text-sm text-[var(--hw-ink-muted)] leading-relaxed">
-            Goes straight to the creator&apos;s BCH address.
+            Goes straight to the creator&apos;s {ticker} address.
           </p>
         </div>
         <button
@@ -96,7 +107,7 @@ export const DirectSupportPanel: React.FC<DirectSupportPanelProps> = ({
         <div className="space-y-3">
           <div className="flex items-center gap-2 text-sm font-semibold text-[var(--hw-verified)]">
             <CheckCircle2 className="h-4 w-4 shrink-0" />
-            Sent {formatBchInput(parsedBch)} BCH directly to {creatorName}
+            Sent {formatBchInput(parsedBch)} {ticker} directly to {creatorName}
           </div>
           <CopyableHash
             variant="box"
@@ -119,7 +130,7 @@ export const DirectSupportPanel: React.FC<DirectSupportPanelProps> = ({
             <div className="space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <label className="text-xs font-semibold uppercase tracking-wider text-[var(--hw-ink-faint)]">
-                  Amount (BCH)
+                  Amount ({ticker})
                 </label>
                 <div className="flex items-center gap-1.5">
                   {presets.map((preset) => {
@@ -179,7 +190,7 @@ export const DirectSupportPanel: React.FC<DirectSupportPanelProps> = ({
                 )}
                 {sending
                   ? `Confirm in ${connectedWallet.walletName}…`
-                  : `Send ${validAmount ? formatBchInput(parsedBch) : '0'} BCH`}
+                  : `Send ${validAmount ? formatBchInput(parsedBch) : '0'} ${ticker}`}
               </button>
             )}
           </div>

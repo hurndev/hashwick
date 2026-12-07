@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import type { BrowserBchNetwork } from '@hashwick/contracts/browser';
 import { isValidHdXpub } from '@hashwick/contracts/browser';
+import { chainTicker, type HashwickChain, type HashwickNetwork } from '../lib/chainConfig';
 import {
   fetchCreatorDomainVerificationLive,
   fetchCreatorProfileLive,
@@ -70,7 +71,8 @@ import { SellerVaultCard } from './SellerVaultCard';
 interface SellerDashboardPageProps {
   walletStatus: LiveWalletStatus | null;
   connectedWallet?: ConnectedWalletState | null;
-  network?: BrowserBchNetwork;
+  chain?: HashwickChain;
+  network?: HashwickNetwork;
   requests: LivePurchaseRequest[];
   listingRows: RemoteSignedListingRow[];
   onOpenListing: (listingId: string) => void;
@@ -84,6 +86,7 @@ interface SellerDashboardPageProps {
 export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
   walletStatus,
   connectedWallet = null,
+  chain = 'bch',
   network = 'chipnet',
   requests,
   listingRows,
@@ -155,17 +158,37 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
     [relevantRequests],
   );
 
+  const bchNetwork: BrowserBchNetwork = network === 'mainnet' ? 'mainnet' : 'chipnet';
+  const ticker = chainTicker(chain);
   const autoFulfilment = useSellerAutoFulfilment({
     enabled: Boolean(browserVault || walletStatus) && !walletStatus?.outboundDaemonRunning,
     requests: relevantRequests,
     walletStatus,
-    network,
+    network: bchNetwork,
+    chain,
     onRefresh,
     onVaultChanged: refreshBrowserVault,
   });
+  const advertisedListingIds = useMemo(() => {
+    if (!browserVault) return [];
+    const ids = new Set(Object.keys(browserVault.catalog));
+    // A 24-word recovery phrase deterministically derives K_master for every listing this creator
+    // published, so restored browser vaults can advertise Instant presence for all active listings.
+    if (browserVault.recoveryPhrase) {
+      for (const row of myListingRows) {
+        if (row.status === 'active' && row.creatorId === browserVault.identity.creator_id) {
+          ids.add(row.listingId);
+        }
+      }
+    }
+    return [...ids].sort();
+  }, [browserVault, myListingRows]);
+
   useSellerPresence(
     browserVault,
     Boolean(browserVault) && !walletStatus?.outboundDaemonRunning,
+    advertisedListingIds,
+    () => void onRefresh(),
   );
   const randomSampleStates = useSellerRandomSampleReveals(browserVault, myListingRows, onRefresh);
 
@@ -540,7 +563,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
     }
     if (!connectedWallet) {
       onOpenWalletConnect?.();
-      setErrorMessage('Connect a BCH wallet to sign and broadcast the archive anchor.');
+      setErrorMessage(`Connect a ${ticker} wallet to sign and broadcast the archive anchor.`);
       return;
     }
     setRevisionBusyId(row.listingId);
@@ -660,6 +683,8 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
         domainBusy={domainBusy}
         domainVerification={domainVerification}
         connectedWallet={connectedWallet}
+        chain={chain}
+        network={network}
         walletPayoutXpub={walletPayoutXpub}
         onOpenWalletConnect={onOpenWalletConnect}
         onToggleSettings={() => setVaultSettingsOpen((open) => !open)}
@@ -957,9 +982,13 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                         </div>
                         <div className="truncate text-sm text-[var(--hw-ink-muted)]">
                           rev {row.revision} ·{' '}
-                          {(b.priceSats / 1e8).toFixed(8).replace(/0+$/, '').replace(/\.$/, '')} BCH
+                          {(b.priceSats / 1e8).toFixed(8).replace(/0+$/, '').replace(/\.$/, '')} {ticker}
                           {' · '}
-                          {b.fulfillment.mode === 'next-block' ? '1-conf' : '0-conf'}
+                          {chain === 'kaspa'
+                            ? '~10s finality'
+                            : b.fulfillment.mode === 'next-block'
+                              ? '1-conf'
+                              : '0-conf'}
                         </div>
                         {b.randomSampling && (
                           <div
@@ -1128,7 +1157,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                             <span className="truncate">{req.listingId}</span>
                             {req.amountSats != null && (
                               <span className="rounded-full px-2.5 py-0.5 font-mono-code text-sm font-bold bg-[var(--hw-lime)] text-[var(--hw-lime-fg)] shrink-0">
-                                {(req.amountSats / 1e8).toFixed(6)} BCH
+                                {(req.amountSats / 1e8).toFixed(6)} {ticker}
                               </span>
                             )}
                             <span
@@ -1194,7 +1223,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                       </div>
                       {req.amountSats != null && (
                         <span className="font-mono-code text-sm font-semibold text-[var(--hw-verified)] shrink-0">
-                          +{(req.amountSats / 1e8).toFixed(6)} BCH
+                          +{(req.amountSats / 1e8).toFixed(6)} {ticker}
                         </span>
                       )}
                     </div>

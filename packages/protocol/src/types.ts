@@ -142,7 +142,15 @@ export type FulfillmentMode = 'instant' | 'next-block' | 'manual';
 
 /** Purchase-specific terms; seller implementation (server, browser, CLI) is irrelevant. */
 export const INSTANT_REFUND_TIMEOUT_BLOCKS = 2;
+/** Kaspa instant refund timeout in DAA scores (~20 min at 10 BPS, matching 2 BCH blocks). */
+export const KASPA_INSTANT_REFUND_TIMEOUT_DAA = 12_000;
+/** Kaspa default manual refund timeout in DAA scores (~24 hours at 10 BPS, matching 144 BCH blocks). */
+export const KASPA_DEFAULT_MANUAL_REFUND_TIMEOUT_DAA = 864_000;
 export const INSTANT_OFFER_TIMEOUT_MS = 30_000;
+
+export function getInstantRefundTimeoutBlocks(chain: HashwickChain = 'bch'): number {
+  return chain === 'kaspa' ? KASPA_INSTANT_REFUND_TIMEOUT_DAA : INSTANT_REFUND_TIMEOUT_BLOCKS;
+}
 
 export interface FulfillmentSpec {
   mode: FulfillmentMode;
@@ -381,10 +389,17 @@ export interface HashwickReceipt {
   createdAt: string;
 }
 
+/** Supported settlement blockchains for a Hashwick storefront deployment. */
+export type HashwickChain = 'bch' | 'kaspa';
+
+/** Supported networks across BCH (`chipnet`/`mainnet`) and Kaspa (`testnet-10`/`mainnet`). */
+export type HashwickNetwork = 'chipnet' | 'testnet-10' | 'mainnet';
+
 /** Storefront indexer discovery policy returned by `GET /api/indexer-info`. */
 export interface IndexerInfo {
   name: string;
-  network: 'chipnet' | 'mainnet';
+  chain?: HashwickChain;
+  network: HashwickNetwork;
   policy: 'fee' | 'free' | 'burn';
   feeAddress: string | null;
   minFeeSats: number;

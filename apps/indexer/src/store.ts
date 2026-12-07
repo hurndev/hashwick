@@ -72,6 +72,17 @@ export class IndexerStore {
         updated_at TEXT NOT NULL
       );
 
+      -- Permanent preimage cache: Kaspa nodes prune old transactions (~30h), so a revealed
+      -- preimage must remain queryable by txid long after the chain forgets the claim tx.
+      CREATE TABLE IF NOT EXISTS claimed_preimages (
+        claim_txid TEXT PRIMARY KEY,
+        hash_lock_hex TEXT NOT NULL,
+        preimage_hex TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_listings_anchor_txid ON listings(anchor_txid);
+
       -- Blind PQ-sealed mailbox: indexer NEVER sees plaintext wrapped keys (e) or k_master.
       CREATE TABLE IF NOT EXISTS purchase_requests (
         request_id TEXT PRIMARY KEY,
@@ -227,6 +238,48 @@ export class IndexerStore {
       .prepare(`SELECT * FROM listings WHERE listing_id = ?`)
       .get(listingId) as Record<string, unknown> | undefined;
     return row ? this.mapListing(row) : null;
+  }
+
+  /** Find the listing currently anchored by an on-chain transaction id (Kaspa anchor reuse guard). */
+  getListingByAnchorTxId(anchorTxId: string): StoredListingRow | null {
+    const row = this.db
+      .prepare(
+        `SELECT * FROM listings WHERE anchor_txid = ? ORDER BY updated_at DESC LIMIT 1`,
+      )
+      .get(anchorTxId.trim().toLowerCase()) as Record<string, unknown> | undefined;
+    return row ? this.mapListing(row) : null;
+  }
+
+  /** Persist a revealed HTLC preimage so it survives chain pruning and indexer restarts. */
+  cacheClaimPreimage(claimTxId: string, hashLockHex: string, preimageHex: string): void {
+    const normalizedTxId = claimTxId.trim().toLowerCase();
+    this.db
+      .prepare(
+        `INSERT INTO claimed_preimages (claim_txid, hash_lock_hex, preimage_hex, created_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(claim_txid) DO UPDATE SET
+           hash_lock_hex = excluded.hash_lock_hex,
+           preimage_hex = excluded.preimage_hex`,
+      )
+      .run(
+        normalizedTxId,
+        hashLockHex.trim().toLowerCase(),
+        preimageHex.trim().toLowerCase(),
+        new Date().toISOString(),
+      );
+  }
+
+  getCachedClaimPreimage(
+    claimTxId: string,
+  ): { hashLockHex: string; preimageHex: string } | null {
+    const row = this.db
+      .prepare(`SELECT hash_lock_hex, preimage_hex FROM claimed_preimages WHERE claim_txid = ?`)
+      .get(claimTxId.trim().toLowerCase()) as
+      | { hash_lock_hex: string; preimage_hex: string }
+      | undefined;
+    return row
+      ? { hashLockHex: String(row.hash_lock_hex), preimageHex: String(row.preimage_hex) }
+      : null;
   }
 
   upsertListing(entry: Omit<StoredListingRow, 'createdAt' | 'updatedAt'>): StoredListingRow {

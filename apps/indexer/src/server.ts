@@ -13,8 +13,8 @@ import {
   canonicalRandomSampleSetBytes,
   canonicalReportReplyBytes,
   computeItemTag16Hex,
+  getInstantRefundTimeoutBlocks,
   INSTANT_OFFER_TIMEOUT_MS,
-  INSTANT_REFUND_TIMEOUT_BLOCKS,
   pqCrypto,
   selectRandomSampleArtifacts,
   sha256Hex,
@@ -22,6 +22,8 @@ import {
   type FiatCurrencyCode,
   type FiatPricingSpec,
   type FiatRatesSnapshot,
+  type HashwickChain,
+  type HashwickNetwork,
   type IndexerInfo,
   type ProofOfPurchaseReport,
   type PurchaseRequestKind,
@@ -38,12 +40,20 @@ import {
 } from '@hashwick/protocol';
 import {
   createHashLockEscrow,
+  deriveKaspaEscrowAddress,
   extractPreimageFromClaimTx,
+  extractPreimageFromKaspaSignatureScript,
+  extractPreimageFromKaspaTx,
+  isValidKaspaAddress,
+  KaspaRestClient,
+  kaspaAddressToScriptPublicKey,
   parseAnchorTxHex,
   type BchNetwork,
+  type KaspaNetwork,
+  type KaspaTransaction,
 } from '@hashwick/contracts';
 import { deriveHashLockEscrowAddress } from '@hashwick/contracts/browser';
-import { secp256k1 } from '@noble/curves/secp256k1';
+import { schnorr, secp256k1 } from '@noble/curves/secp256k1';
 import type { ElectrumNetworkProvider, NetworkProvider } from 'cashscript';
 import { BlobQuotaExceededError, BlobStore } from './blobs.js';
 import { verifyMutualNostrAttestation } from './nostr.js';
@@ -53,7 +63,9 @@ import { IndexerStore, type ApprovalStatus, type StoredListingRow } from './stor
 export interface IndexerServerOptions {
   dbPath: string;
   blobDir: string;
-  network: BchNetwork;
+  network: HashwickNetwork;
+  /** Settlement chain for this storefront (default 'bch'). */
+  chain?: HashwickChain;
   name: string;
   policy: 'fee' | 'free' | 'burn';
   feeAddress: string | null;
@@ -67,6 +79,8 @@ export interface IndexerServerOptions {
   trustProxy?: boolean;
   /** Optional BCH NetworkProvider enabling public stateless chain helpers (/api/chain/*). */
   provider?: NetworkProvider;
+  /** Optional Kaspa REST client enabling Kaspa chain helpers when `chain === 'kaspa'`. */
+  kaspaClient?: KaspaRestClient;
   /** Bind address (default '127.0.0.1'; set '0.0.0.0' for Docker/public deployment). */
   host?: string;
   /** Heartbeat freshness TTL in ms before a seller automatically falls back to Manual (default 45000). */
@@ -170,6 +184,13 @@ const DEFAULT_FALLBACK_FIAT_RATES: Record<FiatCurrencyCode, number> = {
   USD: 450,
   EUR: 415,
   GBP: 355,
+};
+
+/** Conservative reference KAS unit price used only when live sources are unreachable. */
+const KASPA_FALLBACK_FIAT_RATES: Record<FiatCurrencyCode, number> = {
+  USD: 0.1,
+  EUR: 0.092,
+  GBP: 0.079,
 };
 
 function parseSingleByteRange(
@@ -294,6 +315,9 @@ export async function startIndexerServer(
   opts: IndexerServerOptions,
   port = 0,
 ): Promise<RunningIndexer> {
+  const chain: HashwickChain = opts.chain ?? 'bch';
+  const kaspaNetwork: KaspaNetwork = opts.network === 'mainnet' ? 'mainnet' : 'testnet-10';
+  const bchNetwork = (opts.network === 'mainnet' ? 'mainnet' : 'chipnet') as BchNetwork;
   const maxUploadBytes = opts.maxUploadBytes ?? 2 * 1024 * 1024 * 1024;
   const presenceTtlMs = opts.presenceTtlMs ?? 45_000;
   const trustProxy = opts.trustProxy ?? process.env.HASHWICK_TRUST_PROXY === 'true';
@@ -456,6 +480,15 @@ export async function startIndexerServer(
   };
 
   /**
+   * Tip/payout address validation is chain-aware: BCH CashAddr on BCH storefronts,
+   * `kaspa:` / `kaspatest:` addresses with network binding on Kaspa storefronts.
+   */
+  const isValidTipAddress = (raw: unknown): raw is string =>
+    chain === 'kaspa'
+      ? typeof raw === 'string' && isValidKaspaAddress(raw, kaspaNetwork)
+      : isValidCashAddress(raw);
+
+  /**
    * Resolve and persist the confirmed BCH block hash + height for a listing's immutable rev-1
    * anchor transaction. Once confirmed, the block hash is stored permanently in SQLite so
    * random sampling selection is frozen and cannot be re-rolled by metadata revisions.
@@ -476,6 +509,31 @@ export async function startIndexerServer(
     let resolved: { blockHash: string; blockHeight: number; confirmations: number } | null = null;
     if (opts.anchorBlockLookup) {
       resolved = await opts.anchorBlockLookup(anchorTxId);
+    } else if (chain === 'kaspa' && opts.kaspaClient) {
+      try {
+        if (/^[0-9a-f]{64}$/i.test(anchorTxId)) {
+          const tx = await opts.kaspaClient.getTransaction(anchorTxId);
+          if (tx.is_accepted && tx.accepting_block_hash) {
+            resolved = {
+              blockHash: tx.accepting_block_hash,
+              blockHeight: Number(tx.accepting_block_blue_score ?? 0),
+              confirmations: 1,
+            };
+          }
+        } else if (anchorTxId.startsWith('kaspa-free-')) {
+          const dag = await opts.kaspaClient.getBlockDagInfo();
+          const blockHash = dag.sink || dag.tipHashes?.[0] || dag.pruningPointHash;
+          if (blockHash && /^[0-9a-f]{64}$/i.test(blockHash)) {
+            resolved = {
+              blockHash,
+              blockHeight: Number(dag.virtualDaaScore ?? 0),
+              confirmations: 1,
+            };
+          }
+        }
+      } catch {
+        resolved = null;
+      }
     } else if (opts.provider && 'performRequest' in opts.provider) {
       try {
         const txInfo = (await (opts.provider as ElectrumNetworkProvider).performRequest(
@@ -547,6 +605,7 @@ export async function startIndexerServer(
 
   const info: IndexerInfo = {
     name: opts.name,
+    chain,
     network: opts.network,
     policy: opts.policy,
     feeAddress: opts.feeAddress,
@@ -571,6 +630,90 @@ export async function startIndexerServer(
     if (cachedRates && now - cachedRates.fetchedAtMs < 60_000) {
       return cachedRates.snapshot;
     }
+
+    if (chain === 'kaspa') {
+      try {
+        const response = await fetch(
+          'https://api.coingecko.com/api/v3/simple/price?ids=kaspa&vs_currencies=usd,eur,gbp',
+          { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(4_000) },
+        );
+        if (response.ok) {
+          const data = (await response.json()) as {
+            kaspa?: { usd?: number; eur?: number; gbp?: number };
+          };
+          const kaspa = data.kaspa;
+          if (kaspa?.usd && kaspa?.eur && kaspa?.gbp) {
+            const snapshot: FiatRatesSnapshot = {
+              bchPerCurrency: {
+                USD: Number(kaspa.usd),
+                EUR: Number(kaspa.eur),
+                GBP: Number(kaspa.gbp),
+              },
+              updatedAt: new Date().toISOString(),
+              source: 'coingecko',
+            };
+            cachedRates = { snapshot, fetchedAtMs: now };
+            return snapshot;
+          }
+        }
+      } catch {
+        // Fall through to the Kaspa REST price or reference fallback.
+      }
+      if (opts.kaspaClient) {
+        try {
+          const usd = await opts.kaspaClient.getPriceUsd();
+          if (Number.isFinite(usd) && usd > 0) {
+            const snapshot: FiatRatesSnapshot = {
+              bchPerCurrency: {
+                USD: usd,
+                EUR: usd * 0.92,
+                GBP: usd * 0.79,
+              },
+              updatedAt: new Date().toISOString(),
+              source: 'kaspa-rest',
+            };
+            cachedRates = { snapshot, fetchedAtMs: now };
+            return snapshot;
+          }
+        } catch {
+          // Testnet-10 REST does not serve /info/price; fall through to mainnet Kaspa REST price.
+        }
+      }
+      if (kaspaNetwork !== 'mainnet') {
+        try {
+          const priceRes = await fetch('https://api.kaspa.org/info/price?stringOnly=false', {
+            headers: { accept: 'application/json' },
+            signal: AbortSignal.timeout(4_000),
+          });
+          if (priceRes.ok) {
+            const priceJson = (await priceRes.json()) as { price?: number };
+            const usd = Number(priceJson?.price);
+            if (Number.isFinite(usd) && usd > 0) {
+              const snapshot: FiatRatesSnapshot = {
+                bchPerCurrency: {
+                  USD: usd,
+                  EUR: usd * 0.92,
+                  GBP: usd * 0.79,
+                },
+                updatedAt: new Date().toISOString(),
+                source: 'kaspa-rest',
+              };
+              cachedRates = { snapshot, fetchedAtMs: now };
+              return snapshot;
+            }
+          }
+        } catch {
+          // Fall through to cached or reference fallback rates.
+        }
+      }
+      if (cachedRates) return cachedRates.snapshot;
+      return {
+        bchPerCurrency: { ...KASPA_FALLBACK_FIAT_RATES },
+        updatedAt: new Date().toISOString(),
+        source: 'fallback-reference',
+      };
+    }
+
     try {
       const response = await fetch(
         'https://api.coingecko.com/api/v3/simple/price?ids=bitcoin-cash&vs_currencies=usd,eur,gbp',
@@ -596,7 +739,32 @@ export async function startIndexerServer(
         }
       }
     } catch {
-      // Fall through to cached or default fallback rates
+      // Fall through to secondary live spot API, then cached/fallback rates.
+    }
+    try {
+      const cbRes = await fetch('https://api.coinbase.com/v2/prices/BCH-USD/spot', {
+        headers: { accept: 'application/json' },
+        signal: AbortSignal.timeout(4_000),
+      });
+      if (cbRes.ok) {
+        const cbData = (await cbRes.json()) as { data?: { amount?: string } };
+        const usd = Number(cbData?.data?.amount);
+        if (Number.isFinite(usd) && usd > 0) {
+          const snapshot: FiatRatesSnapshot = {
+            bchPerCurrency: {
+              USD: usd,
+              EUR: usd * 0.92,
+              GBP: usd * 0.79,
+            },
+            updatedAt: new Date().toISOString(),
+            source: 'coinbase',
+          };
+          cachedRates = { snapshot, fetchedAtMs: now };
+          return snapshot;
+        }
+      }
+    } catch {
+      // Fall through to cached or default fallback rates.
     }
     if (cachedRates) return cachedRates.snapshot;
     return {
@@ -640,26 +808,41 @@ export async function startIndexerServer(
         return;
       }
 
-      // 1a. Live fiat-pegged BCH exchange rates (optional quoting helper)
+      // 1a. Live fiat-pegged BCH/KAS exchange rates (optional quoting helper)
       if (req.method === 'GET' && path === '/api/rates') {
         const snapshot = await getFiatRates();
-        sendJson(res, 200, snapshot);
+        sendJson(res, 200, chain === 'kaspa' ? { ...snapshot, chain: 'kaspa' } : snapshot);
         return;
       }
 
-      // 1b. Public stateless BCH chain helpers (no private keys; enables browser-native buyers without local bridge!)
+      // 1b. Public stateless chain helpers (no private keys; enables browser-native buyers without local bridge!)
       if (req.method === 'GET' && path === '/api/chain/status') {
+        if (chain === 'kaspa') {
+          if (!opts.kaspaClient) {
+            sendJson(res, 503, { error: 'Chain provider not configured on this indexer' });
+            return;
+          }
+          const dag = await opts.kaspaClient.getBlockDagInfo();
+          const virtualDaaScore = Number(dag.virtualDaaScore);
+          sendJson(res, 200, {
+            chain: 'kaspa',
+            network: opts.network,
+            blockHeight: virtualDaaScore,
+            virtualDaaScore,
+          });
+          return;
+        }
         if (!opts.provider) {
           sendJson(res, 503, { error: 'Chain provider not configured on this indexer' });
           return;
         }
         const blockHeight = await opts.provider.getBlockHeight();
-        sendJson(res, 200, { network: opts.network, blockHeight });
+        sendJson(res, 200, { chain: 'bch', network: opts.network, blockHeight });
         return;
       }
 
       if (req.method === 'POST' && path === '/api/chain/escrow-address') {
-        if (!opts.provider) {
+        if (chain !== 'kaspa' && !opts.provider) {
           sendJson(res, 503, { error: 'Chain provider not configured on this indexer' });
           return;
         }
@@ -679,6 +862,32 @@ export async function startIndexerServer(
           priceSats?: number;
           buyerChangePkhHex?: string;
         };
+        if (chain === 'kaspa') {
+          try {
+            const escrow = deriveKaspaEscrowAddress({
+              buyerPubkeyHex,
+              sellerPubkeyHex,
+              hashLockHex,
+              refundTimeoutDaaScores: refundTimeoutBlocks,
+              network: kaspaNetwork,
+            });
+            sendJson(res, 200, {
+              escrowAddress: escrow.escrowAddress,
+              buyerPubkeyHex,
+              redeemScriptHex: escrow.redeemScriptHex,
+              scriptPublicKeyHex: escrow.scriptPublicKeyHex,
+            });
+          } catch (err) {
+            sendJson(res, 400, {
+              error: `Invalid Kaspa escrow parameters: ${err instanceof Error ? err.message : String(err)}`,
+            });
+          }
+          return;
+        }
+        if (!opts.provider) {
+          sendJson(res, 503, { error: 'Chain provider not configured on this indexer' });
+          return;
+        }
         const escrow = createHashLockEscrow(opts.provider, {
           buyerPubkey: buyerPubkeyHex,
           sellerPubkey: sellerPubkeyHex,
@@ -693,13 +902,40 @@ export async function startIndexerServer(
       }
 
       if (req.method === 'GET' && path === '/api/chain/utxos') {
-        if (!opts.provider) {
+        if (chain !== 'kaspa' && !opts.provider) {
           sendJson(res, 503, { error: 'Chain provider not configured on this indexer' });
           return;
         }
         const address = url.searchParams.get('address');
         if (!address) {
           sendJson(res, 400, { error: 'address query param required' });
+          return;
+        }
+        if (chain === 'kaspa') {
+          if (!opts.kaspaClient) {
+            sendJson(res, 503, { error: 'Chain provider not configured on this indexer' });
+            return;
+          }
+          const utxos = await opts.kaspaClient.getUtxos(address);
+          sendJson(res, 200, {
+            utxos: utxos.map((u) => ({
+              txid: u.outpoint.transactionId,
+              vout: u.outpoint.index,
+              satoshis: Number(u.utxoEntry.amount),
+              blockDaaScore:
+                u.utxoEntry.blockDaaScore === undefined
+                  ? undefined
+                  : Number(u.utxoEntry.blockDaaScore),
+              scriptPublicKeyHex:
+                typeof u.utxoEntry.scriptPublicKey === 'string'
+                  ? u.utxoEntry.scriptPublicKey
+                  : u.utxoEntry.scriptPublicKey.scriptPublicKey,
+            })),
+          });
+          return;
+        }
+        if (!opts.provider) {
+          sendJson(res, 503, { error: 'Chain provider not configured on this indexer' });
           return;
         }
         const utxos = await opts.provider.getUtxos(address);
@@ -714,7 +950,7 @@ export async function startIndexerServer(
       }
 
       if (req.method === 'POST' && path === '/api/chain/escrow-status') {
-        if (!opts.provider) {
+        if (chain !== 'kaspa' && !opts.provider) {
           sendJson(res, 503, { error: 'Chain provider not configured on this indexer' });
           return;
         }
@@ -726,6 +962,90 @@ export async function startIndexerServer(
           fundTxId?: string;
           refundTimeoutBlocks: number;
         };
+        if (chain === 'kaspa') {
+          if (!opts.kaspaClient) {
+            sendJson(res, 503, { error: 'Chain provider not configured on this indexer' });
+            return;
+          }
+          const [dagInfo, utxos] = await Promise.all([
+            opts.kaspaClient.getBlockDagInfo(),
+            opts.kaspaClient.getUtxos(escrowAddress),
+          ]);
+          const virtualDaaScore = Number(dagInfo.virtualDaaScore);
+          const targetUtxo = fundTxId
+            ? utxos.find((u) => u.outpoint.transactionId === fundTxId)
+            : utxos[0];
+          const blockDaaScore =
+            targetUtxo?.utxoEntry.blockDaaScore === undefined
+              ? null
+              : Number(targetUtxo.utxoEntry.blockDaaScore);
+          const confirmations =
+            targetUtxo && blockDaaScore !== null
+              ? Math.max(0, virtualDaaScore - blockDaaScore)
+              : 0;
+          const blocksRemaining = Math.max(0, refundTimeoutBlocks - confirmations);
+
+          // A funded escrow UTXO disappearing can mean the seller already claimed/refunded it.
+          // Distinguish that from a bogus txid: only report `spent` when the funding tx exists.
+          let spent = Boolean(fundTxId) && !targetUtxo;
+          if (fundTxId && !targetUtxo) {
+            const isNotFoundError = (err: unknown): boolean =>
+              Boolean(
+                err &&
+                  typeof err === 'object' &&
+                  'status' in err &&
+                  (err as { status?: number }).status === 404,
+              );
+            let accepted = false;
+            try {
+              const acceptances = await opts.kaspaClient.getTransactionAcceptance([fundTxId]);
+              accepted = Boolean(
+                acceptances.find((a) => a.transactionId === fundTxId)?.accepted,
+              );
+            } catch {
+              accepted = false;
+            }
+            if (accepted) {
+              spent = true;
+            } else {
+              try {
+                await opts.kaspaClient.getTransaction(fundTxId);
+                spent = true;
+              } catch (err) {
+                // Keep the conservative default on transient/network failures; only a
+                // definitive "transaction not found" means the txid was never funded.
+                if (isNotFoundError(err)) spent = false;
+              }
+            }
+          }
+
+          sendJson(res, 200, {
+            blockHeight: virtualDaaScore,
+            virtualDaaScore,
+            confirmations,
+            blocksRemaining,
+            canRefund: Boolean(targetUtxo) && confirmations >= refundTimeoutBlocks,
+            spent,
+            utxos: utxos.map((u) => ({
+              txid: u.outpoint.transactionId,
+              vout: u.outpoint.index,
+              satoshis: Number(u.utxoEntry.amount),
+              blockDaaScore:
+                u.utxoEntry.blockDaaScore === undefined
+                  ? undefined
+                  : Number(u.utxoEntry.blockDaaScore),
+              scriptPublicKeyHex:
+                typeof u.utxoEntry.scriptPublicKey === 'string'
+                  ? u.utxoEntry.scriptPublicKey
+                  : u.utxoEntry.scriptPublicKey.scriptPublicKey,
+            })),
+          });
+          return;
+        }
+        if (!opts.provider) {
+          sendJson(res, 503, { error: 'Chain provider not configured on this indexer' });
+          return;
+        }
         const [blockHeight, utxos] = await Promise.all([
           opts.provider.getBlockHeight(),
           opts.provider.getUtxos(escrowAddress),
@@ -763,11 +1083,86 @@ export async function startIndexerServer(
 
       if (req.method === 'POST' && path === '/api/chain/extract-preimage') {
         const raw = await readBody(req, 512 * 1024);
-        const { claimTxId, claimTxHex, hashLockHex } = JSON.parse(raw.toString('utf8')) as {
+        const { claimTxId, claimTxHex, claimTxJson, hashLockHex } = JSON.parse(
+          raw.toString('utf8'),
+        ) as {
           claimTxId?: string;
           claimTxHex?: string;
+          claimTxJson?: unknown;
           hashLockHex: string;
         };
+
+        if (chain === 'kaspa') {
+          if (!/^[0-9a-f]{64}$/i.test(hashLockHex ?? '')) {
+            sendJson(res, 400, { error: 'hashLockHex must be a 32-byte hex string' });
+            return;
+          }
+          // Prefer the permanent SQLite cache: Kaspa nodes prune old transactions (~30h).
+          if (claimTxId) {
+            const cached = store.getCachedClaimPreimage(claimTxId);
+            if (cached && cached.hashLockHex === hashLockHex.toLowerCase()) {
+              sendJson(res, 200, { preimageTHex: cached.preimageHex });
+              return;
+            }
+          }
+
+          type KaspaPreimageTx = {
+            transaction_id?: string;
+            inputs?: Array<{ signature_script?: string; signatureScript?: string }>;
+          };
+          const isTxObject = (value: unknown): value is KaspaPreimageTx =>
+            Boolean(value) && typeof value === 'object' && Array.isArray((value as KaspaPreimageTx).inputs);
+
+          let preimage: Uint8Array | null = null;
+          let resolvedTxId = claimTxId;
+
+          const candidate = claimTxJson ?? claimTxHex ?? null;
+          if (typeof candidate === 'string') {
+            const trimmed = candidate.trim();
+            if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+              try {
+                const parsed = JSON.parse(trimmed) as unknown;
+                if (isTxObject(parsed)) {
+                  preimage = extractPreimageFromKaspaTx(parsed, hashLockHex);
+                  resolvedTxId = parsed.transaction_id ?? resolvedTxId;
+                }
+              } catch {
+                // Not JSON: fall through to raw signature-script hex extraction.
+              }
+            }
+            if (!preimage && /^[0-9a-f]+$/i.test(trimmed)) {
+              preimage = extractPreimageFromKaspaSignatureScript(trimmed, hashLockHex);
+            }
+          } else if (isTxObject(candidate)) {
+            preimage = extractPreimageFromKaspaTx(candidate, hashLockHex);
+            resolvedTxId = candidate.transaction_id ?? resolvedTxId;
+          }
+
+          if (!preimage && claimTxId && opts.kaspaClient) {
+            try {
+              const tx = await opts.kaspaClient.getTransaction(claimTxId);
+              preimage = extractPreimageFromKaspaTx(tx, hashLockHex);
+            } catch {
+              preimage = null;
+            }
+          }
+
+          if (!preimage) {
+            sendJson(res, 404, { error: 'No matching preimage found in transaction' });
+            return;
+          }
+          const preimageTHex = Buffer.from(preimage).toString('hex');
+          if (resolvedTxId) {
+            try {
+              store.cacheClaimPreimage(resolvedTxId, hashLockHex.toLowerCase(), preimageTHex);
+            } catch {
+              // Cache failures must not break the stateless helper response.
+            }
+          }
+          sendJson(res, 200, { preimageTHex });
+          return;
+        }
+
         const rawHex =
           claimTxHex ??
           (claimTxId && opts.provider ? await opts.provider.getRawTransaction(claimTxId) : null);
@@ -785,18 +1180,92 @@ export async function startIndexerServer(
       }
 
       if (req.method === 'POST' && path === '/api/chain/broadcast') {
-        if (!opts.provider) {
+        if (chain !== 'kaspa' && !opts.provider) {
           sendJson(res, 503, { error: 'Chain provider not configured on this indexer' });
           return;
         }
         const raw = await readBody(req, 512 * 1024);
-        const { rawTxHex } = JSON.parse(raw.toString('utf8')) as { rawTxHex: string };
-        if (!rawTxHex) {
+        const parsed = JSON.parse(raw.toString('utf8')) as {
+          rawTxHex?: string;
+          transaction?: unknown;
+        };
+        if (chain === 'kaspa') {
+          if (!opts.kaspaClient) {
+            sendJson(res, 503, { error: 'Chain provider not configured on this indexer' });
+            return;
+          }
+          let payload = parsed.transaction;
+          if (payload === undefined && parsed.rawTxHex) {
+            try {
+              payload = JSON.parse(parsed.rawTxHex) as unknown;
+            } catch {
+              sendJson(res, 400, {
+                error: 'rawTxHex must be JSON-stringified SubmitTransactionRequest or KaspaTransaction',
+              });
+              return;
+            }
+          }
+          if (!payload || typeof payload !== 'object') {
+            sendJson(res, 400, { error: 'transaction or rawTxHex required' });
+            return;
+          }
+          const resubmit = await opts.kaspaClient.submitTransaction(
+            payload as Parameters<KaspaRestClient['submitTransaction']>[0],
+          );
+          if (!resubmit.transactionId) {
+            sendJson(res, 502, { error: 'Kaspa node did not return a transactionId' });
+            return;
+          }
+          sendJson(res, 200, { txid: resubmit.transactionId });
+          return;
+        }
+        if (!opts.provider) {
+          sendJson(res, 503, { error: 'Chain provider not configured on this indexer' });
+          return;
+        }
+        if (!parsed.rawTxHex) {
           sendJson(res, 400, { error: 'rawTxHex required' });
           return;
         }
-        const txid = await opts.provider.sendRawTransaction(rawTxHex);
+        const txid = await opts.provider.sendRawTransaction(parsed.rawTxHex);
         sendJson(res, 200, { txid });
+        return;
+      }
+
+      if (req.method === 'POST' && path === '/api/chain/fee-estimate') {
+        if (chain !== 'kaspa' || !opts.kaspaClient) {
+          sendJson(res, 503, { error: 'Kaspa chain provider not configured on this indexer' });
+          return;
+        }
+        const raw = await readBody(req, 256 * 1024);
+        let body: { transaction?: unknown } = {};
+        if (raw.length > 0) {
+          try {
+            body = JSON.parse(raw.toString('utf8')) as { transaction?: unknown };
+          } catch {
+            sendJson(res, 400, { error: 'Invalid JSON fee-estimate body' });
+            return;
+          }
+        }
+        if (body.transaction) {
+          const estimate = await opts.kaspaClient.estimateFeeForTransaction(
+            body.transaction as KaspaTransaction,
+          );
+          sendJson(res, 200, {
+            feeSompi: Number(estimate.feeSompi),
+            mass: estimate.mass,
+            feerate: estimate.feerate,
+          });
+          return;
+        }
+        const feeEstimate = await opts.kaspaClient.getFeeEstimate();
+        const feerate = Number(
+          feeEstimate.priorityBucket?.feerate ??
+            feeEstimate.normalBuckets?.[0]?.feerate ??
+            feeEstimate.lowBuckets?.[0]?.feerate ??
+            1,
+        );
+        sendJson(res, 200, { feerate: Number.isFinite(feerate) && feerate > 0 ? feerate : 1 });
         return;
       }
 
@@ -949,7 +1418,7 @@ export async function startIndexerServer(
         const raw = await readBody(req, 16 * 1024 * 1024);
         const body = JSON.parse(raw.toString('utf8')) as {
           signedListing: SignedListing;
-          anchorTxHex: string;
+          anchorTxHex?: string;
           anchorTxId?: string;
         };
 
@@ -1203,76 +1672,159 @@ export async function startIndexerServer(
           }
         }
 
-        // Verify BCH OP_RETURN HWK1 anchor & storefront fee output
+        // Verify BCH OP_RETURN HWK1 anchor & storefront fee output, or the Kaspa anchor txid.
         const listingSha256 = sha256Hex(canonicalJson(signedListing));
-        if (!anchorTxHex) {
-          sendJson(res, 400, { error: 'anchorTxHex is required' });
-          return;
-        }
-        let parsedAnchor: ReturnType<typeof parseAnchorTxHex>;
-        try {
-          parsedAnchor = parseAnchorTxHex(anchorTxHex, opts.network);
-        } catch (err) {
-          sendJson(res, 400, {
-            error: `Invalid anchorTxHex: ${err instanceof Error ? err.message : String(err)}`,
-          });
-          return;
-        }
-        const matchingAnchor = parsedAnchor.anchors.find(
-          (a) => a.listingSha256Hex === listingSha256,
-        );
-        if (!matchingAnchor) {
-          sendJson(res, 400, {
-            error: 'Transaction does not contain a matching HWK1 OP_RETURN anchor for this listing',
-          });
-          return;
-        }
 
-        const txid =
-          body.anchorTxId ??
-          createHash('sha256')
-            .update(createHash('sha256').update(Buffer.from(anchorTxHex, 'hex')).digest())
-            .digest()
-            .reverse()
-            .toString('hex');
+        let txid: string;
+        let feePaidSats = 0;
 
-        // When a chain provider is configured, prove the anchor actually exists on-chain or in
-        // the mempool. If not, try broadcasting the signed transaction first so a legitimate
-        // listing whose anchor has not been relayed yet still succeeds.
-        if (opts.provider) {
-          let anchorVerified = false;
-          try {
-            anchorVerified = Boolean(await opts.provider.getRawTransaction(txid));
-          } catch {
-            anchorVerified = false;
+        if (chain === 'kaspa') {
+          const suppliedAnchorTxId =
+            typeof body.anchorTxId === 'string' ? body.anchorTxId.trim().toLowerCase() : '';
+          const hasSuppliedTxId = /^[0-9a-f]{64}$/.test(suppliedAnchorTxId);
+
+          if (opts.policy === 'fee' && !hasSuppliedTxId) {
+            sendJson(res, 400, {
+              error: 'Kaspa fee listings require a valid 64-char hex anchorTxId',
+            });
+            return;
           }
-          if (!anchorVerified) {
+          if (!hasSuppliedTxId && opts.policy !== 'free') {
+            sendJson(res, 400, {
+              error: 'anchorTxId must be a 64-char hex Kaspa transaction id',
+            });
+            return;
+          }
+
+          if (hasSuppliedTxId) {
+            txid = suppliedAnchorTxId;
+            if (opts.kaspaClient) {
+              let anchorTx: Awaited<ReturnType<KaspaRestClient['getTransaction']>>;
+              try {
+                anchorTx = await opts.kaspaClient.getTransaction(txid);
+              } catch {
+                sendJson(res, 400, {
+                  error: 'anchorTxId does not exist on the configured Kaspa network',
+                });
+                return;
+              }
+              if (opts.policy === 'fee' && opts.feeAddress && opts.minFeeSats > 0) {
+                let expectedFeeScript: string | null = null;
+                try {
+                  expectedFeeScript = kaspaAddressToScriptPublicKey(
+                    opts.feeAddress,
+                  ).scriptHex.toLowerCase();
+                } catch {
+                  expectedFeeScript = null;
+                }
+                const feeAddress = opts.feeAddress.trim().toLowerCase();
+                feePaidSats = (anchorTx.outputs ?? [])
+                  .filter((output) => {
+                    const address =
+                      typeof output.script_public_key_address === 'string'
+                        ? output.script_public_key_address.trim().toLowerCase()
+                        : null;
+                    const script =
+                      typeof output.script_public_key === 'string'
+                        ? output.script_public_key.replace(/^0x/i, '').trim().toLowerCase()
+                        : null;
+                    return (
+                      address === feeAddress ||
+                      (expectedFeeScript !== null && script === expectedFeeScript)
+                    );
+                  })
+                  .reduce((sum, output) => sum + Number(output.amount ?? 0), 0);
+                if (!existing && feePaidSats < opts.minFeeSats) {
+                  sendJson(res, 402, {
+                    error: `Storefront submission fee required: pay >= ${opts.minFeeSats} sompi to ${opts.feeAddress} (got ${feePaidSats})`,
+                  });
+                  return;
+                }
+              }
+            }
+
+            // A given on-chain Kaspa anchor may only back one listing (revisions reuse it).
+            const anchorOwner = store.getListingByAnchorTxId(txid);
+            if (anchorOwner && anchorOwner.listingId !== signedListing.body.listingId) {
+              sendJson(res, 409, {
+                error: 'anchorTxId has already been used by another listing',
+              });
+              return;
+            }
+          } else {
+            // Free Kaspa listings are anchored by their creator's ML-DSA-65 signature.
+            // Derive a deterministic synthetic anchor id so revisions stay stable.
+            txid = `kaspa-free-${listingSha256.slice(0, 32)}`;
+          }
+        } else {
+          if (!anchorTxHex) {
+            sendJson(res, 400, { error: 'anchorTxHex is required' });
+            return;
+          }
+          let parsedAnchor: ReturnType<typeof parseAnchorTxHex>;
+          try {
+            parsedAnchor = parseAnchorTxHex(anchorTxHex, bchNetwork);
+          } catch (err) {
+            sendJson(res, 400, {
+              error: `Invalid anchorTxHex: ${err instanceof Error ? err.message : String(err)}`,
+            });
+            return;
+          }
+          const matchingAnchor = parsedAnchor.anchors.find(
+            (a) => a.listingSha256Hex === listingSha256,
+          );
+          if (!matchingAnchor) {
+            sendJson(res, 400, {
+              error: 'Transaction does not contain a matching HWK1 OP_RETURN anchor for this listing',
+            });
+            return;
+          }
+
+          txid =
+            body.anchorTxId ??
+            createHash('sha256')
+              .update(createHash('sha256').update(Buffer.from(anchorTxHex, 'hex')).digest())
+              .digest()
+              .reverse()
+              .toString('hex');
+
+          // When a chain provider is configured, prove the anchor actually exists on-chain or in
+          // the mempool. If not, try broadcasting the signed transaction first so a legitimate
+          // listing whose anchor has not been relayed yet still succeeds.
+          if (opts.provider) {
+            let anchorVerified = false;
             try {
-              await opts.provider.sendRawTransaction(anchorTxHex);
-              anchorVerified = true;
+              anchorVerified = Boolean(await opts.provider.getRawTransaction(txid));
             } catch {
               anchorVerified = false;
             }
+            if (!anchorVerified) {
+              try {
+                await opts.provider.sendRawTransaction(anchorTxHex);
+                anchorVerified = true;
+              } catch {
+                anchorVerified = false;
+              }
+            }
+            if (!anchorVerified) {
+              sendJson(res, 400, {
+                error: 'Anchor transaction is not valid or could not be verified/broadcast on-chain',
+              });
+              return;
+            }
           }
-          if (!anchorVerified) {
-            sendJson(res, 400, {
-              error: 'Anchor transaction is not valid or could not be verified/broadcast on-chain',
-            });
-            return;
-          }
-        }
 
-        let feePaidSats = 0;
-        if (opts.policy === 'fee' && opts.feeAddress && opts.minFeeSats > 0) {
-          feePaidSats = parsedAnchor.payments
-            .filter((o) => o.address === opts.feeAddress)
-            .reduce((sum, o) => sum + Number(o.amountSats), 0);
+          if (opts.policy === 'fee' && opts.feeAddress && opts.minFeeSats > 0) {
+            feePaidSats = parsedAnchor.payments
+              .filter((o) => o.address === opts.feeAddress)
+              .reduce((sum, o) => sum + Number(o.amountSats), 0);
 
-          if (!existing && feePaidSats < opts.minFeeSats) {
-            sendJson(res, 402, {
-              error: `Storefront submission fee required: pay >= ${opts.minFeeSats} sats to ${opts.feeAddress} (got ${feePaidSats})`,
-            });
-            return;
+            if (!existing && feePaidSats < opts.minFeeSats) {
+              sendJson(res, 402, {
+                error: `Storefront submission fee required: pay >= ${opts.minFeeSats} sats to ${opts.feeAddress} (got ${feePaidSats})`,
+              });
+              return;
+            }
           }
         }
 
@@ -1729,10 +2281,13 @@ export async function startIndexerServer(
             typeof profileBody.tipAddress !== 'string' ||
             profileBody.tipAddress.trim().length === 0 ||
             profileBody.tipAddress.trim().length > 120 ||
-            !isValidCashAddress(profileBody.tipAddress)
+            !isValidTipAddress(profileBody.tipAddress)
           ) {
             sendJson(res, 400, {
-              error: 'profile.body.tipAddress must be null or a valid BCH CashAddress',
+              error:
+                chain === 'kaspa'
+                  ? `profile.body.tipAddress must be null or a valid ${kaspaNetwork} Kaspa address`
+                  : 'profile.body.tipAddress must be null or a valid BCH CashAddress',
             });
             return;
           }
@@ -2085,7 +2640,7 @@ export async function startIndexerServer(
         const purchaseMode = requestedMode ?? 'manual';
         if (purchaseMode === 'instant' && (!sellerOnline || presence?.mode !== 'instant')) {
           sendJson(res, 409, {
-            error: 'Instant fulfilment is no longer available. Retry in Manual mode; no BCH was sent.',
+            error: `Instant fulfilment is no longer available. Retry in Manual mode; no ${chain === 'kaspa' ? 'KAS' : 'BCH'} was sent.`,
           });
           return;
         }
@@ -2297,12 +2852,16 @@ export async function startIndexerServer(
             return;
           }
         }
+        const expectedInstantTimeout = getInstantRefundTimeoutBlocks(chain);
         if (
           existing.purchaseMode === 'instant' &&
-          body.refundTimeoutBlocks !== INSTANT_REFUND_TIMEOUT_BLOCKS
+          body.refundTimeoutBlocks !== expectedInstantTimeout
         ) {
           sendJson(res, 400, {
-            error: `Instant purchases require a ${INSTANT_REFUND_TIMEOUT_BLOCKS}-block refund timeout`,
+            error:
+              chain === 'kaspa'
+                ? `Instant purchases require a ${expectedInstantTimeout}-DAA refund timeout`
+                : `Instant purchases require a ${expectedInstantTimeout}-block refund timeout`,
           });
           return;
         }
@@ -2375,7 +2934,10 @@ export async function startIndexerServer(
         }
         const { statusNote, creatorPublicKeyHex, signatureHex, timestampMs } = waitBody;
         const effectiveNote =
-          statusNote ?? 'Waiting for 1 BCH block confirmation before seller claims escrow…';
+          statusNote ??
+          (chain === 'kaspa'
+            ? 'Waiting for Kaspa confirmation before seller claims escrow…'
+            : 'Waiting for 1 BCH block confirmation before seller claims escrow…');
         const timestamp = Number(timestampMs);
         if (
           !creatorPublicKeyHex ||
@@ -2474,12 +3036,43 @@ export async function startIndexerServer(
           sendJson(res, 400, { error: 'claimTxId and claimTxHex required' });
           return;
         }
-        const preimage = extractPreimageFromClaimTx(parsed.claimTxHex, existing.hashLockHex);
+        let preimage: Uint8Array | null = null;
+        if (chain === 'kaspa') {
+          const trimmed = parsed.claimTxHex.trim();
+          try {
+            if (trimmed.startsWith('{')) {
+              const tx = JSON.parse(trimmed) as {
+                inputs?: Array<{ signature_script?: string; signatureScript?: string }>;
+              };
+              preimage = extractPreimageFromKaspaTx(tx, existing.hashLockHex);
+            }
+            if (!preimage) {
+              preimage = extractPreimageFromKaspaSignatureScript(trimmed, existing.hashLockHex);
+            }
+          } catch {
+            preimage = null;
+          }
+        } else {
+          preimage = extractPreimageFromClaimTx(parsed.claimTxHex, existing.hashLockHex);
+        }
         if (!preimage) {
           sendJson(res, 400, {
             error: 'claimTxHex does not reveal preimage matching request hashLock',
           });
           return;
+        }
+        // Persist the revealed preimage permanently: Kaspa nodes prune txs after ~30 hours,
+        // so the chain helper must be able to serve it long after the fact.
+        if (chain === 'kaspa') {
+          try {
+            store.cacheClaimPreimage(
+              parsed.claimTxId,
+              existing.hashLockHex.toLowerCase(),
+              Buffer.from(preimage).toString('hex'),
+            );
+          } catch {
+            // Never fail a valid claim because of a cache write.
+          }
         }
         const updated = store.markRequestClaimed(requestId, parsed.claimTxId, parsed.claimTxHex);
         if (!updated) {
@@ -2566,23 +3159,33 @@ export async function startIndexerServer(
           return;
         }
 
-        // Verify the buyer's compact ECDSA proof-of-purchase signature over the same
-        // canonical payload produced by apps/web `signProofOfPurchaseMessage`.
+        // Verify the buyer's proof-of-purchase signature over the same canonical payload
+        // produced by apps/web `signProofOfPurchaseMessage` (ECDSA for 33-byte pubkeys,
+        // or BIP-340 Schnorr for 32-byte x-only Kaspa pubkeys).
         const proofPayload = `${report.listingId}|${report.escrowTxId}|${report.escrowVout}|${report.reason}|${report.details}|${report.createdAt}`;
         let buyerSignatureValid = false;
-        if (
-          /^[0-9a-f]{128}$/i.test(report.buyerSignatureHex) &&
-          /^[0-9a-f]{66}$/i.test(report.buyerBchPubkeyHex)
-        ) {
-          try {
-            const digest = createHash('sha256').update(proofPayload, 'utf8').digest();
-            buyerSignatureValid = secp256k1.verify(
-              Buffer.from(report.buyerSignatureHex, 'hex'),
-              digest,
-              Buffer.from(report.buyerBchPubkeyHex, 'hex'),
-            );
-          } catch {
-            buyerSignatureValid = false;
+        if (/^[0-9a-f]{128}$/i.test(report.buyerSignatureHex)) {
+          const digest = createHash('sha256').update(proofPayload, 'utf8').digest();
+          if (/^[0-9a-f]{66}$/i.test(report.buyerBchPubkeyHex)) {
+            try {
+              buyerSignatureValid = secp256k1.verify(
+                Buffer.from(report.buyerSignatureHex, 'hex'),
+                digest,
+                Buffer.from(report.buyerBchPubkeyHex, 'hex'),
+              );
+            } catch {
+              buyerSignatureValid = false;
+            }
+          } else if (chain === 'kaspa' && /^[0-9a-f]{64}$/i.test(report.buyerBchPubkeyHex)) {
+            try {
+              buyerSignatureValid = schnorr.verify(
+                Buffer.from(report.buyerSignatureHex, 'hex'),
+                digest,
+                Buffer.from(report.buyerBchPubkeyHex, 'hex'),
+              );
+            } catch {
+              buyerSignatureValid = false;
+            }
           }
         }
         if (!buyerSignatureValid) {
@@ -2591,7 +3194,21 @@ export async function startIndexerServer(
         }
 
         // When a chain provider is available, reject reports for escrows that do not exist.
-        if (opts.provider) {
+        if (chain === 'kaspa' && opts.kaspaClient) {
+          let escrowExists = false;
+          try {
+            const escrowTx = await opts.kaspaClient.getTransaction(report.escrowTxId);
+            escrowExists = Boolean(escrowTx?.transaction_id);
+          } catch {
+            escrowExists = false;
+          }
+          if (!escrowExists) {
+            sendJson(res, 400, {
+              error: 'escrowTxId does not exist on the configured Kaspa network',
+            });
+            return;
+          }
+        } else if (opts.provider) {
           let escrowExists = false;
           try {
             escrowExists = Boolean(await opts.provider.getRawTransaction(report.escrowTxId));
@@ -2672,13 +3289,31 @@ export async function startIndexerServer(
             return;
           }
           try {
-            deriveHashLockEscrowAddress({
-              buyerPubkeyHex: report.buyerBchPubkeyHex,
-              sellerPubkeyHex: offer.body.sellerBchPubkeyHex,
-              hashLockHex: offer.body.hashLockHex,
-              refundTimeoutBlocks: offer.body.refundTimeoutBlocks,
-              network: opts.network,
-            });
+            if (chain === 'kaspa') {
+              const buyerXOnly =
+                report.buyerBchPubkeyHex.length === 66
+                  ? report.buyerBchPubkeyHex.slice(2)
+                  : report.buyerBchPubkeyHex;
+              const sellerXOnly =
+                offer.body.sellerBchPubkeyHex.length === 66
+                  ? offer.body.sellerBchPubkeyHex.slice(2)
+                  : offer.body.sellerBchPubkeyHex;
+              deriveKaspaEscrowAddress({
+                buyerPubkeyHex: buyerXOnly,
+                sellerPubkeyHex: sellerXOnly,
+                hashLockHex: offer.body.hashLockHex,
+                refundTimeoutDaaScores: offer.body.refundTimeoutBlocks,
+                network: kaspaNetwork,
+              });
+            } else {
+              deriveHashLockEscrowAddress({
+                buyerPubkeyHex: report.buyerBchPubkeyHex,
+                sellerPubkeyHex: offer.body.sellerBchPubkeyHex,
+                hashLockHex: offer.body.hashLockHex,
+                refundTimeoutBlocks: offer.body.refundTimeoutBlocks,
+                network: bchNetwork,
+              });
+            }
           } catch (err) {
             sendJson(res, 400, {
               error: `Invalid escrow parameters in defect report: ${err instanceof Error ? err.message : String(err)}`,

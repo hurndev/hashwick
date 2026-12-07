@@ -1,16 +1,39 @@
 import { resolve } from 'node:path';
 import { ElectrumNetworkProvider } from 'cashscript';
+import { KaspaRestClient, type KaspaNetwork } from '@hashwick/contracts';
+import type { HashwickChain, HashwickNetwork } from '@hashwick/protocol';
 import { startIndexerServer } from './server.js';
 
 const port = Number(process.env.HASHWICK_INDEXER_PORT ?? 4787);
 const host = process.env.HASHWICK_HOST ?? '127.0.0.1';
 const dataDir = resolve(process.env.HASHWICK_DATA_DIR ?? './data/indexer');
-const network = (process.env.HASHWICK_NETWORK as 'chipnet' | 'mainnet') ?? 'chipnet';
+
+const chain: HashwickChain = process.env.HASHWICK_CHAIN === 'kaspa' ? 'kaspa' : 'bch';
+const network: HashwickNetwork =
+  chain === 'kaspa'
+    ? process.env.HASHWICK_NETWORK === 'mainnet'
+      ? 'mainnet'
+      : 'testnet-10'
+    : process.env.HASHWICK_NETWORK === 'mainnet'
+      ? 'mainnet'
+      : 'chipnet';
+
 const electrumHost = process.env.HASHWICK_ELECTRUM_HOST?.trim();
-const provider = new ElectrumNetworkProvider(
-  network,
-  electrumHost ? { hostname: electrumHost } : {},
-);
+const provider =
+  chain === 'kaspa'
+    ? undefined
+    : new ElectrumNetworkProvider(
+        network as 'chipnet' | 'mainnet',
+        electrumHost ? { hostname: electrumHost } : {},
+      );
+// Kaspa storefronts use the public REST API; never instantiate a BCH Electrum provider for Kaspa.
+const kaspaClient =
+  chain === 'kaspa'
+    ? new KaspaRestClient({
+        network: network as KaspaNetwork,
+        baseUrl: process.env.HASHWICK_KASPA_API_URL?.trim() || undefined,
+      })
+    : undefined;
 
 const adminTokenEnv = process.env.HASHWICK_ADMIN_TOKEN;
 const INSECURE_ADMIN_TOKENS = new Set([
@@ -42,20 +65,38 @@ const blobUploadRatePerMinute = Number(
   process.env.HASHWICK_BLOB_UPLOAD_RATE_PER_MINUTE ?? 2400,
 );
 
+const feePolicyEnv = process.env.HASHWICK_FEE_POLICY as
+  | 'fee'
+  | 'free'
+  | 'burn'
+  | undefined;
+const policy: 'fee' | 'free' | 'burn' =
+  feePolicyEnv ??
+  (chain === 'kaspa'
+    ? process.env.HASHWICK_FEE_ADDRESS
+      ? 'fee'
+      : 'free'
+    : 'fee');
+const feeAddress =
+  chain === 'kaspa'
+    ? (process.env.HASHWICK_FEE_ADDRESS ?? null)
+    : (process.env.HASHWICK_FEE_ADDRESS ??
+      'bchtest:qres82q8hjp9z5a4dcggnl5xh7q5mqhh6sdq8nwsj3');
+
 const running = await startIndexerServer(
   {
     dbPath: resolve(dataDir, 'indexer.sqlite'),
     blobDir: resolve(dataDir, 'blobs'),
+    chain,
     network,
     name: process.env.HASHWICK_STOREFRONT_NAME ?? 'Hashwick',
-    policy: (process.env.HASHWICK_FEE_POLICY as 'fee' | 'free' | 'burn') ?? 'fee',
-    feeAddress:
-      process.env.HASHWICK_FEE_ADDRESS ??
-      'bchtest:qres82q8hjp9z5a4dcggnl5xh7q5mqhh6sdq8nwsj3',
+    policy,
+    feeAddress,
     minFeeSats: Number(process.env.HASHWICK_MIN_FEE_SATS ?? 250_000),
     approvalRequired: process.env.HASHWICK_APPROVAL_REQUIRED === 'true',
     adminToken,
-    provider,
+    ...(provider ? { provider } : {}),
+    ...(kaspaClient ? { kaspaClient } : {}),
     host,
     ...(Number.isFinite(maxUploadBytes) && maxUploadBytes > 0 ? { maxUploadBytes } : {}),
     ...(Number.isFinite(maxTotalBlobBytes) && maxTotalBlobBytes > 0
@@ -71,4 +112,6 @@ const running = await startIndexerServer(
   port,
 );
 
-console.log(`Hashwick Indexer (${network}) running at ${running.baseUrl} (bound ${host}:${running.port})`);
+console.log(
+  `Hashwick Indexer (${chain}/${network}) running at ${running.baseUrl} (bound ${host}:${running.port})`,
+);

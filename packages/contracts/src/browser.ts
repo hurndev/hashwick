@@ -1,4 +1,6 @@
 import {
+  base58ToBin,
+  binToBase58,
   binToHex,
   CashAddressNetworkPrefix,
   cashAddressToLockingBytecode,
@@ -26,6 +28,13 @@ import {
 } from '@bitauth/libauth';
 
 import artifactJson from './artifacts/HashLockEscrow.json' with { type: 'json' };
+import {
+  encodeKaspaAddress,
+  kaspaKeypairFromPrivateKey,
+  kaspaPrivateKeyToXOnlyPublicKey,
+  normalizeKaspaPrivateKey,
+  type KaspaNetwork,
+} from './kaspa.js';
 
 /** Exact CashScript source embedded in the compiled HashLockEscrow.json artifact. */
 export const HASH_LOCK_ESCROW_SOURCE: string = artifactJson.source;
@@ -246,6 +255,10 @@ export interface DerivedSellerSeedMaterial {
   mlkemSeedHex: string;
   escrowClaimPrivateKeyHex: string;
   escrowClaimPublicKeyHex: string;
+  /** 32-byte secp256k1 private key for the seller's Kaspa (BIP-340 Schnorr) escrow claim. */
+  kaspaClaimPrivateKeyHex: string;
+  /** 32-byte x-only BIP-340 Schnorr public key matching `kaspaClaimPrivateKeyHex`. */
+  kaspaClaimPublicKeyHex: string;
 }
 
 const SELLER_SEED_DOMAIN = 'hashwick:seller-seed:v1\n';
@@ -253,6 +266,7 @@ const SELLER_MLDSA_DOMAIN = 'hashwick:seller-mldsa:v1\n';
 const SELLER_MLKEM_D_DOMAIN = 'hashwick:seller-mlkem-d:v1\n';
 const SELLER_MLKEM_Z_DOMAIN = 'hashwick:seller-mlkem-z:v1\n';
 const SELLER_BCH_CLAIM_DOMAIN = 'hashwick:seller-bch-claim:v1\n';
+const SELLER_KASPA_CLAIM_DOMAIN = 'hashwick:seller-kaspa-claim:v1\n';
 const INVALID_RECOVERY_PHRASE =
   'Invalid recovery phrase. Check word spelling and order.';
 
@@ -322,8 +336,12 @@ export function deriveSellerSeedMaterialFromPhrase(
   const escrowClaimPrivateKey = sha256.hash(
     concatBytes(utf8Bytes(SELLER_BCH_CLAIM_DOMAIN), sellerMasterSeed),
   );
+  const kaspaClaimPrivateKey = normalizeKaspaPrivateKey(
+    sha256.hash(concatBytes(utf8Bytes(SELLER_KASPA_CLAIM_DOMAIN), sellerMasterSeed)),
+  );
 
   const escrowClaimPrivateKeyHex = binToHex(escrowClaimPrivateKey);
+  const kaspaClaimPrivateKeyHex = binToHex(kaspaClaimPrivateKey);
   return {
     normalizedPhrase,
     sellerMasterSeedHex: binToHex(sellerMasterSeed),
@@ -331,6 +349,10 @@ export function deriveSellerSeedMaterialFromPhrase(
     mlkemSeedHex: binToHex(concatBytes(mlkemSeedD, mlkemSeedZ)),
     escrowClaimPrivateKeyHex,
     escrowClaimPublicKeyHex: derivePubkeyHex(escrowClaimPrivateKeyHex),
+    kaspaClaimPrivateKeyHex,
+    kaspaClaimPublicKeyHex: binToHex(
+      kaspaPrivateKeyToXOnlyPublicKey(kaspaClaimPrivateKey),
+    ),
   };
 }
 
@@ -360,11 +382,40 @@ export function derivePerOfferSellerKeypairBrowser(
   return { privateKeyHex, publicKeyHex, p2pkhAddress };
 }
 
-/** Return true if `value` is a valid BIP32 extended public key (`xpub...` or `tpub...`). */
+const KASPA_KPUB_VERSION = Uint8Array.of(0x03, 0x8f, 0x33, 0x2e); // Kaspa mainnet kpub
+const KASPA_KTUB_VERSION = Uint8Array.of(0x03, 0x90, 0xa2, 0x41); // Kaspa testnet ktub
+const BITCOIN_XPUB_VERSION = Uint8Array.of(0x04, 0x88, 0xb2, 0x1e); // BIP32 xpub
+const BITCOIN_TPUB_VERSION = Uint8Array.of(0x04, 0x35, 0x87, 0xcf); // BIP32 tpub
+
+/**
+ * Normalize Kaspa BIP32 extended public keys (`kpub...` / `ktub...`) to standard `xpub...` /
+ * `tpub...` after verifying the Base58Check checksum so libauth's BIP32 decoder handles them.
+ */
+function normalizeExtendedPublicKey(raw: string): string {
+  const trimmed = raw.trim();
+  if (!/^(?:kpub|ktub)/i.test(trimmed)) return trimmed;
+  const decoded = base58ToBin(trimmed);
+  if (typeof decoded === 'string' || decoded.length !== 82) return trimmed;
+  const payload = decoded.subarray(0, 78);
+  const checksum = decoded.subarray(78, 82);
+  const expected = hash256(payload).subarray(0, 4);
+  for (let i = 0; i < 4; i++) {
+    if (checksum[i] !== expected[i]) return trimmed;
+  }
+  const isKpub = KASPA_KPUB_VERSION.every((b, i) => payload[i] === b);
+  const isKtub = KASPA_KTUB_VERSION.every((b, i) => payload[i] === b);
+  if (!isKpub && !isKtub) return trimmed;
+  const rewritten = new Uint8Array(78);
+  rewritten.set(isKpub ? BITCOIN_XPUB_VERSION : BITCOIN_TPUB_VERSION, 0);
+  rewritten.set(payload.subarray(4), 4);
+  return binToBase58(concatBytes(rewritten, hash256(rewritten).subarray(0, 4)));
+}
+
+/** Return true if `value` is a valid BIP32 extended public key (`xpub`/`tpub`/`kpub`/`ktub`). */
 export function isValidHdXpub(value: string): boolean {
   const trimmed = value.trim();
   if (!trimmed) return false;
-  const decoded = decodeHdPublicKey(trimmed);
+  const decoded = decodeHdPublicKey(normalizeExtendedPublicKey(trimmed));
   return typeof decoded !== 'string';
 }
 
@@ -384,7 +435,7 @@ export function derivePayoutAddressFromXpub(
   if (!Number.isInteger(index) || index < 0 || index >= 0x80000000) {
     throw new Error(`Invalid non-hardened HD child index: ${index}`);
   }
-  const decoded = decodeHdPublicKey(xpub.trim());
+  const decoded = decodeHdPublicKey(normalizeExtendedPublicKey(xpub));
   if (typeof decoded === 'string') {
     throw new Error(`Invalid BIP32 extended public key: ${decoded}`);
   }
@@ -398,6 +449,61 @@ export function derivePayoutAddressFromXpub(
     throw new Error(`Failed to derive payout child 0/${index}: ${child}`);
   }
   return pubkeyToCashAddress(child.publicKey, network);
+}
+
+/**
+ * Derive a unique per-offer Kaspa BIP-340 Schnorr keypair from the seller's root Kaspa claim secret.
+ */
+export function derivePerOfferKaspaSellerKeypair(
+  rootSecretHex: string,
+  offerId: string,
+  network: KaspaNetwork = 'testnet-10',
+): { privateKeyHex: string; publicKeyHex: string; address: string } {
+  const domain = new TextEncoder().encode('hashwick:kaspa:seller-offer:v1');
+  const rootBytes = hexToBin(rootSecretHex);
+  if (rootBytes.length !== 32) {
+    throw new Error(`Expected 32-byte root secret, got ${rootBytes.length}`);
+  }
+  const offerBytes = new TextEncoder().encode(offerId);
+  const digest = sha256.hash(concatBytes(domain, rootBytes, offerBytes));
+  const scalar = (BigInt(`0x${binToHex(digest)}`) % (SECP256K1_N - 1n)) + 1n;
+  const privateKeyHex = scalar.toString(16).padStart(64, '0');
+  const kp = kaspaKeypairFromPrivateKey(privateKeyHex, network);
+  return {
+    privateKeyHex: kp.privateKeyHex,
+    publicKeyHex: kp.publicKeyHex,
+    address: kp.address,
+  };
+}
+
+/**
+ * Derive a fresh watch-only Kaspa P2PK (Schnorr x-only) receive address at index `index` from a
+ * BIP32 extended public key (`kpub`/`ktub`/`xpub`/`tpub`).
+ */
+export function deriveKaspaPayoutAddressFromXpub(
+  xpub: string,
+  index: number,
+  network: KaspaNetwork = 'testnet-10',
+): string {
+  if (!Number.isInteger(index) || index < 0 || index >= 0x80000000) {
+    throw new Error(`Invalid non-hardened HD child index: ${index}`);
+  }
+  const decoded = decodeHdPublicKey(normalizeExtendedPublicKey(xpub));
+  if (typeof decoded === 'string') {
+    throw new Error(`Invalid BIP32 extended public key: ${decoded}`);
+  }
+  const externalChain =
+    decoded.node.depth >= 4 ? decoded.node : deriveHdPublicNodeChild(decoded.node, 0);
+  if (typeof externalChain === 'string') {
+    throw new Error(`Failed to derive external receive chain (0): ${externalChain}`);
+  }
+  const child = deriveHdPublicNodeChild(externalChain, index);
+  if (typeof child === 'string') {
+    throw new Error(`Failed to derive payout child 0/${index}: ${child}`);
+  }
+  // Strip 0x02/0x03 parity byte from 33-byte compressed BIP32 pubkey → 32-byte x-only Schnorr pubkey.
+  const xOnlyPubkey = child.publicKey.slice(1);
+  return encodeKaspaAddress(network, 0, xOnlyPubkey);
 }
 
 /** Extract all pushed data chunks from a raw Bitcoin Cash scriptSig (browser-safe). */
@@ -1145,3 +1251,7 @@ export function verifyAndDecodeUnsignedWcTx(
     verifiedContract,
   };
 }
+
+// Re-export the browser-safe Kaspa modules from the browser entrypoint as well.
+export * from './kaspa.js';
+export * from './kaspaRest.js';

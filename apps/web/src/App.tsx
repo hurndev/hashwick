@@ -11,16 +11,18 @@ import {
   Wallet,
 } from 'lucide-react';
 import { LISTING_CATEGORIES, Listing, STOREFRONT_INFO } from './data/catalog';
-import { estimateUsdFromBch, formatRefundWindow } from './lib/format';
+import { computeLiveUsdEstimate, formatRefundWindow } from './lib/format';
 import { isOpenBuyerSwap, isSellerPendingRequest } from './lib/requestStatus';
 import { loadBuyerVault, type StoredBuyerSwap } from './lib/buyerVault';
 import { loadSellerVault } from './lib/sellerVault';
 import {
   fetchChainStatus,
+  fetchFiatRatesLive,
   fetchIndexerInfoLive,
   fetchLiveListings,
   fetchLiveRequests,
   fetchLiveWalletStatus,
+  getCachedUsdPerCoin,
   mapRemoteRowToListing,
   type LiveChainStatus,
   type LiveIndexerInfo,
@@ -32,6 +34,14 @@ import {
   bchWalletConnector,
   type ConnectedWalletState,
 } from './lib/walletConnector';
+import { kaspaWalletConnector } from './lib/kaspaWalletConnector';
+import {
+  getActiveChain,
+  getActiveNetwork,
+  setActiveChain,
+  type HashwickChain,
+  type HashwickNetwork,
+} from './lib/chainConfig';
 import { HashwickLogo, HashwickMark } from './components/Logo';
 import { CatalogPage } from './components/CatalogPage';
 import { AboutPage } from './components/AboutPage';
@@ -113,7 +123,8 @@ function buildHashUrl(route: AppRoute): string {
 }
 
 function buildFallbackListingFromSwap(swap: StoredBuyerSwap): Listing {
-  const refundLabel = formatRefundWindow(swap.refundTimeoutBlocks);
+  const chain = getActiveChain();
+  const refundLabel = formatRefundWindow(swap.refundTimeoutBlocks, chain);
   return {
     id: swap.listingId,
     title: swap.listingTitle,
@@ -125,7 +136,7 @@ function buildFallbackListingFromSwap(swap: StoredBuyerSwap): Listing {
     creatorId: 'hwk1recovered',
     verifiedDomain: null,
     priceBch: swap.priceBch,
-    priceUsd: estimateUsdFromBch(swap.priceBch),
+    priceUsd: computeLiveUsdEstimate(swap.priceBch, getCachedUsdPerCoin(chain)),
     fileSize: swap.fileSize,
     formatSummary: swap.formatSummary,
     fulfillment: {
@@ -135,10 +146,19 @@ function buildFallbackListingFromSwap(swap: StoredBuyerSwap): Listing {
         swap.fulfillmentKind === 'manual'
           ? 'Manual delivery'
           : swap.fulfillmentKind === 'instant'
-            ? 'Instant delivery (~5 seconds)'
-            : 'Automated delivery (~10 min)',
-      explanation: `Recovered from browser buyer vault. Unilateral refund after ${refundLabel} (${swap.refundTimeoutBlocks} blocks).`,
-      typicalWait: swap.fulfillmentKind === 'instant' ? '~5 seconds' : '~10 minutes',
+            ? chain === 'kaspa'
+              ? 'Instant delivery (~10 seconds)'
+              : 'Instant delivery (~5 seconds)'
+            : chain === 'kaspa'
+              ? 'Automated delivery (~10s)'
+              : 'Automated delivery (~10 min)',
+      explanation: `Recovered from browser buyer vault. Unilateral refund after ${refundLabel}.`,
+      typicalWait:
+        swap.fulfillmentKind === 'instant'
+          ? chain === 'kaspa'
+            ? '~10 seconds'
+            : '~5 seconds'
+          : '~10 minutes',
       refundAfterLabel: refundLabel,
       refundTimeoutBlocks: swap.refundTimeoutBlocks,
       usesServer: swap.fulfillmentKind !== 'manual',
@@ -182,7 +202,9 @@ export const App: React.FC = () => {
   const [chainStatus, setChainStatus] = useState<LiveChainStatus | null>(null);
   const [indexerInfo, setIndexerInfo] = useState<LiveIndexerInfo | null>(null);
   const [connectedWallet, setConnectedWallet] = useState<ConnectedWalletState | null>(() =>
-    bchWalletConnector.getState(),
+    getActiveChain() === 'kaspa'
+      ? kaspaWalletConnector.getState()
+      : bchWalletConnector.getState(),
   );
   const [walletModalOpen, setWalletModalOpen] = useState(false);
   const [liveListings, setLiveListings] = useState<Listing[] | null>(null);
@@ -196,13 +218,29 @@ export const App: React.FC = () => {
     setBuyerVault(loadBuyerVault());
   }, []);
 
-  const activeNetwork = chainStatus?.network ?? indexerInfo?.network ?? walletStatus?.network ?? 'chipnet';
+  const activeChain: HashwickChain =
+    indexerInfo?.chain ?? chainStatus?.chain ?? getActiveChain();
+  const activeNetwork: HashwickNetwork =
+    chainStatus?.network ?? indexerInfo?.network ?? walletStatus?.network ?? getActiveNetwork();
 
   useEffect(() => {
+    setActiveChain(activeChain, activeNetwork);
+  }, [activeChain, activeNetwork]);
+
+  useEffect(() => {
+    if (activeChain === 'kaspa') {
+      const unsub = kaspaWalletConnector.subscribe(setConnectedWallet);
+      void kaspaWalletConnector.tryRestoreSession(
+        activeNetwork === 'mainnet' ? 'mainnet' : 'testnet-10',
+      );
+      return unsub;
+    }
     const unsub = bchWalletConnector.subscribe(setConnectedWallet);
-    void bchWalletConnector.tryRestoreSession(activeNetwork);
+    void bchWalletConnector.tryRestoreSession(
+      activeNetwork === 'mainnet' ? 'mainnet' : 'chipnet',
+    );
     return unsub;
-  }, [activeNetwork]);
+  }, [activeChain, activeNetwork]);
 
   const navigate = useCallback((next: AppRoute) => {
     const nextHash = buildHashUrl(next);
@@ -232,6 +270,7 @@ export const App: React.FC = () => {
         fetchIndexerInfoLive(),
         fetchLiveListings(),
         fetchLiveRequests(),
+        fetchFiatRatesLive(),
       ]);
       setWalletStatus((current) =>
         JSON.stringify(current) === JSON.stringify(status) ? current : status,
@@ -437,7 +476,7 @@ export const App: React.FC = () => {
               title={
                 connectedWallet
                   ? `${connectedWallet.walletName}: ${connectedWallet.address}`
-                  : 'Connect a BCH wallet'
+                  : `Connect a ${activeChain === 'kaspa' ? 'Kaspa' : 'BCH'} wallet`
               }
               aria-label={connectedWallet ? 'Wallet details' : 'Connect wallet'}
             >
@@ -461,9 +500,14 @@ export const App: React.FC = () => {
         </div>
       </header>
 
-      {isLiveBackend && activeNetwork === 'chipnet' && (
+      {isLiveBackend && activeChain === 'bch' && activeNetwork === 'chipnet' && (
         <div className="lg:hidden border-b border-[var(--hw-warning)]/30 bg-[var(--hw-warning-soft)] px-4 py-2 text-center text-sm font-medium text-[var(--hw-warning)]">
           Live on BCH Chipnet (testnet) · test funds only
+        </div>
+      )}
+      {isLiveBackend && activeChain === 'kaspa' && activeNetwork !== 'mainnet' && (
+        <div className="lg:hidden border-b border-[var(--hw-warning)]/30 bg-[var(--hw-warning-soft)] px-4 py-2 text-center text-sm font-medium text-[var(--hw-warning)]">
+          Live on Kaspa Testnet-10 · test funds only
         </div>
       )}
 
@@ -480,6 +524,7 @@ export const App: React.FC = () => {
         {route.page === 'creator' && (
           <CreatorPage
             creatorId={route.creatorId}
+            chain={activeChain}
             listings={catalog}
             connectedWallet={connectedWallet}
             onOpenListing={(listingId) => navigate({ page: 'listing', listingId })}
@@ -493,6 +538,8 @@ export const App: React.FC = () => {
               <ListingPage
                 key={`${activeListing.id}:${activeResumeSwap?.id ?? 'fresh'}`}
                 listing={activeListing}
+                chain={activeChain}
+                network={activeNetwork}
                 liveMode={isLiveBackend}
                 hasDevWallet={hasDevWallet}
                 connectedWallet={connectedWallet}
@@ -544,6 +591,8 @@ export const App: React.FC = () => {
 
         {route.page === 'purchases' && (
           <PurchasesPage
+            chain={activeChain}
+            network={activeNetwork}
             hasDevWallet={hasDevWallet}
             connectedWalletAddress={connectedWallet?.address ?? null}
             onResumeSwap={(swap) =>
@@ -559,6 +608,7 @@ export const App: React.FC = () => {
           <SellerDashboardPage
             walletStatus={walletStatus}
             connectedWallet={connectedWallet}
+            chain={activeChain}
             network={activeNetwork}
             requests={liveRequests}
             listingRows={liveListingRows}
@@ -577,6 +627,8 @@ export const App: React.FC = () => {
             <PublishPage
               key={`edit:${editingRow.listingId}:${editingRow.revision}`}
               editingListing={editingRow}
+              chain={activeChain}
+              network={activeNetwork}
               liveMode={isLiveBackend}
               hasDevWallet={hasDevWallet}
               connectedWallet={connectedWallet}
@@ -610,6 +662,7 @@ export const App: React.FC = () => {
 
         {route.page === 'about' && (
           <AboutPage
+            chain={activeChain}
             onOpenHowItWorks={() => navigate({ page: 'how-it-works' })}
             onBack={() => navigate({ page: 'catalog' })}
           />
@@ -617,12 +670,15 @@ export const App: React.FC = () => {
 
         {route.page === 'how-it-works' && (
           <HowItWorksPage
+            chain={activeChain}
             onBackToAbout={() => navigate({ page: 'about' })}
           />
         )}
 
         {route.page === 'publish' && (
           <PublishPage
+            chain={activeChain}
+            network={activeNetwork}
             liveMode={isLiveBackend}
             hasDevWallet={hasDevWallet}
             connectedWallet={connectedWallet}
@@ -637,6 +693,7 @@ export const App: React.FC = () => {
         {route.page === 'catalog' && (
           <CatalogPage
             key={catalogViewKey}
+            chain={activeChain}
             catalog={catalog}
             loading={initialLoading && liveListings === null}
             searchQuery={searchQuery}
@@ -686,6 +743,7 @@ export const App: React.FC = () => {
       </footer>
       <WalletConnectModal
         open={walletModalOpen}
+        chain={activeChain}
         network={activeNetwork}
         connectedWallet={connectedWallet}
         onClose={() => setWalletModalOpen(false)}

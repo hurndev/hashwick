@@ -4,18 +4,33 @@
 // directly in the browser without any local Node.js bridge.
 
 import {
+  buildKaspaClaimTx,
   buildSignedClaimTxBrowser,
   deriveHashLockEscrowAddress,
+  deriveKaspaEscrowAddress,
+  deriveKaspaPayoutAddressFromXpub,
   derivePayoutAddressFromXpub,
+  derivePerOfferKaspaSellerKeypair,
   derivePerOfferSellerKeypairBrowser,
   derivePubkeyHex,
   deriveSellerSeedMaterialFromPhrase,
   generateSellerRecoveryPhrase,
   isValidHdXpub,
+  kaspaBytesToHex,
+  kaspaPrivateKeyToXOnlyPublicKey,
+  kaspaTxToRestModel,
   selectEscrowClaimUtxos,
   validateSellerRecoveryPhrase,
   type BrowserBchNetwork,
+  type KaspaUtxo,
 } from '@hashwick/contracts/browser';
+import {
+  getActiveChain,
+  getActiveKaspaNetwork,
+  getActiveNetwork,
+  getInstantRefundTimeoutBlocks,
+  type HashwickChain,
+} from './chainConfig';
 import type { RandomSamplingFileStatus } from '../data/catalog';
 import {
   bytesToHex,
@@ -26,9 +41,9 @@ import {
 } from './wasmCrypto';
 import {
   fetchFiatRatesLive,
+  fetchKaspaFeeEstimateLive,
   fetchLiveListings,
   INDEXER_URL,
-  INSTANT_REFUND_TIMEOUT_BLOCKS,
   uploadBlobWithRetry,
   type LivePurchaseRequest,
   type LiveBlobUploadRetry,
@@ -194,6 +209,11 @@ export interface SellerVault {
     privateKeyHex: string;
     publicKeyHex: string;
   };
+  /** 0-balance root BIP-340 Schnorr secret used to derive unique per-offer Kaspa claim keys. */
+  kaspaClaimKey?: {
+    privateKeyHex: string;
+    publicKeyHex: string;
+  };
   catalog: Record<string, SellerCatalogEntry>;
   sessions: Record<string, SellerOfferSession>;
   /** Last Creator Profile revision signed & published from this vault. */
@@ -205,6 +225,25 @@ export interface SellerVault {
   recoveryPhrase?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+/** Resolve the Kaspa master claim key, degrading to the legacy escrow key on older vaults. */
+export function resolveKaspaClaimKey(vault: SellerVault): {
+  privateKeyHex: string;
+  publicKeyHex: string;
+} {
+  const stored = vault.kaspaClaimKey;
+  if (stored?.privateKeyHex) {
+    const publicKeyHex =
+      stored.publicKeyHex ||
+      kaspaBytesToHex(kaspaPrivateKeyToXOnlyPublicKey(stored.privateKeyHex));
+    return { privateKeyHex: stored.privateKeyHex, publicKeyHex };
+  }
+  const privateKeyHex = vault.escrowClaimKey.privateKeyHex;
+  return {
+    privateKeyHex,
+    publicKeyHex: kaspaBytesToHex(kaspaPrivateKeyToXOnlyPublicKey(privateKeyHex)),
+  };
 }
 
 export function hasSellerPayoutConfigured(vault: SellerVault | null): boolean {
@@ -468,11 +507,13 @@ export async function uploadPublicMediaBlob(
 export async function sendBrowserSellerHeartbeat(
   vault: SellerVault,
   offline = false,
+  listingIdsOverride?: string[],
 ): Promise<{ listingsUpdated: number; ttlMs?: number }> {
+  const listingIds = listingIdsOverride ?? Object.keys(vault.catalog);
   const body = {
     version: 1 as const,
     creatorId: vault.identity.creator_id,
-    listingIds: Object.keys(vault.catalog),
+    listingIds,
     mode: 'instant' as const,
     ...(offline ? { offline: true } : {}),
     timestampMs: Date.now(),
@@ -550,6 +591,18 @@ export function loadSellerVault(): SellerVault | null {
           ? { kemKey: parsed.kemKey }
           : {}),
         escrowClaimKey: parsed.escrowClaimKey,
+        ...(parsed.kaspaClaimKey?.privateKeyHex
+          ? {
+              kaspaClaimKey: {
+                privateKeyHex: parsed.kaspaClaimKey.privateKeyHex,
+                publicKeyHex:
+                  parsed.kaspaClaimKey.publicKeyHex ||
+                  kaspaBytesToHex(
+                    kaspaPrivateKeyToXOnlyPublicKey(parsed.kaspaClaimKey.privateKeyHex),
+                  ),
+              },
+            }
+          : {}),
         catalog: parsed.catalog ?? {},
         sessions: parsed.sessions ?? {},
         ...(typeof parsed.profileRevision === 'number'
@@ -645,6 +698,10 @@ export async function ensureSellerVault(defaults?: {
       privateKeyHex: material.escrowClaimPrivateKeyHex,
       publicKeyHex: material.escrowClaimPublicKeyHex,
     },
+    kaspaClaimKey: {
+      privateKeyHex: material.kaspaClaimPrivateKeyHex,
+      publicKeyHex: material.kaspaClaimPublicKeyHex,
+    },
     recoveryPhrase: material.normalizedPhrase,
     catalog: {},
     sessions: {},
@@ -692,6 +749,10 @@ export async function restoreSellerVaultFromPhrase(
     escrowClaimKey: {
       privateKeyHex: material.escrowClaimPrivateKeyHex,
       publicKeyHex: material.escrowClaimPublicKeyHex,
+    },
+    kaspaClaimKey: {
+      privateKeyHex: material.kaspaClaimPrivateKeyHex,
+      publicKeyHex: material.kaspaClaimPublicKeyHex,
     },
     recoveryPhrase: material.normalizedPhrase,
     catalog: {},
@@ -882,6 +943,18 @@ export function importSellerVaultJson(rawText: string): SellerVault {
         candidate.escrowClaimKey.publicKeyHex ||
         derivePubkeyHex(candidate.escrowClaimKey.privateKeyHex),
     },
+    ...(candidate.kaspaClaimKey?.privateKeyHex
+      ? {
+          kaspaClaimKey: {
+            privateKeyHex: candidate.kaspaClaimKey.privateKeyHex,
+            publicKeyHex:
+              candidate.kaspaClaimKey.publicKeyHex ||
+              kaspaBytesToHex(
+                kaspaPrivateKeyToXOnlyPublicKey(candidate.kaspaClaimKey.privateKeyHex),
+              ),
+          },
+        }
+      : {}),
     catalog: candidate.catalog ?? {},
     sessions: candidate.sessions ?? {},
     ...(typeof candidate.profileRevision === 'number'
@@ -1425,7 +1498,8 @@ export async function prepareListingRevisionFromBrowserVault(params: {
 export async function finalizeBrowserListingSubmission(params: {
   vault: SellerVault;
   prepared: BrowserPreparedListing;
-  anchorTxHex: string;
+  /** Optional: Kaspa free/fee listings may anchor by creator signature + optional fee txid. */
+  anchorTxHex?: string;
   anchorTxId?: string;
 }): Promise<{ listingId: string; anchorTxId: string; approvalStatus: string }> {
   // Reload latest vault (in case ensureSellerKemKey upgraded it during prepare)
@@ -1454,6 +1528,11 @@ export async function finalizeBrowserListingSubmission(params: {
     }),
   });
   const data = (await res.json()) as {
+    listing?: {
+      listingId?: string;
+      anchorTxId?: string;
+      approvalStatus?: string;
+    };
     listingId?: string;
     anchorTxId?: string;
     approvalStatus?: string;
@@ -1463,9 +1542,9 @@ export async function finalizeBrowserListingSubmission(params: {
     throw new Error(data.error ?? `Storefront listing submission failed (${res.status})`);
   }
   return {
-    listingId: data.listingId ?? params.prepared.listingId,
-    anchorTxId: data.anchorTxId ?? params.anchorTxId ?? '',
-    approvalStatus: data.approvalStatus ?? 'approved',
+    listingId: data.listing?.listingId ?? data.listingId ?? params.prepared.listingId,
+    anchorTxId: data.listing?.anchorTxId ?? data.anchorTxId ?? params.anchorTxId ?? '',
+    approvalStatus: data.listing?.approvalStatus ?? data.approvalStatus ?? 'approved',
   };
 }
 
@@ -1478,8 +1557,13 @@ export async function finalizeBrowserListingSubmission(params: {
 export async function approveRequestFromBrowserVault(
   vault: SellerVault,
   request: LivePurchaseRequest,
-  network: BrowserBchNetwork = 'chipnet',
+  chain: HashwickChain = getActiveChain(),
+  network?: BrowserBchNetwork,
 ): Promise<LivePurchaseRequest> {
+  const bchNetwork: BrowserBchNetwork =
+    network ?? (getActiveNetwork() === 'mainnet' ? 'mainnet' : 'chipnet');
+  const isKaspa = chain === 'kaspa';
+  const kaspaNetwork = getActiveKaspaNetwork();
   const vaultWithKem = await ensureSellerKemKey(vault);
   let item = vaultWithKem.catalog[request.listingId];
   let listingKMasterHex: string | null = null;
@@ -1559,11 +1643,9 @@ export async function approveRequestFromBrowserVault(
   let nextPayoutIndex = vaultWithKem.nextPayoutIndex ?? 0;
   if (vaultWithKem.payoutXpub && isValidHdXpub(vaultWithKem.payoutXpub)) {
     payoutIndex = nextPayoutIndex;
-    offerPayoutAddress = derivePayoutAddressFromXpub(
-      vaultWithKem.payoutXpub,
-      payoutIndex,
-      network,
-    );
+    offerPayoutAddress = isKaspa
+      ? deriveKaspaPayoutAddressFromXpub(vaultWithKem.payoutXpub, payoutIndex, kaspaNetwork)
+      : derivePayoutAddressFromXpub(vaultWithKem.payoutXpub, payoutIndex, bchNetwork);
     nextPayoutIndex = payoutIndex + 1;
   }
 
@@ -1631,14 +1713,22 @@ export async function approveRequestFromBrowserVault(
   }
 
   const refundTimeoutBlocks =
-    purchaseMode === 'instant' ? INSTANT_REFUND_TIMEOUT_BLOCKS : item.refundTimeoutBlocks;
+    purchaseMode === 'instant'
+      ? getInstantRefundTimeoutBlocks(chain)
+      : item.refundTimeoutBlocks;
   const proven = await wasmCrypto.proveWrap(listingKMasterHex);
   const offerId = generateUuid();
-  const perOfferKey = derivePerOfferSellerKeypairBrowser(
-    vaultWithKem.escrowClaimKey.privateKeyHex,
-    offerId,
-    network,
-  );
+  const perOfferKey = isKaspa
+    ? derivePerOfferKaspaSellerKeypair(
+        resolveKaspaClaimKey(vaultWithKem).privateKeyHex,
+        offerId,
+        kaspaNetwork,
+      )
+    : derivePerOfferSellerKeypairBrowser(
+        vaultWithKem.escrowClaimKey.privateKeyHex,
+        offerId,
+        bchNetwork,
+      );
 
   const offerBody = {
     version: 1 as const,
@@ -1738,11 +1828,249 @@ export async function approveRequestFromBrowserVault(
  * with the per-offer derived key straight to the per-offer payout address, broadcasts via
  * `/api/chain/broadcast`, and sends a blind ML-KEM-768 sealed claim notice to the buyer.
  */
+function toXOnlyHex(pubkeyHex: string | null | undefined): string {
+  const trimmed = (pubkeyHex ?? '').trim();
+  return /^[0-9a-f]{66}$/i.test(trimmed) ? trimmed.slice(2) : trimmed;
+}
+
+/** Claim a funded Kaspa HashLockEscrow in-browser (confirmed UTXO only). */
+async function claimKaspaRequestFromBrowserVault(
+  vault: SellerVault,
+  request: LivePurchaseRequest,
+): Promise<{ claimTxId: string; payoutSats: number }> {
+  const kaspaNetwork = getActiveKaspaNetwork();
+  let escrowTxId = request.escrowTxId;
+  let buyerPubkeyHex = request.buyerPubkeyHex;
+  let hashLockHex = request.hashLockHex;
+  let refundTimeoutBlocks = request.refundTimeoutBlocks;
+
+  if (request.sealedFundingEnvelope) {
+    if (!vault.kemKey?.decapsKeyHex) {
+      throw new Error(
+        'Cannot decrypt buyer funding notice: seller identity is missing its ML-KEM-768 decryption key.',
+      );
+    }
+    const openedBytes = await wasmCrypto.openEnvelope(
+      vault.kemKey.decapsKeyHex,
+      request.sealedFundingEnvelope,
+    );
+    const notice = JSON.parse(new TextDecoder().decode(openedBytes)) as {
+      requestId: string;
+      escrowAddress: string;
+      escrowTxId: string;
+      buyerPubkeyHex: string;
+      hashLockHex: string;
+      refundTimeoutBlocks: number;
+    };
+    if (notice.requestId !== request.requestId) {
+      throw new Error('Decrypted funding notice requestId mismatch.');
+    }
+    escrowTxId = notice.escrowTxId;
+    buyerPubkeyHex = notice.buyerPubkeyHex;
+    hashLockHex = notice.hashLockHex;
+    refundTimeoutBlocks = notice.refundTimeoutBlocks;
+  }
+
+  const session =
+    vault.sessions[request.requestId] ??
+    Object.values(vault.sessions).find(
+      (s) => s.offerId === request.offerId || (hashLockHex && s.hashLockHex === hashLockHex),
+    );
+  if (!session) {
+    throw new Error(
+      `Preimage for request ${request.requestId.slice(0, 8)}… not found in this browser's seller data.`,
+    );
+  }
+
+  const kaspaClaimKey = resolveKaspaClaimKey(vault);
+  const perOfferKey = session.sellerBchPrivKeyHex
+    ? { privateKeyHex: session.sellerBchPrivKeyHex }
+    : derivePerOfferKaspaSellerKeypair(kaspaClaimKey.privateKeyHex, session.offerId, kaspaNetwork);
+
+  const derivedEscrow = deriveKaspaEscrowAddress({
+    buyerPubkeyHex: toXOnlyHex(buyerPubkeyHex),
+    sellerPubkeyHex: toXOnlyHex(
+      session.sellerBchPubKeyHex ?? kaspaClaimKey.publicKeyHex,
+    ),
+    hashLockHex: session.hashLockHex,
+    refundTimeoutDaaScores: refundTimeoutBlocks ?? session.refundTimeoutBlocks,
+    network: kaspaNetwork,
+  });
+
+  const utxoRes = await fetch(
+    `${INDEXER_URL}/api/chain/utxos?address=${encodeURIComponent(derivedEscrow.escrowAddress)}`,
+  );
+  if (!utxoRes.ok) {
+    throw new Error(`Failed to fetch Kaspa escrow UTXOs (${utxoRes.status})`);
+  }
+  const { utxos } = (await utxoRes.json()) as {
+    utxos: Array<{
+      txid: string;
+      vout: number;
+      satoshis: number;
+      blockDaaScore?: number;
+      scriptPublicKeyHex?: string;
+    }>;
+  };
+  if (utxos.length === 0) {
+    throw new Error('No spendable UTXO found at escrow address (already claimed or refunded).');
+  }
+  const confirmed = utxos.filter(
+    (utxo) =>
+      utxo.blockDaaScore !== undefined && Number.isFinite(Number(utxo.blockDaaScore)),
+  );
+  if (confirmed.length === 0) {
+    throw new Error(
+      'Waiting for Kaspa block confirmation before claiming… the funded escrow will be claimed automatically once indexed.',
+    );
+  }
+  const target = escrowTxId
+    ? confirmed.filter((utxo) => utxo.txid === escrowTxId)
+    : [];
+  const selected = target.length > 0 ? target : confirmed;
+  const totalIn = selected.reduce((sum, utxo) => sum + BigInt(utxo.satoshis), 0n);
+  if (totalIn < BigInt(session.priceSats)) {
+    throw new Error(
+      `Escrow balance (${totalIn} sompi) is below required offer price (${session.priceSats} sompi).`,
+    );
+  }
+
+  const payoutAddress =
+    session.payoutAddress?.trim() ||
+    (vault.payoutXpub && isValidHdXpub(vault.payoutXpub)
+      ? deriveKaspaPayoutAddressFromXpub(
+          vault.payoutXpub,
+          vault.nextPayoutIndex ?? 0,
+          kaspaNetwork,
+        )
+      : vault.payoutAddress.trim());
+  if (!payoutAddress) {
+    throw new Error('Set a Kaspa payout xpub or address in Settings & Backup before claiming.');
+  }
+
+  const kaspaUtxos: KaspaUtxo[] = selected.map((utxo) => ({
+    outpoint: { transactionId: utxo.txid, index: utxo.vout },
+    utxoEntry: {
+      amount: utxo.satoshis,
+      scriptPublicKey: {
+        version: 0,
+        scriptPublicKey: utxo.scriptPublicKeyHex ?? derivedEscrow.scriptPublicKeyHex,
+      },
+      ...(utxo.blockDaaScore === undefined
+        ? {}
+        : { blockDaaScore: utxo.blockDaaScore }),
+    },
+  }));
+
+  const draft = buildKaspaClaimTx({
+    utxos: kaspaUtxos,
+    sellerPrivateKeyHex: perOfferKey.privateKeyHex,
+    preimageHex: session.preimageTHex,
+    redeemScriptHex: derivedEscrow.redeemScriptHex,
+    hashLockHex: session.hashLockHex,
+    payoutAddress,
+    feeSompi: 50_000n,
+    dustThresholdSompi: 10_000n,
+  });
+
+  let feeSompi = 50_000n;
+  try {
+    const estimate = await fetchKaspaFeeEstimateLive(kaspaTxToRestModel(draft.transaction));
+    if (typeof estimate.feeSompi === 'number' && estimate.feeSompi > 0) {
+      feeSompi = BigInt(Math.ceil(estimate.feeSompi));
+    }
+  } catch {
+    // Keep the conservative fixed draft fee when the estimate endpoint is unavailable.
+  }
+  if (totalIn < feeSompi + 10_000n) {
+    throw new Error(
+      `Escrow balance (${totalIn} sompi) cannot cover the estimated ${feeSompi} sompi Kaspa fee.`,
+    );
+  }
+
+  const signed = buildKaspaClaimTx({
+    utxos: kaspaUtxos,
+    sellerPrivateKeyHex: perOfferKey.privateKeyHex,
+    preimageHex: session.preimageTHex,
+    redeemScriptHex: derivedEscrow.redeemScriptHex,
+    hashLockHex: session.hashLockHex,
+    payoutAddress,
+    feeSompi,
+    dustThresholdSompi: 10_000n,
+  });
+
+  const bcastRes = await fetch(`${INDEXER_URL}/api/chain/broadcast`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ transaction: kaspaTxToRestModel(signed.transaction) }),
+  });
+  const bcastData = (await bcastRes.json()) as { txid?: string; error?: string };
+  if (!bcastRes.ok || !bcastData.txid) {
+    throw new Error(bcastData.error ?? `Kaspa claim broadcast failed (${bcastRes.status})`);
+  }
+
+  const claimTxHex = JSON.stringify(kaspaTxToRestModel(signed.transaction));
+  if (request.sealedFundingEnvelope) {
+    const claimNotice = {
+      version: 1 as const,
+      requestId: request.requestId,
+      offerId: session.offerId,
+      claimTxId: bcastData.txid,
+      claimTxHex,
+      // Kaspa nodes prune transactions after ~30 h; include the plaintext preimage so buyer
+      // decryption survives even after the claim tx disappears from public APIs.
+      preimageTHex: session.preimageTHex,
+    };
+    const sealedClaimEnvelope = await wasmCrypto.sealEnvelope(
+      request.buyerKemPubkeyHex,
+      new TextEncoder().encode(JSON.stringify(claimNotice)),
+    );
+    const subBody = {
+      version: 1 as const,
+      requestId: request.requestId,
+      listingId: request.listingId,
+      envelopeSha256: await sha256HexBrowser(canonicalJson(sealedClaimEnvelope)),
+    };
+    const { signature_hex: subSig } = await wasmCrypto.sign(
+      vault.identity.public_key_hex,
+      vault.identity.secret_key_hex,
+      canonicalMailboxClaimSubmissionBytesBrowser(subBody),
+    );
+    await fetch(`${INDEXER_URL}/api/requests/${request.requestId}/claim`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        body: subBody,
+        sealedClaimEnvelope,
+        creatorPublicKeyHex: vault.identity.public_key_hex,
+        signatureHex: subSig,
+      }),
+    });
+  } else {
+    await fetch(`${INDEXER_URL}/api/requests/${request.requestId}/claim`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        claimTxId: bcastData.txid,
+        claimTxHex,
+      }),
+    });
+  }
+
+  return { claimTxId: bcastData.txid, payoutSats: Number(signed.outputSompi) };
+}
+
 export async function claimRequestFromBrowserVault(
   vault: SellerVault,
   request: LivePurchaseRequest,
-  network: BrowserBchNetwork = 'chipnet',
+  chain: HashwickChain = getActiveChain(),
+  network?: BrowserBchNetwork,
 ): Promise<{ claimTxId: string; payoutSats: number }> {
+  if (chain === 'kaspa') {
+    return claimKaspaRequestFromBrowserVault(vault, request);
+  }
+  const bchNetwork: BrowserBchNetwork =
+    network ?? (getActiveNetwork() === 'mainnet' ? 'mainnet' : 'chipnet');
   const isPrivateFunding = Boolean(request.sealedFundingEnvelope);
   let escrowAddress = request.escrowAddress;
   let escrowTxId = request.escrowTxId;
@@ -1794,7 +2122,7 @@ export async function claimRequestFromBrowserVault(
   const payoutAddress =
     session.payoutAddress?.trim() ||
     (vault.payoutXpub && isValidHdXpub(vault.payoutXpub)
-      ? derivePayoutAddressFromXpub(vault.payoutXpub, vault.nextPayoutIndex ?? 0, network)
+      ? derivePayoutAddressFromXpub(vault.payoutXpub, vault.nextPayoutIndex ?? 0, bchNetwork)
       : vault.payoutAddress.trim());
   if (!payoutAddress) {
     throw new Error('Set a BCH payout xpub or address in Settings & Backup before claiming.');
@@ -1814,7 +2142,7 @@ export async function claimRequestFromBrowserVault(
     ...(buyerChangePkhHex
       ? { priceSats: session.priceSats, buyerChangePkhHex }
       : {}),
-    network,
+    network: bchNetwork,
   };
   const derivedEscrow = deriveHashLockEscrowAddress(escrowParams);
 

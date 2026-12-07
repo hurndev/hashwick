@@ -20,6 +20,13 @@ import {
   type PurchaseMode,
 } from '../lib/checkoutTypes';
 import { formatRefundWindow } from '../lib/format';
+import {
+  chainTicker,
+  getInstantRefundTimeoutBlocks,
+  isValidChainAddress,
+  type HashwickChain,
+  type HashwickNetwork,
+} from '../lib/chainConfig';
 import { useSingleFlight } from '../lib/useSingleFlight';
 import {
   deriveBuyerSwapKeypair,
@@ -39,7 +46,6 @@ import {
   convertFiatCentsToSats,
   createPurchaseRequestLive,
   INSTANT_OFFER_TIMEOUT_MS,
-  INSTANT_REFUND_TIMEOUT_BLOCKS,
   extractPreimageLive,
   fetchBlobWithMirrorsAndResume,
   fetchEscrowStatusLive,
@@ -54,7 +60,7 @@ import {
   type LivePurchaseRequest,
 } from '../lib/liveApi';
 import { bytesToHex, hexToBytes, wasmCrypto } from '../lib/wasmCrypto';
-import { loadSellerVault } from '../lib/sellerVault';
+import { loadSellerVault, sha256HexBrowser } from '../lib/sellerVault';
 import {
   notificationsEnabled,
   notificationsSupported,
@@ -69,6 +75,7 @@ import {
   type PreparedWalletTransaction,
   type WalletTransactionReview,
 } from '../lib/walletConnector';
+import { kaspaWalletConnector } from '../lib/kaspaWalletConnector';
 import { ListingOverview } from './ListingOverview';
 import { ListingAbout } from './ListingAbout';
 import { ListingCheckoutPanel } from './ListingCheckoutPanel';
@@ -79,6 +86,8 @@ import { reassembleRandomSampling } from '../lib/randomSampling';
 
 interface ListingPageProps {
   listing: Listing;
+  chain?: HashwickChain;
+  network?: HashwickNetwork;
   liveMode?: boolean;
   hasDevWallet?: boolean;
   connectedWallet?: ConnectedWalletState | null;
@@ -93,6 +102,8 @@ interface ListingPageProps {
 
 export const ListingPage: React.FC<ListingPageProps> = ({
   listing,
+  chain = 'bch',
+  network = 'chipnet',
   liveMode = false,
   hasDevWallet = false,
   connectedWallet = null,
@@ -171,6 +182,9 @@ export const ListingPage: React.FC<ListingPageProps> = ({
   const completedFundingRef = useRef<string | null>(null);
 
   const { fulfillment } = listing;
+  const isKaspa = chain === 'kaspa';
+  const ticker = chainTicker(chain);
+  const instantRefundTimeout = getInstantRefundTimeoutBlocks(chain);
   useEffect(() => {
     if (!listing.pricing) {
       setLiveQuotedUnitSats(null);
@@ -235,30 +249,30 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     liveSwap?.refundTimeoutBlocks ??
     resumeSwap?.refundTimeoutBlocks ??
     (purchaseMode === 'instant'
-      ? INSTANT_REFUND_TIMEOUT_BLOCKS
+      ? instantRefundTimeout
       : fulfillment.refundTimeoutBlocks);
-  const refundAfterLabel = formatRefundWindow(refundTimeoutBlocks);
-  const manualRefundLabel = formatRefundWindow(fulfillment.refundTimeoutBlocks);
+  const refundAfterLabel = formatRefundWindow(refundTimeoutBlocks, chain);
+  const manualRefundLabel = formatRefundWindow(fulfillment.refundTimeoutBlocks, chain);
   const checkoutIsFunded = Boolean(liveSwap?.fundTxId) || isFundedCheckoutStage(stage);
   const instantFailureCopy =
     instantFailureReason === 'offline'
       ? {
           title: 'Seller went offline',
-          body: `The seller went offline, so this Instant purchase was cancelled before any BCH was sent. You can still buy it with Manual delivery, which usually takes ${fulfillment.typicalWait}. If it's never delivered, you can reclaim your BCH after ${manualRefundLabel}.`,
+          body: `The seller went offline, so this Instant purchase was cancelled before any ${ticker} was sent. You can still buy it with Manual delivery, which usually takes ${fulfillment.typicalWait}. If it's never delivered, you can reclaim your ${ticker} after ${manualRefundLabel}.`,
         }
       : instantFailureReason === 'error'
         ? {
             title: 'Instant checkout failed',
-            body: `Instant checkout couldn't start, and no BCH was sent. You can still buy it with Manual delivery, which usually takes ${fulfillment.typicalWait}. If it's never delivered, you can reclaim your BCH after ${manualRefundLabel}.`,
+            body: `Instant checkout couldn't start, and no ${ticker} was sent. You can still buy it with Manual delivery, which usually takes ${fulfillment.typicalWait}. If it's never delivered, you can reclaim your ${ticker} after ${manualRefundLabel}.`,
           }
         : instantFailureReason === 'unconfirmed'
           ? {
               title: 'Seller availability unconfirmed',
-              body: `We couldn't confirm the seller is still online, so no BCH was sent. Try again, or use Manual delivery, which usually takes ${fulfillment.typicalWait}. If it's never delivered, you can reclaim your BCH after ${manualRefundLabel}.`,
+              body: `We couldn't confirm the seller is still online, so no ${ticker} was sent. Try again, or use Manual delivery, which usually takes ${fulfillment.typicalWait}. If it's never delivered, you can reclaim your ${ticker} after ${manualRefundLabel}.`,
             }
           : {
               title: 'Instant offer expired',
-              body: `The seller didn't respond within 30 seconds, so this Instant purchase was cancelled before any BCH was sent. You can still buy it with Manual delivery, which usually takes ${fulfillment.typicalWait}. If it's never delivered, you can reclaim your BCH after ${manualRefundLabel}.`,
+              body: `The seller didn't respond within 30 seconds, so this Instant purchase was cancelled before any ${ticker} was sent. You can still buy it with Manual delivery, which usually takes ${fulfillment.typicalWait}. If it's never delivered, you can reclaim your ${ticker} after ${manualRefundLabel}.`,
             };
   const ownedSwap =
     loadBuyerVault().swaps.find(
@@ -333,7 +347,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
         refundTimeoutBlocks:
           swap.refundTimeoutBlocks ??
           (swap.purchaseMode === 'instant'
-            ? INSTANT_REFUND_TIMEOUT_BLOCKS
+            ? instantRefundTimeout
             : fulfillment.refundTimeoutBlocks),
         ciphertextUrl: listing.protocol.ipfsCid,
         ciphertextSha256: listing.protocol.ciphertextHash,
@@ -351,7 +365,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
       });
       onVaultChange?.();
     },
-    [fulfillment.kind, fulfillment.refundTimeoutBlocks, listing, onVaultChange],
+    [fulfillment.kind, fulfillment.refundTimeoutBlocks, instantRefundTimeout, listing, onVaultChange],
   );
 
   // Unseal a blind ML-KEM-768 offer envelope from the indexer mailbox, verify PQ pi_wrap in WASM,
@@ -399,9 +413,11 @@ export const ListingPage: React.FC<ListingPageProps> = ({
       }
       if (
         req.purchaseMode === 'instant' &&
-        signedOffer.body.refundTimeoutBlocks !== INSTANT_REFUND_TIMEOUT_BLOCKS
+        signedOffer.body.refundTimeoutBlocks !== instantRefundTimeout
       ) {
-        throw new Error('Instant offer did not use the required 2-block refund timeout.');
+        throw new Error(
+          `Instant offer did not use the required ${formatRefundWindow(instantRefundTimeout, chain)} refund timeout.`,
+        );
       }
       const expectedQty = Math.max(1, req.quantity ?? 1);
       const offeredQty = Math.max(1, signedOffer.body.quantity ?? 1);
@@ -427,20 +443,23 @@ export const ListingPage: React.FC<ListingPageProps> = ({
 
       const vault = loadBuyerVault();
       const buyerKp = await deriveBuyerSwapKeypair(vault.seedHex, signedOffer.body.offerId);
-      // Resolve a P2PKH change destination for HashLockEscrowV2 trustless surplus refund:
-      // prefer connected wallet or default refund address; fall back to this swap's ephemeral key.
-      const buyerChangePkhHex =
-        (connectedWallet?.address ? addressToPkhHex(connectedWallet.address) : null) ??
-        (vault.defaultRefundAddress ? addressToPkhHex(vault.defaultRefundAddress) : null) ??
-        pubkeyToPkhHex(buyerKp.publicKeyHex);
+      // BCH escrows use a P2PKH change destination for HashLockEscrowV2 surplus refunds.
+      // Kaspa's HTLC has no surplus-change branch, so use a 32-byte x-only buyer key instead.
+      const buyerChangePkhHex = isKaspa
+        ? undefined
+        : ((connectedWallet?.address ? addressToPkhHex(connectedWallet.address) : null) ??
+          (vault.defaultRefundAddress ? addressToPkhHex(vault.defaultRefundAddress) : null) ??
+          pubkeyToPkhHex(buyerKp.publicKeyHex));
+      const buyerPubkeyHex = isKaspa ? buyerKp.publicKeyHex.slice(2) : buyerKp.publicKeyHex;
 
       const addrJson = await computeEscrowAddressLive({
-        buyerPubkeyHex: buyerKp.publicKeyHex,
+        buyerPubkeyHex,
         sellerPubkeyHex: signedOffer.body.sellerBchPubkeyHex,
         hashLockHex: signedOffer.body.hashLockHex,
         refundTimeoutBlocks: signedOffer.body.refundTimeoutBlocks,
-        priceSats: signedOffer.body.priceSats,
-        buyerChangePkhHex,
+        ...(buyerChangePkhHex
+          ? { priceSats: signedOffer.body.priceSats, buyerChangePkhHex }
+          : {}),
       });
 
       // Do not preload the full encrypted archive before payment. The content-addressed
@@ -459,7 +478,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
         signedOffer,
         escrowAddress: addrJson.escrowAddress,
         buyerPrivkeyHex: buyerKp.privateKeyHex,
-        buyerPubkeyHex: buyerKp.publicKeyHex,
+        buyerPubkeyHex,
         buyerChangePkhHex,
         sellerPubkeyHex: signedOffer.body.sellerBchPubkeyHex,
         ciphertextUrl: listing.protocol.ipfsCid,
@@ -472,6 +491,9 @@ export const ListingPage: React.FC<ListingPageProps> = ({
       };
     },
     [
+      chain,
+      isKaspa,
+      instantRefundTimeout,
       connectedWallet?.address,
       listing.priceBch,
       listing.protocol.ipfsCid,
@@ -603,7 +625,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
             quantity: request.quantity ?? purchaseQuantity,
             refundTimeoutBlocks:
               request.purchaseMode === 'instant'
-                ? INSTANT_REFUND_TIMEOUT_BLOCKS
+                ? instantRefundTimeout
                 : activeListing.fulfillment.refundTimeoutBlocks,
             escrowAddress: '',
             ciphertextHex: '',
@@ -756,7 +778,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     };
     // Keyed only to the stable checkout inputs. Callbacks are read through checkoutRuntimeRef,
     // so parent re-renders cannot restart a live negotiation.
-  }, [computedOfferSats, stage, listing.id, liveMode, purchaseQuantity, selectedPurchaseMode, transitionTo]);
+  }, [computedOfferSats, stage, listing.id, liveMode, purchaseQuantity, selectedPurchaseMode, transitionTo, instantRefundTimeout]);
 
   // While waiting in 'requested' (seller offline), listen via SSE + polling for sealed offer arrival!
   useEffect(() => {
@@ -790,7 +812,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
             notifyOnce({
               key: `buyer-offer:${req.requestId}`,
               title: 'Your Hashwick offer is ready',
-              body: `"${runtime.listing.title}" is sealed and waiting for your BCH payment.`,
+              body: `"${runtime.listing.title}" is sealed and waiting for your ${ticker} payment.`,
               tag: `hashwick-buyer-${req.requestId}`,
             });
             setLiveSwap(verifiedSwap);
@@ -864,6 +886,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     liveSwap?.cancelTokenHex,
     runExpiryOnce,
     runUnsealOnce,
+    ticker,
     transitionTo,
   ]);
 
@@ -989,7 +1012,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
       if (found.status === 'waiting_confirm') {
         const note =
           found.statusNote ??
-          'Waiting for 1 BCH block confirmation (~10 min) before seller claims escrow…';
+          'Waiting for Kaspa block confirmation before seller claims escrow…';
         setWaitingConfirmReason(note);
         transitionTo('waiting_confirm');
         runtime.persistSwap(current, 'waiting_confirm', note);
@@ -1010,9 +1033,29 @@ export const ListingPage: React.FC<ListingPageProps> = ({
             const claimNotice = JSON.parse(new TextDecoder().decode(opened)) as {
               claimTxId: string;
               claimTxHex: string;
+              preimageTHex?: string;
             };
             claimTxId = claimNotice.claimTxId;
             claimTxHex = claimNotice.claimTxHex;
+            if (
+              claimNotice.preimageTHex &&
+              /^[0-9a-f]{64}$/i.test(claimNotice.preimageTHex) &&
+              (await sha256HexBrowser(hexToBytes(claimNotice.preimageTHex))) ===
+                current.hTHex.toLowerCase()
+            ) {
+              const nextSwap: LiveSwapArtifacts = {
+                ...current,
+                claimTxId,
+                preimageTHex: claimNotice.preimageTHex,
+              };
+              setLiveSwap(nextSwap);
+              setWaitingConfirmReason(null);
+              setWasmError(null);
+              transitionTo('unlocked');
+              runtime.persistSwap(nextSwap, 'unlocked');
+              if (runtime.onRefreshLive) void runtime.onRefreshLive();
+              return;
+            }
           }
           if (!claimTxHex) {
             throw new Error('Claim notification missing raw claim transaction.');
@@ -1334,7 +1377,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
         persistSwap(
           { ...liveSwap, fundTxId: first.txid, fundVout: first.vout },
           'funding',
-          `Partial escrow payment (${receivedBch} BCH received; ${remainingBch} BCH remaining)`,
+          `Partial escrow payment (${receivedBch} ${ticker} received; ${remainingBch} ${ticker} remaining)`,
         );
       } else {
         setUnderpaidUtxos([]);
@@ -1342,7 +1385,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     } catch {
       // ignore transient background poll errors
     }
-  }, [completeAfterFunding, listing.priceBch, liveSwap, persistSwap, purchaseQuantity]);
+  }, [completeAfterFunding, listing.priceBch, liveSwap, persistSwap, purchaseQuantity, ticker]);
 
   useEffect(() => {
     if (stage !== 'funding' || !liveSwap?.isOnChainChipnet || liveSwap.fundTxId) return;
@@ -1381,7 +1424,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
       if (!(await confirmInstantSellerOnline())) return;
       if (!WALLET_BRIDGE_URL) {
         throw new Error(
-          'Local dev wallet funding is unavailable in public deployments. Connect a BCH wallet or scan the payment QR instead.',
+          `Local dev wallet funding is unavailable in public deployments. Connect a ${ticker} wallet or scan the payment QR instead.`,
         );
       }
       const fundRes = await fetch(`${WALLET_BRIDGE_URL}/api/wallet/fund-escrow`, {
@@ -1496,6 +1539,14 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     setWasmError(null);
     setPendingBroadcast(null);
     try {
+      if (isKaspa) {
+        if (!(await confirmInstantSellerOnline())) return;
+        setPaymentPhase('confirm');
+        const txid = await kaspaWalletConnector.sendKaspa(liveSwap.escrowAddress, payNowSats);
+        setPaymentPhase('submitting');
+        await completeAfterFunding(txid, 0);
+        return;
+      }
       const escrowParams =
         liveSwap.buyerPubkeyHex && liveSwap.sellerPubkeyHex && liveSwap.hTHex
           ? {
@@ -1568,6 +1619,11 @@ export const ListingPage: React.FC<ListingPageProps> = ({
 
   const handleClaimRefund = async () => {
     if (!liveSwap?.isOnChainChipnet || !liveSwap.sellerPubkeyHex) return;
+    const cleanRefundAddress = refundAddressInput.trim() || connectedWallet?.address || '';
+    if (cleanRefundAddress && !isValidChainAddress(cleanRefundAddress, chain, network)) {
+      setWasmError(`Enter a valid ${isKaspa ? 'Kaspa' : 'BCH'} refund address.`);
+      return;
+    }
     setRefundBusy(true);
     setWasmError(null);
     try {
@@ -1817,6 +1873,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
   return (
     <ListingOverview
       listing={listing}
+      chain={chain}
       refundAfterLabel={refundAfterLabel}
       stage={stage}
       isOwnListing={isOwnListing}
@@ -1845,6 +1902,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
           {showExtraCopiesPanel && ownedSwap && (
             <DirectExtraCopiesPanel
               listing={listing}
+              chain={chain}
               ownedSwap={ownedSwap}
               connectedWallet={connectedWallet}
               onVaultChange={onVaultChange}
@@ -1859,6 +1917,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
               <DirectSupportPanel
                 creatorName={listing.creatorName}
                 listingTitle={listing.title}
+                chain={chain}
                 payoutAddress={(listing.tipAddress || listing.payoutAddress)!}
                 defaultAmountBch={listing.priceBch}
                 connectedWallet={connectedWallet}
@@ -1868,6 +1927,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
 
           <ListingCheckoutPanel
             listing={listing}
+            chain={chain}
             stage={stage}
             liveMode={liveMode}
             liveSwap={liveSwap}

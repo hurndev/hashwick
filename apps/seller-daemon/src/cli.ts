@@ -1,12 +1,18 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { ElectrumNetworkProvider } from 'cashscript';
-import { pqCrypto } from '@hashwick/protocol';
+import { pqCrypto, type HashwickChain, type HashwickNetwork } from '@hashwick/protocol';
 import {
   deriveSellerSeedMaterialFromPhrase,
   generateBchKeypair,
+  generateKaspaKeypair,
+  isValidHdXpub,
+  isValidKaspaAddress,
+  KaspaRestClient,
+  kaspaKeypairFromPrivateKey,
   keypairFromPrivateKey,
   type BchNetwork,
+  type KaspaNetwork,
   type ZeroConfElectrumClient,
 } from '@hashwick/contracts';
 import { DaemonStore, type DaemonCatalogItem } from './store.js';
@@ -14,8 +20,11 @@ import { OutboundSellerWorker } from './outbound-worker.js';
 
 interface SavedDaemonConfig {
   createdAt: string;
-  network: BchNetwork;
+  network: HashwickNetwork;
   sellerHotPrivKeyHex: string;
+  /** Deterministic Kaspa (BIP-340 Schnorr) escrow claim key from the same recovery phrase. */
+  sellerKaspaPrivKeyHex?: string;
+  sellerKaspaPubKeyHex?: string;
   payoutAddress: string;
   payoutXpub?: string;
   sellerKem?: {
@@ -61,11 +70,69 @@ interface ImportedSellerVault {
 }
 
 const indexerUrl = process.env.HASHWICK_INDEXER_URL ?? 'http://127.0.0.1:4787';
-const network: BchNetwork = process.env.HASHWICK_NETWORK === 'mainnet' ? 'mainnet' : 'chipnet';
 const electrumHost = process.env.HASHWICK_ELECTRUM_HOST?.trim();
 const defaultMode = process.env.HASHWICK_DELIVERY_MODE === 'next-block' ? 'next-block' : 'instant';
-const dataDir = resolve(process.env.HASHWICK_DATA_DIR ?? `./data/daemon-${network}`);
-const configPath = resolve(dataDir, 'seller-keys.json');
+
+// Resolved once at boot from HASHWICK_CHAIN / HASHWICK_NETWORK or the indexer's /api/indexer-info.
+let chain: HashwickChain = 'bch';
+let network: HashwickNetwork = 'chipnet';
+let dataDir = resolve(process.env.HASHWICK_DATA_DIR ?? './data/daemon-chipnet');
+let configPath = resolve(dataDir, 'seller-keys.json');
+
+function kaspaNetworkFromEnvOrInfo(indexerNetwork?: HashwickNetwork): KaspaNetwork {
+  if (process.env.HASHWICK_NETWORK?.trim() === 'mainnet') return 'mainnet';
+  if (indexerNetwork === 'mainnet') return 'mainnet';
+  return 'testnet-10';
+}
+
+function bchNetworkFromEnvOrInfo(indexerNetwork?: HashwickNetwork): BchNetwork {
+  if (process.env.HASHWICK_NETWORK?.trim() === 'mainnet') return 'mainnet';
+  if (indexerNetwork === 'mainnet') return 'mainnet';
+  return 'chipnet';
+}
+
+/**
+ * Detect the settlement chain/network from `HASHWICK_CHAIN` / `HASHWICK_NETWORK`, falling back to
+ * the storefront indexer's `/api/indexer-info` so a seller daemon can be pointed at any storefront
+ * with no extra configuration.
+ */
+async function detectChainAndNetwork(): Promise<{
+  chain: HashwickChain;
+  network: HashwickNetwork;
+}> {
+  const rawChain = process.env.HASHWICK_CHAIN?.trim().toLowerCase();
+  let detectedChain: HashwickChain | undefined =
+    rawChain === 'bch' || rawChain === 'kaspa' ? rawChain : undefined;
+  let indexerNetwork: HashwickNetwork | undefined;
+
+  try {
+    const res = await fetch(`${indexerUrl}/api/indexer-info`, {
+      signal: AbortSignal.timeout(5_000),
+    });
+    if (res.ok) {
+      const info = (await res.json()) as { chain?: string; network?: string };
+      if (!detectedChain && (info.chain === 'bch' || info.chain === 'kaspa')) {
+        detectedChain = info.chain;
+      }
+      if (
+        info.network === 'chipnet' ||
+        info.network === 'testnet-10' ||
+        info.network === 'mainnet'
+      ) {
+        indexerNetwork = info.network;
+      }
+    }
+  } catch {
+    // Offline indexer discovery: fall back to explicit env vars / defaults.
+  }
+
+  const resolvedChain = detectedChain ?? 'bch';
+  const resolvedNetwork: HashwickNetwork =
+    resolvedChain === 'kaspa'
+      ? kaspaNetworkFromEnvOrInfo(indexerNetwork)
+      : bchNetworkFromEnvOrInfo(indexerNetwork);
+  return { chain: resolvedChain, network: resolvedNetwork };
+}
 
 function vaultPathFromArgs(): string | null {
   const args = process.argv.slice(2);
@@ -142,9 +209,24 @@ async function loadRecoveryPhraseConfig(
 
   const payoutAddress = (process.env.HASHWICK_PAYOUT_ADDRESS ?? '').trim();
   const payoutXpub = process.env.HASHWICK_PAYOUT_XPUB?.trim() || undefined;
+  if (chain === 'kaspa') {
+    const kaspaNetwork: KaspaNetwork = network === 'mainnet' ? 'mainnet' : 'testnet-10';
+    if (payoutAddress && !isValidKaspaAddress(payoutAddress, kaspaNetwork)) {
+      throw new Error(
+        `HASHWICK_PAYOUT_ADDRESS is not a valid ${kaspaNetwork} Kaspa address (expected ${
+          kaspaNetwork === 'mainnet' ? 'kaspa:…' : 'kaspatest:…'
+        })`,
+      );
+    }
+    if (payoutXpub && !isValidHdXpub(payoutXpub)) {
+      throw new Error('HASHWICK_PAYOUT_XPUB must be a valid BIP32 extended public key');
+    }
+  }
   if (!payoutAddress && !payoutXpub) {
     throw new Error(
-      'Set HASHWICK_PAYOUT_XPUB (watch-only, recommended) or HASHWICK_PAYOUT_ADDRESS so claimed BCH sale proceeds have a destination; a recovery phrase only restores seller signing/encryption keys.',
+      chain === 'kaspa'
+        ? 'Set HASHWICK_PAYOUT_XPUB (watch-only, recommended) or HASHWICK_PAYOUT_ADDRESS so claimed Kaspa sale proceeds have a destination; a recovery phrase only restores seller signing/encryption keys.'
+        : 'Set HASHWICK_PAYOUT_XPUB (watch-only, recommended) or HASHWICK_PAYOUT_ADDRESS so claimed BCH sale proceeds have a destination; a recovery phrase only restores seller signing/encryption keys.',
     );
   }
 
@@ -153,6 +235,8 @@ async function loadRecoveryPhraseConfig(
       createdAt,
       network,
       sellerHotPrivKeyHex: material.escrowClaimPrivateKeyHex,
+      sellerKaspaPrivKeyHex: material.kaspaClaimPrivateKeyHex,
+      sellerKaspaPubKeyHex: material.kaspaClaimPublicKeyHex,
       payoutAddress,
       payoutXpub,
       sellerKem,
@@ -247,15 +331,23 @@ async function loadSellerConfig(): Promise<LoadedSellerConfig> {
     return { cfg, catalog: [], source: 'generated' };
   }
 
-  const sellerHot = generateBchKeypair(network);
-  const sellerCold = generateBchKeypair(network);
+  const bchNetwork: BchNetwork = network === 'mainnet' ? 'mainnet' : 'chipnet';
+  const sellerHot = generateBchKeypair(bchNetwork);
+  const sellerCold = generateBchKeypair(bchNetwork);
+  const kaspaNetwork: KaspaNetwork = network === 'mainnet' ? 'mainnet' : 'testnet-10';
+  const sellerKaspa = generateKaspaKeypair(kaspaNetwork);
+  const kaspaColdPayout = generateKaspaKeypair(kaspaNetwork);
   const creatorIdentity = await pqCrypto.generateIdentity();
   const sellerKem = await pqCrypto.generateKem();
   const cfg: SavedDaemonConfig = {
     createdAt: new Date().toISOString(),
     network,
     sellerHotPrivKeyHex: sellerHot.privateKeyHex,
-    payoutAddress: process.env.HASHWICK_PAYOUT_ADDRESS ?? sellerCold.p2pkhAddress,
+    sellerKaspaPrivKeyHex: sellerKaspa.privateKeyHex,
+    sellerKaspaPubKeyHex: sellerKaspa.publicKeyHex,
+    payoutAddress:
+      process.env.HASHWICK_PAYOUT_ADDRESS ??
+      (chain === 'kaspa' ? kaspaColdPayout.address : sellerCold.p2pkhAddress),
     payoutXpub: process.env.HASHWICK_PAYOUT_XPUB,
     sellerKem,
     creatorIdentity: {
@@ -271,45 +363,112 @@ async function loadSellerConfig(): Promise<LoadedSellerConfig> {
 }
 
 async function main() {
+  const detected = await detectChainAndNetwork();
+  chain = detected.chain;
+  network = detected.network;
+  dataDir = resolve(process.env.HASHWICK_DATA_DIR ?? `./data/daemon-${network}`);
+  configPath = resolve(dataDir, 'seller-keys.json');
+
   const loaded = await loadSellerConfig();
   const cfg = loaded.cfg;
-  const provider = new ElectrumNetworkProvider(
-    network,
-    electrumHost ? { hostname: electrumHost } : {},
-  );
-  const sellerHot = keypairFromPrivateKey(Buffer.from(cfg.sellerHotPrivKeyHex, 'hex'), network);
-  const electrumClient: ZeroConfElectrumClient = {
-    async request(method: string, ...params: unknown[]) {
-      return provider.performRequest(method, ...(params as Array<string | number | boolean>));
-    },
-  };
 
   const store = new DaemonStore(resolve(dataDir, 'daemon.sqlite'));
   for (const item of loaded.catalog) {
     store.upsertCatalogItem(item);
   }
-  const worker = new OutboundSellerWorker({
+
+  const commonOptions = {
     indexerUrl,
     store,
-    provider,
-    electrumClient,
-    dsProofWaitMs: Number(process.env.HASHWICK_DSPROOF_WAIT_MS ?? 3500),
     creatorId: cfg.creatorIdentity.creator_id,
     creatorPublicKeyHex: cfg.creatorIdentity.public_key_hex,
     creatorSecretKeyHex: cfg.creatorIdentity.secret_key_hex,
-    sellerBchPrivateKeyHex: sellerHot.privateKeyHex,
-    sellerBchPublicKeyHex: sellerHot.publicKeyHex,
     payoutAddress: cfg.payoutAddress,
     payoutXpub: cfg.payoutXpub,
-    network,
     sellerKemEncapsKeyHex: cfg.sellerKem?.encaps_key_hex,
     sellerKemDecapsKeyHex: cfg.sellerKem?.decaps_key_hex,
     defaultMode,
-  });
+  } as const;
+
+  let worker: OutboundSellerWorker;
+  if (chain === 'kaspa') {
+    const kaspaNetwork: KaspaNetwork = network === 'mainnet' ? 'mainnet' : 'testnet-10';
+    if (cfg.payoutAddress && !isValidKaspaAddress(cfg.payoutAddress, kaspaNetwork)) {
+      throw new Error(
+        `HASHWICK_PAYOUT_ADDRESS is not a valid ${kaspaNetwork} Kaspa address (expected ${
+          kaspaNetwork === 'mainnet' ? 'kaspa:…' : 'kaspatest:…'
+        })`,
+      );
+    }
+    if (cfg.payoutXpub && !isValidHdXpub(cfg.payoutXpub)) {
+      throw new Error('HASHWICK_PAYOUT_XPUB must be a valid BIP32 extended public key');
+    }
+    if (!cfg.payoutAddress && !cfg.payoutXpub) {
+      throw new Error(
+        'Set HASHWICK_PAYOUT_XPUB (watch-only, recommended) or HASHWICK_PAYOUT_ADDRESS so claimed Kaspa sale proceeds have a destination.',
+      );
+    }
+
+    const sellerKaspa = cfg.sellerKaspaPrivKeyHex
+      ? {
+          privateKeyHex: cfg.sellerKaspaPrivKeyHex,
+          publicKeyHex:
+            cfg.sellerKaspaPubKeyHex ??
+            kaspaKeypairFromPrivateKey(cfg.sellerKaspaPrivKeyHex, kaspaNetwork).publicKeyHex,
+        }
+      : kaspaKeypairFromPrivateKey(cfg.sellerHotPrivKeyHex, kaspaNetwork);
+
+    // The BCH key is unused in Kaspa mode but kept for cross-chain backups/session compatibility.
+    const bchKey = keypairFromPrivateKey(
+      Buffer.from(cfg.sellerHotPrivKeyHex, 'hex'),
+      'chipnet',
+    );
+    const kaspaClient = new KaspaRestClient({
+      network: kaspaNetwork,
+      baseUrl: process.env.HASHWICK_KASPA_API_URL?.trim() || undefined,
+    });
+    worker = new OutboundSellerWorker({
+      ...commonOptions,
+      chain: 'kaspa',
+      network: kaspaNetwork,
+      kaspaClient,
+      sellerBchPrivateKeyHex: bchKey.privateKeyHex,
+      sellerBchPublicKeyHex: bchKey.publicKeyHex,
+      sellerKaspaPrivateKeyHex: sellerKaspa.privateKeyHex,
+      sellerKaspaPublicKeyHex: sellerKaspa.publicKeyHex,
+    });
+  } else {
+    const bchNetwork: BchNetwork = network === 'mainnet' ? 'mainnet' : 'chipnet';
+    const provider = new ElectrumNetworkProvider(
+      bchNetwork,
+      electrumHost ? { hostname: electrumHost } : {},
+    );
+    const sellerHot = keypairFromPrivateKey(
+      Buffer.from(cfg.sellerHotPrivKeyHex, 'hex'),
+      bchNetwork,
+    );
+    const electrumClient: ZeroConfElectrumClient = {
+      async request(method: string, ...params: unknown[]) {
+        return provider.performRequest(method, ...(params as Array<string | number | boolean>));
+      },
+    };
+    worker = new OutboundSellerWorker({
+      ...commonOptions,
+      chain: 'bch',
+      provider,
+      electrumClient,
+      dsProofWaitMs: Number(process.env.HASHWICK_DSPROOF_WAIT_MS ?? 3500),
+      sellerBchPrivateKeyHex: sellerHot.privateKeyHex,
+      sellerBchPublicKeyHex: sellerHot.publicKeyHex,
+      network: bchNetwork,
+    });
+  }
 
   await worker.start();
 
-  console.log(`Hashwick Lightweight Outbound Seller Server (${network}) connected`);
+  console.log(
+    `Hashwick Lightweight Outbound Seller Server (${chain} · ${network}) connected`,
+  );
   console.log(`  Indexer Mailbox: ${indexerUrl} (outbound-only · zero port forwarding)`);
   console.log(
     `  Identity Source: ${

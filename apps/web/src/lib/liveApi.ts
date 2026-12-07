@@ -1,10 +1,28 @@
 import {
+  buildKaspaRefundTx,
   buildSignedRefundTxBrowser,
   deriveHashLockEscrowAddress,
+  deriveKaspaEscrowAddress,
   derivePubkeyHex,
   extractPreimageFromClaimTxBrowser,
+  extractPreimageFromKaspaSignatureScript,
+  extractPreimageFromKaspaTx,
+  kaspaBytesToHex,
+  kaspaPrivateKeyToXOnlyPublicKey,
+  kaspaTxToRestModel,
   type BrowserBchNetwork,
+  type KaspaTransaction,
+  type KaspaUtxo,
 } from '@hashwick/contracts/browser';
+import {
+  getActiveChain,
+  getActiveKaspaNetwork,
+  getInstantRefundTimeoutBlocks,
+  isKaspaChain,
+  setActiveChain,
+  type HashwickChain,
+  type HashwickNetwork,
+} from './chainConfig';
 import type {
   FreePreviewKind,
   Listing,
@@ -12,7 +30,7 @@ import type {
   SignedMediaSource,
 } from '../data/catalog';
 import type { LiveSignedDirectInvoice, LiveSignedWrappedOffer } from './checkoutTypes';
-import { estimateUsdFromBch, formatFileSize, formatRefundWindow, formatWaitBadge } from './format';
+import { computeLiveUsdEstimate, formatFileSize, formatRefundWindow, formatWaitBadge } from './format';
 import { sha256BlobStreamHex, type WasmSealedEnvelope } from './wasmCrypto';
 
 export const INDEXER_URL =
@@ -96,13 +114,16 @@ export interface LivePurchaseRequest {
 }
 
 export interface LiveChainStatus {
-  network: 'chipnet' | 'mainnet';
+  chain?: HashwickChain;
+  network: HashwickNetwork;
   blockHeight: number;
+  virtualDaaScore?: number;
 }
 
 export interface LiveIndexerInfo {
   name: string;
-  network: 'chipnet' | 'mainnet';
+  chain?: HashwickChain;
+  network: HashwickNetwork;
   policy: 'free' | 'fee';
   feeAddress: string | null;
   minFeeSats: number;
@@ -113,11 +134,18 @@ export interface LiveIndexerInfo {
 
 export interface LiveEscrowStatus {
   blockHeight: number;
+  virtualDaaScore?: number;
   confirmations: number;
   blocksRemaining: number;
   canRefund: boolean;
   spent: boolean;
-  utxos: Array<{ txid: string; vout: number; satoshis: number }>;
+  utxos: Array<{
+    txid: string;
+    vout: number;
+    satoshis: number;
+    blockDaaScore?: number;
+    scriptPublicKeyHex?: string;
+  }>;
 }
 
 export interface LiveSignedSellerReportReply {
@@ -475,33 +503,41 @@ export function mapRemoteRowToListing(row: RemoteSignedListingRow, index: number
   // A global Creator Profile is authoritative: when it exists, its fields override stale
   // per-listing metadata (including a cleared `verifiedDomain: null`).
   const profileBody = row.creatorProfile?.body ?? null;
+  const chain = getActiveChain();
+  const ticker = chain === 'kaspa' ? 'KAS' : 'BCH';
   const priceBch = Number((b.priceSats / 1e8).toFixed(6));
-  const priceUsd = estimateUsdFromBch(priceBch);
+  const priceUsd = computeLiveUsdEstimate(priceBch, getCachedUsdPerCoin(chain));
   const mode = row.liveFulfillmentMode ?? (row.sellerOnline ? b.fulfillment.mode : 'manual');
   const refundTimeoutBlocks =
-    mode === 'instant' ? INSTANT_REFUND_TIMEOUT_BLOCKS : b.fulfillment.refundTimeoutBlocks;
-  const refundAfterLabel = formatRefundWindow(refundTimeoutBlocks);
+    mode === 'instant' ? getInstantRefundTimeoutBlocks(chain) : b.fulfillment.refundTimeoutBlocks;
+  const refundAfterLabel = formatRefundWindow(refundTimeoutBlocks, chain);
 
   const badgeLabel =
     mode === 'instant'
       ? 'Instant'
       : mode === 'next-block'
-        ? '~10 min'
+        ? chain === 'kaspa'
+          ? '~10s'
+          : '~10 min'
         : `Manual · ${formatWaitBadge(b.fulfillment.typicalWaitLabel)}`;
 
   const headline =
     mode === 'instant'
-      ? 'Automatic delivery · usually seconds'
+      ? chain === 'kaspa'
+        ? 'Automatic delivery · usually ~10 seconds'
+        : 'Automatic delivery · usually seconds'
       : mode === 'next-block'
-        ? 'Automated delivery (~10 min · next block)'
+        ? chain === 'kaspa'
+          ? 'Automated delivery (~10s · next block)'
+          : 'Automated delivery (~10 min · next block)'
         : `Manual approval · usually within ${b.fulfillment.typicalWaitLabel}`;
 
   const explanation =
     mode === 'instant'
       ? `An automatic seller client is online now. Storefront never sees your decryption key. Unilateral refund after ${refundAfterLabel} if unclaimed.`
       : mode === 'next-block'
-        ? `An automatic seller client is online and waits for 1 BCH block. Storefront never sees your decryption key. Unilateral refund after ${refundAfterLabel}.`
-        : `Request purchase with zero BCH locked. Once a seller client seals your post-quantum offer, pay and unlock. Unilateral refund after ${refundAfterLabel} if unclaimed.`;
+        ? `An automatic seller client is online and waits for 1 ${ticker === 'KAS' ? 'Kaspa' : 'BCH'} block. Storefront never sees your decryption key. Unilateral refund after ${refundAfterLabel}.`
+        : `Request purchase with zero ${ticker} locked. Once a seller client seals your post-quantum offer, pay and unlock. Unilateral refund after ${refundAfterLabel} if unclaimed.`;
 
   return {
     id: b.listingId,
@@ -684,6 +720,8 @@ export async function fetchIndexerInfoLive(): Promise<LiveIndexerInfo | null> {
     });
     if (!res.ok) return null;
     const data = (await res.json()) as LiveIndexerInfo;
+    const chain: HashwickChain = data.chain === 'kaspa' ? 'kaspa' : 'bch';
+    setActiveChain(chain, data.network);
     if (data.network === 'mainnet' || data.network === 'chipnet') {
       cachedNetwork = data.network;
     }
@@ -700,6 +738,8 @@ export async function fetchChainStatus(): Promise<LiveChainStatus | null> {
     });
     if (!res.ok) return null;
     const data = (await res.json()) as LiveChainStatus;
+    const chain: HashwickChain = data.chain === 'kaspa' ? 'kaspa' : 'bch';
+    setActiveChain(chain, data.network);
     if (data.network === 'mainnet' || data.network === 'chipnet') {
       cachedNetwork = data.network;
     }
@@ -707,6 +747,12 @@ export async function fetchChainStatus(): Promise<LiveChainStatus | null> {
   } catch {
     return null;
   }
+}
+
+function toXOnlyHex(pubkeyHex: string): string {
+  const trimmed = pubkeyHex.trim();
+  // 33-byte compressed secp256k1 pubkey (02/03 prefix + 32-byte x) -> 32-byte x-only.
+  return /^[0-9a-f]{66}$/i.test(trimmed) ? trimmed.slice(2) : trimmed;
 }
 
 export async function computeEscrowAddressLive(params: {
@@ -718,6 +764,19 @@ export async function computeEscrowAddressLive(params: {
   buyerChangePkhHex?: string;
   network?: BrowserBchNetwork;
 }): Promise<{ escrowAddress: string; buyerPubkeyHex: string }> {
+  if (isKaspaChain()) {
+    const derived = deriveKaspaEscrowAddress({
+      buyerPubkeyHex: toXOnlyHex(params.buyerPubkeyHex),
+      sellerPubkeyHex: toXOnlyHex(params.sellerPubkeyHex),
+      hashLockHex: params.hashLockHex,
+      refundTimeoutDaaScores: params.refundTimeoutBlocks,
+      network: getActiveKaspaNetwork(),
+    });
+    return {
+      escrowAddress: derived.escrowAddress,
+      buyerPubkeyHex: params.buyerPubkeyHex,
+    };
+  }
   // Pure browser-native deterministic CashScript P2SH32 derivation — zero trust in indexer!
   const derived = deriveHashLockEscrowAddress({
     buyerPubkeyHex: params.buyerPubkeyHex,
@@ -735,9 +794,15 @@ export async function computeEscrowAddressLive(params: {
   };
 }
 
-export async function fetchEscrowUtxosLive(
-  address: string,
-): Promise<Array<{ txid: string; vout: number; satoshis: number }>> {
+export interface LiveEscrowUtxo {
+  txid: string;
+  vout: number;
+  satoshis: number;
+  blockDaaScore?: number;
+  scriptPublicKeyHex?: string;
+}
+
+export async function fetchEscrowUtxosLive(address: string): Promise<LiveEscrowUtxo[]> {
   const urls = [`${INDEXER_URL}/api/chain/utxos?address=${encodeURIComponent(address)}`];
   if (WALLET_BRIDGE_URL) {
     urls.push(
@@ -748,9 +813,7 @@ export async function fetchEscrowUtxosLive(
     try {
       const res = await fetch(url, { signal: AbortSignal.timeout(8_000) });
       if (res.ok) {
-        const json = (await res.json()) as {
-          utxos: Array<{ txid: string; vout: number; satoshis: number }>;
-        };
+        const json = (await res.json()) as { utxos: LiveEscrowUtxo[] };
         return json.utxos;
       }
     } catch {
@@ -758,6 +821,32 @@ export async function fetchEscrowUtxosLive(
     }
   }
   return [];
+}
+
+/** Fee/mass estimate for a Kaspa transaction. Falls back to a feerate-only response server-side. */
+export async function fetchKaspaFeeEstimateLive(
+  transaction?: KaspaTransaction | Record<string, unknown>,
+): Promise<{ feeSompi?: number; mass?: number; feerate: number }> {
+  const res = await fetch(`${INDEXER_URL}/api/chain/fee-estimate`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(transaction ? { transaction } : {}),
+    signal: AbortSignal.timeout(10_000),
+  });
+  const json = (await res.json()) as {
+    feeSompi?: number;
+    mass?: number;
+    feerate?: number;
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new Error(json.error ?? `Kaspa fee estimate failed (${res.status})`);
+  }
+  return {
+    ...(typeof json.feeSompi === 'number' ? { feeSompi: json.feeSompi } : {}),
+    ...(typeof json.mass === 'number' ? { mass: json.mass } : {}),
+    feerate: typeof json.feerate === 'number' && json.feerate > 0 ? json.feerate : 1,
+  };
 }
 
 export async function fetchEscrowStatusLive(params: {
@@ -788,10 +877,33 @@ export async function fetchEscrowStatusLive(params: {
 export async function extractPreimageLive(params: {
   claimTxId?: string;
   claimTxHex?: string;
+  claimTxJson?: unknown;
   hashLockHex: string;
 }): Promise<string> {
   // Always extract locally in-browser first so claimTxHex & hashLockHex never leak to the indexer.
-  if (params.claimTxHex) {
+  if (isKaspaChain()) {
+    let local: Uint8Array | null = null;
+    const candidate = params.claimTxJson ?? params.claimTxHex;
+    if (candidate && typeof candidate === 'object') {
+      local = extractPreimageFromKaspaTx(
+        candidate as { inputs?: Array<{ signature_script?: string; signatureScript?: string }> },
+        params.hashLockHex,
+      );
+    } else if (typeof candidate === 'string') {
+      const trimmed = candidate.trim();
+      if (trimmed.startsWith('{')) {
+        try {
+          local = extractPreimageFromKaspaTx(JSON.parse(trimmed), params.hashLockHex);
+        } catch {
+          local = null;
+        }
+      }
+      if (!local) {
+        local = extractPreimageFromKaspaSignatureScript(trimmed, params.hashLockHex);
+      }
+    }
+    if (local) return kaspaBytesToHex(local);
+  } else if (params.claimTxHex) {
     const localPreimage = extractPreimageFromClaimTxBrowser(
       params.claimTxHex,
       params.hashLockHex,
@@ -833,6 +945,105 @@ export async function claimRefundLive(params: {
   cancelToken?: string;
   network?: BrowserBchNetwork;
 }): Promise<{ refundTxId: string; refundTxHex: string; refundAddress: string }> {
+  // 0. Kaspa relative-timeout refund signed in-browser.
+  if (isKaspaChain() && params.buyerPrivateKeyHex && params.refundAddress?.trim()) {
+    const cleanRefundAddr = params.refundAddress.trim();
+    const buyerXOnlyHex = kaspaBytesToHex(
+      kaspaPrivateKeyToXOnlyPublicKey(params.buyerPrivateKeyHex),
+    );
+    const derivedEscrow = deriveKaspaEscrowAddress({
+      buyerPubkeyHex: buyerXOnlyHex,
+      sellerPubkeyHex: toXOnlyHex(params.sellerPubkeyHex),
+      hashLockHex: params.hashLockHex,
+      refundTimeoutDaaScores: params.refundTimeoutBlocks,
+      network: getActiveKaspaNetwork(),
+    });
+    const escrowUtxos = await fetchEscrowUtxosLive(derivedEscrow.escrowAddress);
+    if (escrowUtxos.length === 0) {
+      throw new Error('No unspent UTXO found at escrow address (already claimed or refunded).');
+    }
+    const preferred =
+      (params.fundTxId ? escrowUtxos.find((u) => u.txid === params.fundTxId) : undefined) ??
+      escrowUtxos[0];
+    const targetUtxos = escrowUtxos.length > 1 && !params.fundTxId ? escrowUtxos : [preferred];
+
+    const kaspaUtxos: KaspaUtxo[] = targetUtxos.map((utxo) => ({
+      outpoint: { transactionId: utxo.txid, index: utxo.vout },
+      utxoEntry: {
+        amount: utxo.satoshis,
+        scriptPublicKey: {
+          version: 0,
+          scriptPublicKey: utxo.scriptPublicKeyHex ?? derivedEscrow.scriptPublicKeyHex,
+        },
+        ...(utxo.blockDaaScore === undefined
+          ? {}
+          : { blockDaaScore: utxo.blockDaaScore }),
+      },
+    }));
+    const totalIn = targetUtxos.reduce((sum, utxo) => sum + BigInt(utxo.satoshis), 0n);
+
+    const draft = buildKaspaRefundTx({
+      utxos: kaspaUtxos,
+      buyerPrivateKeyHex: params.buyerPrivateKeyHex,
+      redeemScriptHex: derivedEscrow.redeemScriptHex,
+      refundAddress: cleanRefundAddr,
+      refundTimeoutDaaScores: params.refundTimeoutBlocks,
+      feeSompi: 50_000n,
+      dustThresholdSompi: 10_000n,
+    });
+
+    let feeSompi = 50_000n;
+    try {
+      const estimate = await fetchKaspaFeeEstimateLive(kaspaTxToRestModel(draft.transaction));
+      if (typeof estimate.feeSompi === 'number' && estimate.feeSompi > 0) {
+        feeSompi = BigInt(Math.ceil(estimate.feeSompi));
+      }
+    } catch {
+      // Keep the conservative fixed draft fee when the estimate endpoint is unavailable.
+    }
+    if (totalIn - feeSompi < 10_000n) {
+      feeSompi = totalIn > 10_000n ? totalIn - 10_000n : feeSompi;
+    }
+
+    const signed = buildKaspaRefundTx({
+      utxos: kaspaUtxos,
+      buyerPrivateKeyHex: params.buyerPrivateKeyHex,
+      redeemScriptHex: derivedEscrow.redeemScriptHex,
+      refundAddress: cleanRefundAddr,
+      refundTimeoutDaaScores: params.refundTimeoutBlocks,
+      feeSompi,
+      dustThresholdSompi: 10_000n,
+    });
+
+    const bcastRes = await fetch(`${INDEXER_URL}/api/chain/broadcast`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ transaction: kaspaTxToRestModel(signed.transaction) }),
+      signal: AbortSignal.timeout(20_000),
+    });
+    const bcastJson = (await bcastRes.json()) as { txid?: string; error?: string };
+    if (!bcastRes.ok || !bcastJson.txid) {
+      throw new Error(
+        bcastJson.error ??
+          `Kaspa refund broadcast rejected (${bcastRes.status}) — check that the DAA timeout has elapsed.`,
+      );
+    }
+
+    if (params.requestId) {
+      void fetch(`${INDEXER_URL}/api/requests/${encodeURIComponent(params.requestId)}/refund`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(params.cancelToken ? { cancelToken: params.cancelToken } : {}),
+      }).catch(() => {});
+    }
+
+    return {
+      refundTxId: bcastJson.txid,
+      refundTxHex: JSON.stringify(kaspaTxToRestModel(signed.transaction)),
+      refundAddress: cleanRefundAddr,
+    };
+  }
+
   // 1. Pure browser-native CashScript refund signing (zero :4789 dev bridge needed!)
   if (params.buyerPrivateKeyHex && params.refundAddress?.trim()) {
     const cleanRefundAddr = params.refundAddress.trim();
@@ -1413,17 +1624,50 @@ export interface LiveFiatRates {
   source: string;
 }
 
-const DEFAULT_BROWSER_FIAT_RATES: LiveFiatRates = {
-  bchPerCurrency: { USD: 450, EUR: 415, GBP: 355 },
+const UNAVAILABLE_FIAT_RATES: LiveFiatRates = {
+  bchPerCurrency: { USD: 0, EUR: 0, GBP: 0 },
   updatedAt: new Date(0).toISOString(),
-  source: 'fallback-reference',
+  source: 'unavailable',
 };
 
-let cachedBrowserRates: { snapshot: LiveFiatRates; fetchedAtMs: number } | null = null;
+let cachedBrowserRates: {
+  chain: HashwickChain;
+  snapshot: LiveFiatRates;
+  fetchedAtMs: number;
+} | null = null;
+
+function isLiveRateSnapshot(snapshot: LiveFiatRates | null | undefined): boolean {
+  return Boolean(
+    snapshot &&
+      snapshot.source !== 'fallback-reference' &&
+      snapshot.source !== 'unavailable' &&
+      typeof snapshot.bchPerCurrency?.USD === 'number' &&
+      Number.isFinite(snapshot.bchPerCurrency.USD) &&
+      snapshot.bchPerCurrency.USD > 0,
+  );
+}
+
+/** Return the last live USD/coin rate cached for `chain`, or `undefined` when unavailable. */
+export function getCachedUsdPerCoin(chain: HashwickChain = getActiveChain()): number | undefined {
+  if (
+    cachedBrowserRates &&
+    cachedBrowserRates.chain === chain &&
+    isLiveRateSnapshot(cachedBrowserRates.snapshot)
+  ) {
+    return cachedBrowserRates.snapshot.bchPerCurrency.USD;
+  }
+  return undefined;
+}
 
 export async function fetchFiatRatesLive(): Promise<LiveFiatRates> {
+  const chain = getActiveChain();
   const now = Date.now();
-  if (cachedBrowserRates && now - cachedBrowserRates.fetchedAtMs < 60_000) {
+  if (
+    cachedBrowserRates &&
+    cachedBrowserRates.chain === chain &&
+    isLiveRateSnapshot(cachedBrowserRates.snapshot) &&
+    now - cachedBrowserRates.fetchedAtMs < 60_000
+  ) {
     return cachedBrowserRates.snapshot;
   }
   try {
@@ -1431,16 +1675,24 @@ export async function fetchFiatRatesLive(): Promise<LiveFiatRates> {
       signal: AbortSignal.timeout(5_000),
     });
     if (res.ok) {
-      const snapshot = (await res.json()) as LiveFiatRates;
-      if (snapshot?.bchPerCurrency?.USD > 0) {
-        cachedBrowserRates = { snapshot, fetchedAtMs: now };
+      const snapshot = (await res.json()) as LiveFiatRates & { chain?: HashwickChain };
+      if (isLiveRateSnapshot(snapshot)) {
+        const snapshotChain = snapshot.chain ?? chain;
+        cachedBrowserRates = { chain: snapshotChain, snapshot, fetchedAtMs: now };
         return snapshot;
       }
     }
   } catch {
     // fallback
   }
-  return cachedBrowserRates?.snapshot ?? DEFAULT_BROWSER_FIAT_RATES;
+  if (
+    cachedBrowserRates &&
+    cachedBrowserRates.chain === chain &&
+    isLiveRateSnapshot(cachedBrowserRates.snapshot)
+  ) {
+    return cachedBrowserRates.snapshot;
+  }
+  return UNAVAILABLE_FIAT_RATES;
 }
 
 export function formatFiatCents(
@@ -1583,9 +1835,11 @@ export async function publishListingLive(payload: {
   fileContentBase64: string;
   cover?: { mimeType: string; contentBase64: string };
   previews?: Array<{ title: string; mimeType: string; contentBase64: string }>;
+  anchorTxHex?: string;
+  anchorTxId?: string;
 }): Promise<{
   listingId: string;
-  anchorTxId: string;
+  anchorTxId?: string;
   ciphertextSha256: string;
   hMasterHex: string;
   creatorId: string;
@@ -1610,12 +1864,12 @@ export async function publishListingLive(payload: {
     sellerOnline?: boolean;
     error?: string;
   };
-  if (!res.ok || !json.anchorTxId) {
+  if (!res.ok || !json.listingId || !json.creatorId) {
     throw new Error(json.error ?? `Adding listing failed (${res.status})`);
   }
   return json as {
     listingId: string;
-    anchorTxId: string;
+    anchorTxId?: string;
     ciphertextSha256: string;
     hMasterHex: string;
     creatorId: string;

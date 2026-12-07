@@ -11,11 +11,13 @@ import {
   Zap,
 } from 'lucide-react';
 import { CATEGORIES, type Category, type Listing } from '../data/catalog';
+import { chainTicker, type HashwickChain } from '../lib/chainConfig';
 import { CoverArt } from './CoverArt';
 import { FulfillmentBadge } from './FulfillmentBadge';
 import { ListingCard } from './ListingCard';
 
 interface CatalogPageProps {
+  chain?: HashwickChain;
   catalog: Listing[];
   loading?: boolean;
   searchQuery: string;
@@ -39,6 +41,7 @@ function matchesSearch(listing: Listing, query: string): boolean {
 }
 
 export const CatalogPage: React.FC<CatalogPageProps> = ({
+  chain = 'bch',
   catalog,
   loading = false,
   searchQuery,
@@ -49,6 +52,7 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
   onOpenAbout,
   onOpenPublish,
 }) => {
+  const ticker = chainTicker(chain);
   const [activeCategory, setActiveCategory] = useState<Category>('All');
   const [onlyInstant, setOnlyInstant] = useState(false);
   const [onlyVerifiedDomain, setOnlyVerifiedDomain] = useState(false);
@@ -126,9 +130,9 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
             The digital goods marketplace.
           </h1>
           <p className="text-sm sm:text-base leading-relaxed text-[var(--hw-ink-muted)]">
-            Buy and sell DRM-free music, books, software, and datasets directly on Bitcoin Cash,
-            with no middlemen and a 0% cut. Verified samples and atomic settlement let you buy
-            without trusting the seller.{' '}
+            Sell and buy digital files directly with{' '}
+            {chain === 'kaspa' ? 'Kaspa' : 'Bitcoin Cash'}. Files stay encrypted until payment
+            settles, and buyers are protected by an on-chain refund.{' '}
             <a
               href="#/about"
               onClick={(event) => {
@@ -353,7 +357,7 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
                 <div className="pt-4 border-t border-[var(--hw-border)] flex flex-wrap items-center justify-between gap-4">
                   <div className="flex items-center gap-2.5">
                     <span className="inline-flex items-center rounded-full px-3 py-1 font-mono-code text-sm font-bold leading-none bg-[var(--hw-lime)] text-[var(--hw-lime-fg)]">
-                      {featuredListing.priceBch} BCH
+                      {featuredListing.priceBch} {ticker}
                     </span>
                     {featuredListing.priceUsd > 0 && (
                       <span className="font-mono-code text-sm text-[var(--hw-ink-muted)]">
@@ -394,7 +398,7 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
                 <>
                   <p className="text-base font-semibold text-[var(--hw-ink)]">No listings yet</p>
                   <p className="text-sm text-[var(--hw-ink-muted)] max-w-md mx-auto">
-                    This storefront is empty. Connect a BCH wallet and add the first listing.
+                    This storefront is empty. Connect a {ticker} wallet and add the first listing.
                   </p>
                   <button
                     onClick={onOpenPublish}
@@ -424,6 +428,7 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
                 <ListingCard
                   key={listing.id}
                   listing={listing}
+                  chain={chain}
                   onOpenListing={onOpenListing}
                   onOpenCreator={onOpenCreator}
                 />
