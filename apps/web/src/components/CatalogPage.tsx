@@ -281,11 +281,12 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
             aria-label={`View ${featuredListing.title}`}
             className="group grid grid-cols-1 md:grid-cols-12 rounded-2xl overflow-hidden border border-[var(--hw-border)] bg-[var(--hw-surface)] shadow-[0_1px_2px_rgba(20,10,51,0.03)] hover:border-[var(--hw-border-strong)] hover:shadow-[0_16px_40px_rgba(20,10,51,0.08)] transition-all cursor-pointer"
           >
-            <div className="relative md:col-span-6 aspect-[16/10] md:aspect-auto overflow-hidden">
+            <div className="relative md:col-span-6 aspect-square max-h-[20rem] md:max-h-[26rem] md:self-center overflow-hidden bg-[var(--hw-surface-subtle)]">
               <CoverArt
                 category={featuredListing.category}
                 imageUrl={featuredListing.cover?.url ?? null}
                 altText={`${featuredListing.title} cover art`}
+                fit="contain"
                 className="w-full h-full group-hover:scale-[1.02] transition-transform duration-500"
               />
               <span className="absolute top-3 left-3 rounded-md bg-black/70 backdrop-blur-sm px-2 py-0.5 text-sm font-medium text-white">

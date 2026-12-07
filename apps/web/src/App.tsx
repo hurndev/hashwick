@@ -666,7 +666,15 @@ export const App: React.FC = () => {
             </button>
           </div>
           <span className="text-sm text-[var(--hw-ink-faint)]">
-            Powered by Hashwick Protocol
+            Powered by{' '}
+            <a
+              href="https://github.com/hurndev/hashwick"
+              target="_blank"
+              rel="noreferrer"
+              className="font-medium text-[var(--hw-ink-muted)] hover:text-[var(--hw-accent)] hover:underline"
+            >
+              Hashwick Protocol
+            </a>
           </span>
         </div>
       </footer>

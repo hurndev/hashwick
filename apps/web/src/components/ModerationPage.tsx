@@ -40,6 +40,26 @@ type ModerationTab = 'listings' | 'reports' | 'banned';
 type ListingBody = RemoteSignedListingRow['signedListing']['body'];
 type ListingPreview = ListingBody['previews'][number];
 
+const ADMIN_TOKEN_STORAGE_KEY = 'hashwick.moderation.admin-token.v1';
+
+function readStoredAdminToken(): string {
+  try {
+    return window.localStorage.getItem(ADMIN_TOKEN_STORAGE_KEY) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+function writeStoredAdminToken(token: string): void {
+  try {
+    const trimmed = token.trim();
+    if (trimmed) window.localStorage.setItem(ADMIN_TOKEN_STORAGE_KEY, trimmed);
+    else window.localStorage.removeItem(ADMIN_TOKEN_STORAGE_KEY);
+  } catch {
+    // Storage can be unavailable in private browsing; in-memory state still works.
+  }
+}
+
 const RANDOM_SAMPLING_LABELS: Record<string, string> = {
   none: 'Not enabled',
   awaiting_block: 'Awaiting anchor block',
@@ -384,7 +404,7 @@ export const ModerationPage: React.FC<ModerationPageProps> = ({
   onBack,
 }) => {
   const [activeTab, setActiveTab] = useState<ModerationTab>('listings');
-  const [adminToken, setAdminToken] = useState('');
+  const [adminToken, setAdminToken] = useState(() => readStoredAdminToken());
   const [listings, setListings] = useState<RemoteSignedListingRow[]>([]);
   const [reports, setReports] = useState<LiveDefectReport[]>([]);
   const [bannedCreators, setBannedCreators] = useState<LiveBannedCreator[]>([]);
@@ -599,7 +619,10 @@ export const ModerationPage: React.FC<ModerationPageProps> = ({
               id="moderation-admin-token"
               type="password"
               value={adminToken}
-              onChange={(event) => setAdminToken(event.target.value)}
+              onChange={(event) => {
+                setAdminToken(event.target.value);
+                writeStoredAdminToken(event.target.value);
+              }}
               placeholder="Paste HASHWICK_ADMIN_TOKEN"
               autoComplete="off"
               className="hw-input min-w-0 flex-1 rounded-xl px-3.5 py-2 font-mono-code text-sm"
@@ -611,9 +634,21 @@ export const ModerationPage: React.FC<ModerationPageProps> = ({
             >
               Load data
             </button>
+            {adminToken.trim() && (
+              <button
+                type="button"
+                onClick={() => {
+                  setAdminToken('');
+                  writeStoredAdminToken('');
+                }}
+                className="rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface)] px-4 py-2 text-sm font-semibold text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)] hover:border-[var(--hw-border-strong)] cursor-pointer"
+              >
+                Forget
+              </button>
+            )}
           </div>
           <p className="text-sm text-[var(--hw-ink-faint)]">
-            The token stays in this tab only and is never written to browser storage.
+            Saved in this browser so you only enter it once. Use Forget to remove it.
           </p>
         </div>
       )}

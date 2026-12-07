@@ -34,11 +34,12 @@ export const ListingCard: React.FC<ListingCardProps> = ({
       aria-label={`View ${listing.title}`}
       className="group flex flex-col rounded-2xl overflow-hidden border border-[var(--hw-border)] bg-[var(--hw-surface)] shadow-[0_1px_2px_rgba(20,10,51,0.03)] hover:border-[var(--hw-accent)]/40 hover:-translate-y-1 hover:shadow-[0_14px_32px_rgba(20,10,51,0.09)] transition-all duration-200 cursor-pointer"
     >
-      <div className="relative aspect-[16/10] overflow-hidden border-b border-[var(--hw-border)]">
+      <div className="relative aspect-square max-h-72 overflow-hidden border-b border-[var(--hw-border)] bg-[var(--hw-surface-subtle)]">
         <CoverArt
           category={listing.category}
           imageUrl={listing.cover?.url ?? null}
           altText={`${listing.title} cover art`}
+          fit="contain"
           className="w-full h-full group-hover:scale-[1.03] transition-transform duration-500"
         />
         <span className="absolute top-3 left-3 rounded-md bg-black/70 backdrop-blur-sm px-2 py-0.5 text-sm font-medium text-white">

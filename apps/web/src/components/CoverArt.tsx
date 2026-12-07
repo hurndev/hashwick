@@ -8,6 +8,8 @@ interface CoverArtProps {
   imageUrl?: string | null;
   altText?: string;
   className?: string;
+  /** `contain` shows the whole image with breathing room; `cover` fills and crops. */
+  fit?: 'cover' | 'contain';
 }
 
 export const CoverArt: React.FC<CoverArtProps> = ({
@@ -15,30 +17,33 @@ export const CoverArt: React.FC<CoverArtProps> = ({
   imageUrl,
   altText = 'Listing cover art',
   className = 'w-full h-full',
+  fit = 'cover',
 }) => {
   if (imageUrl) {
     return (
       <img
         src={imageUrl}
         alt={altText}
-        className={`${className} object-cover`}
+        className={`${className} ${fit === 'contain' ? 'object-contain' : 'object-cover'}`}
         loading="lazy"
         decoding="async"
       />
     );
   }
 
-  return <CategoryCoverArt category={category} className={className} />;
+  return <CategoryCoverArt category={category} className={className} fit={fit} />;
 };
 
 const CategoryCoverArt: React.FC<{
   category: ListingCategory;
   className?: string;
-}> = ({ category, className = 'w-full h-full' }) => {
+  fit?: 'cover' | 'contain';
+}> = ({ category, className = 'w-full h-full', fit = 'cover' }) => {
+  const preserveAspectRatio = fit === 'contain' ? 'xMidYMid meet' : 'xMidYMid slice';
   switch (category) {
     case 'Music':
       return (
-        <svg viewBox="0 0 400 300" className={className} preserveAspectRatio="xMidYMid slice">
+        <svg viewBox="0 0 400 300" className={className} preserveAspectRatio={preserveAspectRatio}>
           <rect width="400" height="300" fill="#120A2B" />
           <g opacity="0.16" stroke="#A69DCC" strokeWidth="1">
             {[40, 80, 120, 160, 200, 240, 280, 320, 360].map((x) => (
@@ -74,7 +79,7 @@ const CategoryCoverArt: React.FC<{
 
     case 'Books & Zines':
       return (
-        <svg viewBox="0 0 400 300" className={className} preserveAspectRatio="xMidYMid slice">
+        <svg viewBox="0 0 400 300" className={className} preserveAspectRatio={preserveAspectRatio}>
           <rect width="400" height="300" fill="#160E36" />
           <rect x="58" y="42" width="138" height="216" rx="4" fill="#F5F2FF" />
           <rect x="204" y="42" width="138" height="216" rx="4" fill="#EAE4FF" />
@@ -98,7 +103,7 @@ const CategoryCoverArt: React.FC<{
 
     case 'Software':
       return (
-        <svg viewBox="0 0 400 300" className={className} preserveAspectRatio="xMidYMid slice">
+        <svg viewBox="0 0 400 300" className={className} preserveAspectRatio={preserveAspectRatio}>
           <rect width="400" height="300" fill="#140D2E" />
           <rect x="34" y="34" width="332" height="232" rx="8" fill="#1E1445" stroke="#3B2C78" strokeWidth="1.5" />
           {[90, 162, 234, 306].map((cx, idx) => (
@@ -139,7 +144,7 @@ const CategoryCoverArt: React.FC<{
 
     case 'Datasets':
       return (
-        <svg viewBox="0 0 400 300" className={className} preserveAspectRatio="xMidYMid slice">
+        <svg viewBox="0 0 400 300" className={className} preserveAspectRatio={preserveAspectRatio}>
           <rect width="400" height="300" fill="#0B1829" />
           <g stroke="#1E3A5F" strokeWidth="1" fill="none">
             <circle cx="200" cy="150" r="45" />
@@ -170,7 +175,7 @@ const CategoryCoverArt: React.FC<{
 
     case 'Audio & Samples':
       return (
-        <svg viewBox="0 0 400 300" className={className} preserveAspectRatio="xMidYMid slice">
+        <svg viewBox="0 0 400 300" className={className} preserveAspectRatio={preserveAspectRatio}>
           <rect width="400" height="300" fill="#1C1242" />
           <g>
             {[
