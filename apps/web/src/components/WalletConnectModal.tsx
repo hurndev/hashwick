@@ -153,22 +153,17 @@ export const WalletConnectModal: React.FC<WalletConnectModalProps> = ({
               </h2>
               <span
                 className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-sm font-semibold ${
-                  network === 'mainnet'
+                  (connectedWallet?.network ?? network) === 'mainnet'
                     ? 'bg-[var(--hw-verified-soft)] text-[var(--hw-verified)]'
                     : 'bg-[var(--hw-warning-soft)] text-[var(--hw-warning)]'
                 }`}
               >
-                {network === 'mainnet' ? 'BCH Mainnet' : 'BCH Chipnet'}
+                {(connectedWallet?.network ?? network) === 'mainnet' ? 'BCH Mainnet' : 'BCH Chipnet'}
               </span>
             </div>
-            <p className="text-sm text-[var(--hw-ink-muted)]">
-              {connectedWallet
-                ? `Active on BCH ${connectedWallet.network === 'mainnet' ? 'Mainnet' : 'Chipnet'}.`
-                : 'Sign listing anchors and optional 1-tap escrow payments directly from your wallet.'}
-            </p>
-            {!connectedWallet && network !== 'mainnet' && (
-              <p className="text-sm font-medium text-[var(--hw-warning)]">
-                Chipnet is a test network — use test BCH only.
+            {!connectedWallet && (
+              <p className="text-sm text-[var(--hw-ink-muted)]">
+                Sign listing anchors and optional 1-tap escrow payments directly from your wallet.
               </p>
             )}
           </div>

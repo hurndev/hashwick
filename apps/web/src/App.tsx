@@ -512,7 +512,7 @@ export const App: React.FC = () => {
             ) : initialLoading ? (
               <div className="py-20 flex flex-col items-center justify-center gap-3 text-sm text-[var(--hw-ink-muted)]">
                 <Loader2 className="h-6 w-6 animate-spin text-[var(--hw-accent)]" />
-                <span>Loading listing from BCH indexer…</span>
+                <span>Loading listing…</span>
               </div>
             ) : (
               <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-12 text-center space-y-4">

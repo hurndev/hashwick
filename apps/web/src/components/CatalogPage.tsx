@@ -126,8 +126,19 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
             The digital goods marketplace.
           </h1>
           <p className="text-sm sm:text-base leading-relaxed text-[var(--hw-ink-muted)]">
-            Buy and sell DRM-free music, books, software, and datasets directly, settled atomically
-            on Bitcoin Cash with cryptographic proofs, zero middlemen, and a 0% sales cut.
+            Buy and sell DRM-free music, books, software, and datasets directly on Bitcoin Cash,
+            with no middlemen and a 0% cut. Verified samples and atomic settlement let you buy
+            without trusting the seller.{' '}
+            <a
+              href="#/about"
+              onClick={(event) => {
+                event.preventDefault();
+                onOpenAbout();
+              }}
+              className="font-medium text-[var(--hw-accent)] hover:underline whitespace-nowrap"
+            >
+              Learn more
+            </a>
           </p>
         </div>
 
@@ -376,7 +387,7 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
                 <>
                   <Loader2 className="mx-auto h-5 w-5 animate-spin text-[var(--hw-accent)]" />
                   <p className="text-sm font-medium text-[var(--hw-ink-muted)]">
-                    Loading listings from the indexer…
+                    Loading listings…
                   </p>
                 </>
               ) : (
