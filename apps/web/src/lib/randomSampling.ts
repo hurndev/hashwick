@@ -108,17 +108,17 @@ export function clampSampleCountForPackage(
   return Math.max(1, Math.min(15, Math.floor(requestedCount), maxSafe));
 }
 
-const MAX_SUGGESTED_SAMPLES = 6;
+const MAX_SUGGESTED_SAMPLES = 3;
 
 /**
- * Compute a sensible default sample count targeting ~10% of total slices:
- * - Minimum 1 (e.g. a single 3-minute MP3 (~10 slices) or single image defaults to 1 sample)
- * - Scales up with larger releases (e.g. 3-track EP → ~3, 10-track album or novel → 6)
- * - Capped at `MAX_SUGGESTED_SAMPLES` (6) and never exceeding `maxSafe` (per-file 50% cap)
+ * Compute a sensible default sample count targeting ~5% of total slices:
+ * - Minimum 1 (never 0), e.g. a single 3-minute MP3 or single image defaults to 1 sample
+ * - Scales slowly with larger releases (e.g. 3-track EP → 2, 10-track album or novel → 3)
+ * - Capped at `MAX_SUGGESTED_SAMPLES` (3) and never exceeding `maxSafe` (per-file 50% cap)
  */
 export function computeSuggestedSampleCount(totalSlices: number, maxSafe: number): number {
   if (totalSlices <= 1 || maxSafe <= 1) return 1;
-  const target = Math.floor(totalSlices / 10);
+  const target = Math.round(totalSlices / 20);
   return Math.max(1, Math.min(MAX_SUGGESTED_SAMPLES, maxSafe, target));
 }
 

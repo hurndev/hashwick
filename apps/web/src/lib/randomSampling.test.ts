@@ -479,17 +479,19 @@ describe('Phase 2.2 client-side ZIP, EPUB/CBZ slicing, reassembly & block-hash s
     expect(pickedMax.filter((s) => s.artifactId.startsWith('f1-')).length).toBe(1);
   });
 
-  it('suggests sensible default sample counts scaled to release size (~10% target, 1..6)', () => {
-    // 1 single 3-minute MP3 (~10 slices) -> 1 sample (~10%), NOT 3 (~30%)
+  it('suggests sensible default sample counts scaled to release size (~5% target, 1..3, never 0)', () => {
+    // 1 single 3-minute MP3 (~10 slices) -> 1 sample, NOT 3 (~30%)
     expect(computeSuggestedSampleCount(10, 5)).toBe(1);
     // 1 single image (3 slices, maxSafe 1) -> 1 sample
     expect(computeSuggestedSampleCount(3, 1)).toBe(1);
-    // 1 longer 6-min track / 20-page PDF (20 slices) -> 2 samples (~10%)
-    expect(computeSuggestedSampleCount(20, 10)).toBe(2);
-    // 3-track EP (~35 slices) -> 3 samples (~8.6%)
-    expect(computeSuggestedSampleCount(35, 15)).toBe(3);
-    // 10-track album (~115 slices) -> capped at 6 samples
-    expect(computeSuggestedSampleCount(115, 15)).toBe(6);
+    // Never suggests zero, even for empty/unknown packages
+    expect(computeSuggestedSampleCount(0, 0)).toBe(1);
+    // 1 longer 6-min track / 20-page PDF (20 slices) -> 1 sample (~5%)
+    expect(computeSuggestedSampleCount(20, 10)).toBe(1);
+    // 3-track EP (~35 slices) -> 2 samples (~5.7%)
+    expect(computeSuggestedSampleCount(35, 15)).toBe(2);
+    // 10-track album (~115 slices) -> capped at 3 samples
+    expect(computeSuggestedSampleCount(115, 15)).toBe(3);
 
     // Pre-slice size-based estimator matches real-world expectations
     const singleMp3 = estimateSuggestedSampleCount([
@@ -504,7 +506,7 @@ describe('Phase 2.2 client-side ZIP, EPUB/CBZ slicing, reassembly & block-hash s
         sizeBytes: 5_000_000,
       })),
     );
-    expect(tenTrackAlbum.suggestedCount).toBe(6);
+    expect(tenTrackAlbum.suggestedCount).toBe(3);
 
     const tenImagePack = estimateSuggestedSampleCount(
       Array.from({ length: 10 }, (_, i) => ({
@@ -513,7 +515,7 @@ describe('Phase 2.2 client-side ZIP, EPUB/CBZ slicing, reassembly & block-hash s
         sizeBytes: 1_200_000,
       })),
     );
-    expect(tenImagePack.suggestedCount).toBe(3);
+    expect(tenImagePack.suggestedCount).toBe(2);
     expect(tenImagePack.maxSafe).toBe(10);
 
     // Exact package helper honors per-file 50% cap
