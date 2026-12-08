@@ -744,7 +744,7 @@ export const App: React.FC = () => {
             mergedSellerListingRows.find((r) => r.listingId === route.listingId) ?? null;
           return editingRow ? (
             <PublishPage
-              key={`edit:${editingRow.listingId}:${editingRow.revision}`}
+              key={`edit:${editingRow.listingId}`}
               editingListing={editingRow}
               chain={activeChain}
               network={activeNetwork}

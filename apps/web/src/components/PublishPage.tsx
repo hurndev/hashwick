@@ -1085,7 +1085,9 @@ export const PublishPage: React.FC<PublishPageProps> = ({
           </h1>
           <p className="mt-1 text-sm sm:text-base text-[var(--hw-ink-muted)]">
             {isEditing && editingListing
-              ? `Update the details, price, or delivery settings for revision #${editingListing.revision + 1}.`
+              ? submitted && livePublish?.revision
+                ? `Revision #${livePublish.revision} saved.`
+                : `Update the details, price, or delivery settings for revision #${editingListing.revision + 1}.`
               : 'Describe your work, choose what buyers receive, and set your price. Files are encrypted in your browser before publishing.'}
           </p>
         </div>
