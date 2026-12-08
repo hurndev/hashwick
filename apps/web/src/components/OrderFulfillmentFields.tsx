@@ -1,11 +1,12 @@
 import React from 'react';
-import { Check, Clock, Zap } from 'lucide-react';
+import { Check, Clock, Settings, Zap } from 'lucide-react';
 import { hoursToRefundBlocks, type HashwickChain } from '../lib/chainConfig';
 import {
   KASPA_REFUND_TIMEOUT_OPTIONS,
   MANUAL_WAIT_OPTIONS,
   REFUND_TIMEOUT_OPTIONS,
   formatRefundWindow,
+  parseTypicalWaitHours,
 } from '../lib/format';
 
 interface OrderFulfillmentFieldsProps {
@@ -13,6 +14,11 @@ interface OrderFulfillmentFieldsProps {
   manualTypicalWait: string;
   maxRefundHours: string;
   chain?: HashwickChain;
+  /** Resolved creator-profile reply/refund values; when present, replaces the two dropdowns. */
+  profileSummary?: {
+    expectedReplyLabel: string;
+    refundLabel: string;
+  } | null;
   onAutoSpeedChange: (value: 'instant' | 'next-block') => void;
   onManualTypicalWaitChange: (value: string) => void;
   onMaxRefundHoursChange: (value: string) => void;
@@ -40,6 +46,7 @@ export const OrderFulfillmentFields: React.FC<OrderFulfillmentFieldsProps> = ({
   manualTypicalWait,
   maxRefundHours,
   chain = 'bch',
+  profileSummary = null,
   onAutoSpeedChange,
   onManualTypicalWaitChange,
   onMaxRefundHoursChange,
@@ -47,6 +54,7 @@ export const OrderFulfillmentFields: React.FC<OrderFulfillmentFieldsProps> = ({
   const isKaspa = chain === 'kaspa';
   const manualBlocks = hoursToRefundBlocks(Number(maxRefundHours || '48'), chain);
   const refundOptions = isKaspa ? KASPA_REFUND_TIMEOUT_OPTIONS : REFUND_TIMEOUT_OPTIONS;
+  const replyHours = parseTypicalWaitHours(manualTypicalWait);
 
   return (
     <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-6 space-y-5">
@@ -105,54 +113,69 @@ export const OrderFulfillmentFields: React.FC<OrderFulfillmentFieldsProps> = ({
       )}
 
       <div className="space-y-2.5 pt-2 border-t border-[var(--hw-border)]">
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div className="space-y-1.5">
-            <label className="block text-sm font-medium text-[var(--hw-ink-muted)]">
-              Expected reply time <span className="font-normal text-[var(--hw-ink-faint)]">(required)</span>
-            </label>
-            <select
-              required
-              value={manualTypicalWait}
-              onChange={(event) => onManualTypicalWaitChange(event.target.value)}
-              className="hw-input w-full rounded-xl px-3.5 py-2.5 text-sm"
-            >
-              <option value="">Select your usual reply time</option>
-              {manualTypicalWait && !MANUAL_WAIT_OPTIONS.some((opt) => opt.value === manualTypicalWait) && (
-                <option value={manualTypicalWait}>Usually {manualTypicalWait}</option>
-              )}
-              {MANUAL_WAIT_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
+        {profileSummary ? (
+          <div className="rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-4 py-3 space-y-1">
+            <div className="flex items-center gap-2 text-sm font-semibold text-[var(--hw-ink)]">
+              <Settings className="h-4 w-4 text-[var(--hw-accent)] shrink-0" />
+              Manual reply: {profileSummary.expectedReplyLabel} · Refund timeout:{' '}
+              {profileSummary.refundLabel}
+            </div>
+            <p className="text-sm text-[var(--hw-ink-faint)]">Managed in Seller Profile.</p>
           </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="space-y-1.5">
+              <label className="block text-sm font-medium text-[var(--hw-ink-muted)]">
+                Expected reply time <span className="font-normal text-[var(--hw-ink-faint)]">(required)</span>
+              </label>
+              <select
+                required
+                value={manualTypicalWait}
+                onChange={(event) => onManualTypicalWaitChange(event.target.value)}
+                className="hw-input w-full rounded-xl px-3.5 py-2.5 text-sm"
+              >
+                <option value="">Select your usual reply time</option>
+                {manualTypicalWait && !MANUAL_WAIT_OPTIONS.some((opt) => opt.value === manualTypicalWait) && (
+                  <option value={manualTypicalWait}>Usually {manualTypicalWait}</option>
+                )}
+                {MANUAL_WAIT_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
 
-          <div className="space-y-1.5">
-            <label className="block text-sm font-medium text-[var(--hw-ink-muted)]">
-              Refund timeout
-            </label>
-            <select
-              value={maxRefundHours}
-              onChange={(event) => onMaxRefundHoursChange(event.target.value)}
-              className="hw-input w-full rounded-xl px-3.5 py-2.5 text-sm"
-            >
-              {!refundOptions.some((opt) => opt.hours === maxRefundHours) && (
-                <option value={maxRefundHours}>
-                  {isKaspa
-                    ? formatRefundWindow(manualBlocks, chain)
-                    : `${formatRefundWindow(manualBlocks, chain)} (${manualBlocks} blocks)`}
-                </option>
-              )}
-              {refundOptions.map((opt) => (
-                <option key={opt.hours} value={opt.hours}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
+            <div className="space-y-1.5">
+              <label className="block text-sm font-medium text-[var(--hw-ink-muted)]">
+                Refund timeout
+              </label>
+              <select
+                value={maxRefundHours}
+                onChange={(event) => onMaxRefundHoursChange(event.target.value)}
+                className="hw-input w-full rounded-xl px-3.5 py-2.5 text-sm"
+              >
+                {!refundOptions.some((opt) => opt.hours === maxRefundHours) && (
+                  <option value={maxRefundHours}>
+                    {isKaspa
+                      ? formatRefundWindow(manualBlocks, chain)
+                      : `${formatRefundWindow(manualBlocks, chain)} (${manualBlocks} blocks)`}
+                  </option>
+                )}
+                {refundOptions.map((opt) => {
+                  const hours = Number(opt.hours);
+                  const tooShort = replyHours != null && hours < replyHours;
+                  return (
+                    <option key={opt.hours} value={opt.hours} disabled={tooShort}>
+                      {opt.label}
+                      {tooShort ? ' (shorter than reply time)' : ''}
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
           </div>
-        </div>
-
+        )}
       </div>
     </div>
   );

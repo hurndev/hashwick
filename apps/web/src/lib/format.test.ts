@@ -1,11 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
+  EXPECTED_REPLY_HOUR_OPTIONS,
   cleanCardFormatSummary,
   estimateUsdFromBch,
   formatBlocksRemaining,
+  formatExpectedReplyHours,
   formatFileSize,
+  formatInactivityDuration,
   formatRefundWindow,
   formatWaitBadge,
+  parseTypicalWaitHours,
 } from './format';
 
 describe('formatRefundWindow', () => {
@@ -69,5 +73,49 @@ describe('cleanCardFormatSummary', () => {
     expect(cleanCardFormatSummary('PDF · 20 verifiable slices')).toBe('PDF');
     expect(cleanCardFormatSummary('3 files · 1 verifiable slice')).toBe('3 files');
     expect(cleanCardFormatSummary('FLAC')).toBe('FLAC');
+  });
+});
+
+describe('expected reply hours', () => {
+  it('exposes the shared creator-profile presets', () => {
+    expect(EXPECTED_REPLY_HOUR_OPTIONS.map((option) => option.hours)).toEqual([
+      6, 24, 72, 168, 720,
+    ]);
+  });
+
+  it('formats known and arbitrary whole-hour values', () => {
+    expect(formatExpectedReplyHours(6)).toBe('~6 hours');
+    expect(formatExpectedReplyHours(24)).toBe('~1 day');
+    expect(formatExpectedReplyHours(72)).toBe('~3 days');
+    expect(formatExpectedReplyHours(168)).toBe('~1 week');
+    expect(formatExpectedReplyHours(720)).toBe('~1 month');
+    expect(formatExpectedReplyHours(48)).toBe('~2 days');
+    expect(formatExpectedReplyHours(12)).toBe('~12 hours');
+    expect(formatExpectedReplyHours(1)).toBe('~1 hour');
+  });
+
+  it('parses typical-wait labels back into hours', () => {
+    expect(parseTypicalWaitHours('~6 hours')).toBe(6);
+    expect(parseTypicalWaitHours('~1 day')).toBe(24);
+    expect(parseTypicalWaitHours('~3 days')).toBe(72);
+    expect(parseTypicalWaitHours('~1 week')).toBe(168);
+    expect(parseTypicalWaitHours('~1 month')).toBe(720);
+    expect(parseTypicalWaitHours('Usually ~1 month')).toBe(720);
+    expect(parseTypicalWaitHours('')).toBeNull();
+    expect(parseTypicalWaitHours(null)).toBeNull();
+    expect(parseTypicalWaitHours('Free download')).toBeNull();
+  });
+});
+
+describe('formatInactivityDuration', () => {
+  it('caps at three months and uses the largest clean unit', () => {
+    expect(formatInactivityDuration(2160)).toBe('3 months');
+    expect(formatInactivityDuration(4320)).toBe('3 months');
+    expect(formatInactivityDuration(1440)).toBe('2 months');
+    expect(formatInactivityDuration(720)).toBe('1 month');
+    expect(formatInactivityDuration(120)).toBe('5 days');
+    expect(formatInactivityDuration(24)).toBe('1 day');
+    expect(formatInactivityDuration(30)).toBe('30 hours');
+    expect(formatInactivityDuration(1)).toBe('1 hour');
   });
 });

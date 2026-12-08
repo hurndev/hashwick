@@ -6,12 +6,14 @@ import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { MockNetworkProvider, randomUtxo } from 'cashscript';
 import {
+  canonicalCreatorProfileBytes,
   canonicalJson,
   canonicalListingBytes,
   canonicalOfferBytes,
   deriveListingMasterKeyHex,
   pqCrypto,
   sha256Hex,
+  type CreatorProfileBody,
   type ListingBody,
   type PurchaseRequestRecord,
   type SignedListing,
@@ -211,6 +213,47 @@ test('EXPORT-ONCE: daemon starts with an empty catalog, auto-discovers a derived
     assert.equal(discovered.hMasterHex, enc.h_master_hex);
     assert.equal(discovered.priceSats, priceSats);
     assert.equal(discovered.ciphertextSha256, enc.ciphertext_sha256);
+    // Without a global profile field the listing's own fallback is preserved.
+    assert.equal(discovered.refundTimeoutBlocks, 144);
+
+    // Publishing `manualRefundHours` on the creator profile overrides the per-listing
+    // `refundTimeoutBlocks`, including for catalog entries synced before the profile.
+    const profileBody: CreatorProfileBody = {
+      version: 1,
+      creatorId: creator.creator_id,
+      revision: 1,
+      creatorName: 'Export Once Studio',
+      verifiedDomain: null,
+      nostrNpub: null,
+      nostrAttestation: null,
+      creatorLinks: [],
+      tipAddress: null,
+      expectedReplyHours: 1,
+      manualRefundHours: 2,
+      updatedAt: new Date().toISOString(),
+    };
+    const { signature_hex: profileSig } = await pqCrypto.sign(
+      creator.public_key_hex,
+      creator.secret_key_hex,
+      canonicalCreatorProfileBytes(profileBody),
+    );
+    const profileRes = await fetch(
+      `${indexer.baseUrl}/api/creators/${encodeURIComponent(creator.creator_id)}/profile`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          body: profileBody,
+          creatorPublicKeyHex: creator.public_key_hex,
+          signatureHex: profileSig,
+        }),
+      },
+    );
+    assert.equal(profileRes.status, 200);
+    await waitFor('daemon applies profile manualRefundHours', () => {
+      const item = sellerStore.getCatalogItem(listingId);
+      return item?.refundTimeoutBlocks === 12 ? item : null;
+    });
 
     // 2. It immediately heartbeats the listing as Instant.
     await waitFor(

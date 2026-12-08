@@ -184,6 +184,8 @@ export const ListingPage: React.FC<ListingPageProps> = ({
   const { fulfillment } = listing;
   const isKaspa = chain === 'kaspa';
   const ticker = chainTicker(chain);
+  // Auto-hidden listings remain readable and resumable, but new orders are disabled.
+  const isPaused = Boolean(listing.autoHidden && !listing.isFreeRelease);
   const instantRefundTimeout = getInstantRefundTimeoutBlocks(chain);
   useEffect(() => {
     if (!listing.pricing) {
@@ -1777,6 +1779,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
   };
 
   const handleStartCheckout = (mode: PurchaseMode = selectedPurchaseMode) => {
+    if (isPaused) return; // New orders are disabled while the listing is auto-hidden.
     setSelectedPurchaseMode(mode);
     setLiveSwap(null);
     setWasmError(null);
@@ -1895,10 +1898,21 @@ export const ListingPage: React.FC<ListingPageProps> = ({
         setShowExtraCopiesPanel((open) => !open);
       }}
       onStartCheckout={handleStartCheckout}
+      checkoutDisabled={isPaused}
       onOpenSellerDash={onOpenSellerDash}
       onOpenCreator={onOpenCreator}
       onBack={onBack}
     >
+          {isPaused && stage === 'browse' && (
+            <div
+              role="alert"
+              className="rounded-xl border border-[var(--hw-warning)]/35 bg-[var(--hw-warning-soft)] px-4 py-3 text-sm text-[var(--hw-warning)] leading-relaxed"
+            >
+              Listing paused: the seller hasn't been online recently. New orders are disabled until
+              they return.
+            </div>
+          )}
+
           {showExtraCopiesPanel && ownedSwap && (
             <DirectExtraCopiesPanel
               listing={listing}
@@ -1929,6 +1943,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
             listing={listing}
             chain={chain}
             stage={stage}
+            paused={isPaused}
             liveMode={liveMode}
             liveSwap={liveSwap}
             resumeSwap={resumeSwap}

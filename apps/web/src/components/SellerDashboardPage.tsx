@@ -7,6 +7,7 @@ import {
   Hourglass,
   KeyRound,
   Loader2,
+  Pause,
   Pencil,
   Plus,
   Power,
@@ -14,11 +15,13 @@ import {
   RotateCcw,
   ShieldCheck,
   Wallet,
+  X,
   Zap,
 } from 'lucide-react';
 import type { BrowserBchNetwork } from '@hashwick/contracts/browser';
 import { isValidHdXpub } from '@hashwick/contracts/browser';
 import { chainTicker, type HashwickChain, type HashwickNetwork } from '../lib/chainConfig';
+import { formatInactivityDuration, REFUND_TIMEOUT_OPTIONS } from '../lib/format';
 import {
   fetchCreatorDomainVerificationLive,
   fetchCreatorProfileLive,
@@ -31,6 +34,7 @@ import {
   type RemoteSignedListingRow,
 } from '../lib/liveApi';
 import {
+  applyRemoteCreatorProfileToVault,
   buildAndSignCreatorProfile,
   ensureSellerVault,
   exportSellerVaultJson,
@@ -127,6 +131,12 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
   const [creatorLinkUrlDraft, setCreatorLinkUrlDraft] = useState(
     () => loadSellerVault()?.creatorLinks?.[0]?.url || '',
   );
+  const [expectedReplyHoursDraft, setExpectedReplyHoursDraft] = useState<number | null>(
+    () => loadSellerVault()?.expectedReplyHours ?? null,
+  );
+  const [manualRefundHoursDraft, setManualRefundHoursDraft] = useState<number | null>(
+    () => loadSellerVault()?.manualRefundHours ?? null,
+  );
   const [domainVerification, setDomainVerification] =
     useState<CreatorDomainVerification | null>(null);
   const [domainBusy, setDomainBusy] = useState(false);  const [nostrBusy, setNostrBusy] = useState(false);
@@ -140,6 +150,40 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
   const refreshBrowserVault = useCallback(() => {
     setBrowserVault(loadSellerVault());
   }, []);
+
+  // Hydrate hours-based profile timeouts from the published Creator Profile when this browser's
+  // vault does not have them cached yet (fresh restore/device). A non-fatal failure leaves drafts
+  // empty so first-time sellers keep the inline publish flow.
+  useEffect(() => {
+    const vault = loadSellerVault();
+    if (!vault || !vault.identity?.creator_id) return;
+    if (vault.expectedReplyHours != null && vault.manualRefundHours != null) return;
+    let active = true;
+    void fetchCreatorProfileLive(vault.identity.creator_id).then((remoteProfile) => {
+      if (!active || !remoteProfile) return;
+      const synced = applyRemoteCreatorProfileToVault(vault, remoteProfile);
+      setBrowserVault(synced);
+      setExpectedReplyHoursDraft(synced.expectedReplyHours ?? null);
+      setManualRefundHoursDraft(synced.manualRefundHours ?? null);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleExpectedReplyHoursChange = (hours: number | null) => {
+    setExpectedReplyHoursDraft(hours);
+    // Keep refund timeout at least as long as expected reply time, snapped to a preset (>= 24h).
+    if (hours != null && (manualRefundHoursDraft == null || manualRefundHoursDraft < hours)) {
+      const snapped =
+        REFUND_TIMEOUT_OPTIONS.map((opt) => Number(opt.hours)).find((h) => h >= hours) ?? hours;
+      setManualRefundHoursDraft(snapped);
+    }
+  };
+
+  const handleManualRefundHoursChange = (hours: number | null) => {
+    setManualRefundHoursDraft(hours);
+  };
 
   // Filter requests belonging to either this Browser Seller Vault OR the local dev bridge
   const creatorKey = browserVault?.identity.creator_id ?? '';
@@ -193,7 +237,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
     return [...ids].sort();
   }, [browserVault, myListingRows]);
 
-  useSellerPresence(
+  const sellerPresence = useSellerPresence(
     browserVault,
     Boolean(browserVault) && !walletStatus?.outboundDaemonRunning,
     advertisedListingIds,
@@ -284,6 +328,26 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
   useEffect(() => {
     if (!creatorKey) return;
     void onRefresh();
+    // Sync newer Creator Profile revisions made from another device without clobbering open edits.
+    let active = true;
+    const localVault = loadSellerVault();
+    if (!localVault || localVault.identity.creator_id !== creatorKey) return;
+    void fetchCreatorProfileLive(creatorKey).then((remoteProfile) => {
+      if (!active || !remoteProfile) return;
+      if (remoteProfile.body.revision <= (localVault.profileRevision ?? 0)) return;
+      const synced = applyRemoteCreatorProfileToVault(localVault, remoteProfile);
+      setBrowserVault(synced);
+      setCreatorNameDraft(synced.creatorName);
+      setTipAddressDraft(synced.tipAddress || '');
+      setDomainDraft(synced.verifiedDomain || '');
+      setNostrNpubDraft(synced.nostrNpub || '');
+      setCreatorLinkUrlDraft(synced.creatorLinks?.[0]?.url || '');
+      setExpectedReplyHoursDraft(synced.expectedReplyHours ?? null);
+      setManualRefundHoursDraft(synced.manualRefundHours ?? null);
+    });
+    return () => {
+      active = false;
+    };
   }, [creatorKey, onRefresh]);
 
   const pendingOfferRequests = actionableRequests.filter(isRequestAwaitingOffer);
@@ -380,16 +444,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
         remoteProfile &&
         remoteProfile.body.revision > (imported.profileRevision ?? 0)
       ) {
-        imported = saveSellerVault({
-          ...imported,
-          creatorName: remoteProfile.body.creatorName,
-          verifiedDomain: remoteProfile.body.verifiedDomain ?? '',
-          nostrNpub: remoteProfile.body.nostrNpub ?? '',
-          nostrAttestation: remoteProfile.body.nostrAttestation ?? null,
-          creatorLinks: remoteProfile.body.creatorLinks ?? [],
-          tipAddress: remoteProfile.body.tipAddress ?? '',
-          profileRevision: remoteProfile.body.revision,
-        });
+        imported = applyRemoteCreatorProfileToVault(imported, remoteProfile);
       }
       setBrowserVault(imported);
       setPayoutDraft(sellerPayoutDisplayValue(imported));
@@ -397,6 +452,8 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
       setDomainDraft(imported.verifiedDomain || '');
       setNostrNpubDraft(imported.nostrNpub || '');
       setCreatorLinkUrlDraft(imported.creatorLinks?.[0]?.url || '');
+      setExpectedReplyHoursDraft(imported.expectedReplyHours ?? null);
+      setManualRefundHoursDraft(imported.manualRefundHours ?? null);
       setDomainVerification(null);
       setCreatorNameDraft(imported.creatorName);
       setStatusMessage(`Imported seller backup (${imported.identity.creator_id}).`);
@@ -422,19 +479,10 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
       });
 
       // Hydrate any published storefront profile so a fresh browser immediately shows
-      // the creator's current name, domain, links, Nostr, and tip address.
+      // the creator's current name, domain, links, Nostr, tip address, and reply/refund times.
       const remoteProfile = await fetchCreatorProfileLive(restored.identity.creator_id);
       if (remoteProfile) {
-        restored = saveSellerVault({
-          ...restored,
-          creatorName: remoteProfile.body.creatorName,
-          verifiedDomain: remoteProfile.body.verifiedDomain ?? '',
-          nostrNpub: remoteProfile.body.nostrNpub ?? '',
-          nostrAttestation: remoteProfile.body.nostrAttestation ?? null,
-          creatorLinks: remoteProfile.body.creatorLinks ?? [],
-          tipAddress: remoteProfile.body.tipAddress ?? '',
-          profileRevision: remoteProfile.body.revision,
-        });
+        restored = applyRemoteCreatorProfileToVault(restored, remoteProfile);
       }
 
       setBrowserVault(restored);
@@ -448,6 +496,8 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
       setDomainDraft(restored.verifiedDomain || '');
       setNostrNpubDraft(restored.nostrNpub || '');
       setCreatorLinkUrlDraft(restored.creatorLinks?.[0]?.url || '');
+      setExpectedReplyHoursDraft(restored.expectedReplyHours ?? null);
+      setManualRefundHoursDraft(restored.manualRefundHours ?? null);
       setDomainVerification(null);
       setVaultSettingsOpen(true);
       setStatusMessage('Seller identity restored from recovery phrase.');
@@ -467,6 +517,14 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
     const normalizedDomain = normalizeDomainInput(domainDraft);
     if (normalizedDomain && !isValidDomain(normalizedDomain)) {
       setErrorMessage('Enter a valid domain such as example.com (no path or port).');
+      return;
+    }
+    if (
+      expectedReplyHoursDraft != null &&
+      manualRefundHoursDraft != null &&
+      manualRefundHoursDraft < expectedReplyHoursDraft
+    ) {
+      setErrorMessage('Refund timeout must be at least your expected reply time.');
       return;
     }
     const trimmedUrl = creatorLinkUrlDraft.trim();
@@ -498,6 +556,8 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
         verifiedDomain: normalizedDomain,
         nostrNpub: nostrNpubDraft.trim(),
         creatorLinks,
+        expectedReplyHours: expectedReplyHoursDraft,
+        manualRefundHours: manualRefundHoursDraft,
       });
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err));
@@ -698,6 +758,31 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
         </div>
       </div>
 
+      {sellerPresence.restoredFromInactivity && (
+        <div className="rounded-2xl border border-[var(--hw-warning)]/35 bg-[var(--hw-warning-soft)] px-4 py-3 flex items-start justify-between gap-3">
+          <div className="flex items-start gap-2.5 text-sm text-[var(--hw-warning)]">
+            <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+            <span className="leading-relaxed">
+              {sellerPresence.restoredFromInactivity.count === 1
+                ? `Your listing was hidden because you didn't open this page for ${formatInactivityDuration(
+                    sellerPresence.restoredFromInactivity.thresholdHours,
+                  )}. It's back online now.`
+                : `${sellerPresence.restoredFromInactivity.count} listings were hidden because you didn't open this page for ${formatInactivityDuration(
+                    sellerPresence.restoredFromInactivity.thresholdHours,
+                  )}. They're back online now.`}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={sellerPresence.dismissRestoredNotice}
+            className="shrink-0 text-[var(--hw-ink-muted)] hover:text-[var(--hw-ink)] cursor-pointer"
+            aria-label="Dismiss"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
       <SellerVaultCard
         browserVault={browserVault}
         highlightIdentitySetup={identityPromptActive}
@@ -718,6 +803,8 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
         tipAddressDraft={tipAddressDraft}
         domainDraft={domainDraft}
         nostrNpubDraft={nostrNpubDraft}
+        expectedReplyHoursDraft={expectedReplyHoursDraft}
+        manualRefundHoursDraft={manualRefundHoursDraft}
         nostrBusy={nostrBusy}
         profileSaving={profileSaving}
         creatorLinkUrlDraft={creatorLinkUrlDraft}
@@ -735,6 +822,8 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
         onTipAddressChange={setTipAddressDraft}
         onDomainChange={handleDomainChange}
         onNostrNpubChange={setNostrNpubDraft}
+        onExpectedReplyHoursChange={handleExpectedReplyHoursChange}
+        onManualRefundHoursChange={handleManualRefundHoursChange}
         onSignNostrNip07={() => void handleSignNostrNip07()}
         onCreatorLinkUrlChange={setCreatorLinkUrlDraft}
         onSaveProfile={handleSaveVaultProfile}
@@ -1022,6 +1111,12 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                         <span className="inline-flex items-center gap-1 rounded-full border border-[var(--hw-warning)]/35 bg-[var(--hw-warning-soft)] px-2 py-0.5 text-xs font-semibold text-[var(--hw-warning)] shrink-0">
                           <Hourglass className="h-3 w-3" />
                           Pending approval
+                        </span>
+                      )}
+                      {row.autoHidden && (
+                        <span className="inline-flex items-center gap-1 rounded-full border border-[var(--hw-ink-faint)]/40 bg-[var(--hw-surface-subtle)] px-2 py-0.5 text-xs font-semibold text-[var(--hw-ink-muted)] shrink-0">
+                          <Pause className="h-3 w-3" />
+                          Paused (inactive)
                         </span>
                       )}
                     </div>

@@ -9,6 +9,7 @@ import {
   canonicalMailboxOfferSubmissionBytes,
   canonicalOfferBytes,
   deriveListingMasterKeyHex,
+  hoursToChainRefundTimeout,
   INSTANT_REFUND_TIMEOUT_BLOCKS,
   KASPA_INSTANT_REFUND_TIMEOUT_DAA,
   pqCrypto,
@@ -22,6 +23,7 @@ import {
   type MailboxOfferSubmissionBody,
   type PurchaseRequestRecord,
   type SellerHeartbeatBody,
+  type SignedCreatorProfile,
   type SignedDirectPaymentInvoice,
   type SignedListing,
   type SignedMailboxClaimSubmission,
@@ -252,18 +254,22 @@ export class OutboundSellerWorker {
     removed: number;
   }> {
     const result = { added: 0, updated: 0, removed: 0 };
-    let listings: SignedListing[];
+    interface SyncedListingRow {
+      signedListing?: SignedListing;
+      creatorProfile?: SignedCreatorProfile | null;
+    }
+    let rows: SyncedListingRow[];
     try {
+      // `includeAutoHidden=true` keeps auto-hidden listings in the local keyring/catalog so
+      // already-funded escrows can still be claimed; a live heartbeat restores them publicly.
       const res = await fetch(
-        `${this.opts.indexerUrl}/api/listings?creatorId=${encodeURIComponent(this.opts.creatorId)}`,
+        `${this.opts.indexerUrl}/api/listings?creatorId=${encodeURIComponent(this.opts.creatorId)}&includeAutoHidden=true`,
         { signal: AbortSignal.timeout(10_000) },
       );
       if (!res.ok) return result;
-      const data = (await res.json()) as { listings?: Array<{ signedListing?: SignedListing }> };
+      const data = (await res.json()) as { listings?: SyncedListingRow[] };
       if (!Array.isArray(data.listings)) return result;
-      listings = data.listings
-        .map((row) => row.signedListing)
-        .filter((listing): listing is SignedListing => Boolean(listing?.body));
+      rows = data.listings.filter((row) => Boolean(row.signedListing?.body));
     } catch {
       // Transient network failure: keep the existing catalog untouched.
       return result;
@@ -272,7 +278,8 @@ export class OutboundSellerWorker {
     const seenIds = new Set<string>();
     const fulfillmentMode = this.opts.defaultMode ?? 'instant';
 
-    for (const listing of listings) {
+    for (const row of rows) {
+      const listing = row.signedListing!;
       const body = listing.body;
       if (!body?.listingId) continue;
       if (listing.creatorPublicKeyHex !== this.opts.creatorPublicKeyHex) continue;
@@ -323,7 +330,15 @@ export class OutboundSellerWorker {
       // Legacy listing encrypted with a key that is neither exported nor derivable.
       if (!kMasterHex) continue;
 
-      const refundTimeoutBlocks = Number(body.fulfillment?.refundTimeoutBlocks ?? 144);
+      // A creator-specified `manualRefundHours` (from the global profile) wins over the
+      // per-listing fallback; otherwise keep the listing's own `refundTimeoutBlocks`.
+      const manualRefundHours = row.creatorProfile?.body?.manualRefundHours;
+      const refundTimeoutBlocks =
+        typeof manualRefundHours === 'number' &&
+        Number.isInteger(manualRefundHours) &&
+        manualRefundHours > 0
+          ? hoursToChainRefundTimeout(manualRefundHours, this.chain)
+          : Number(body.fulfillment?.refundTimeoutBlocks ?? 144);
       const pricing = body.pricing ?? null;
       const changed =
         !existing ||

@@ -211,6 +211,17 @@ export interface CreatorProfileBody {
   nostrAttestation: NostrAttestation | null;
   creatorLinks: CreatorProfileLink[];
   tipAddress: string | null;
+  /**
+   * Self-reported expected reply time in whole hours (drives paid-listing inactivity
+   * auto-hide). Omitted/`null` on legacy profiles that predate inactivity tracking, in
+   * which case the listing's `fulfillment.typicalWaitLabel` is parsed instead.
+   */
+  expectedReplyHours?: number | null;
+  /**
+   * Self-reported manual fulfilment refund timeout in whole hours. When present this
+   * overrides the per-listing `fulfillment.refundTimeoutBlocks` for manual offers.
+   */
+  manualRefundHours?: number | null;
   updatedAt: string;
 }
 

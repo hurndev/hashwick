@@ -18,6 +18,75 @@ export const REFUND_TIMEOUT_OPTIONS = [
   { hours: '720', blocks: 4320, label: '1 month (4,320 blocks)' },
 ] as const;
 
+/** Creator-profile expected reply time presets (shared across Publish and Seller Dashboard). */
+export const EXPECTED_REPLY_HOUR_OPTIONS = [
+  { hours: 6, value: '~6 hours', label: 'Usually ~6 hours' },
+  { hours: 24, value: '~1 day', label: 'Usually ~1 day' },
+  { hours: 72, value: '~3 days', label: 'Usually ~3 days' },
+  { hours: 168, value: '~1 week', label: 'Usually ~1 week' },
+  { hours: 720, value: '~1 month', label: 'Usually ~1 month' },
+] as const;
+
+/** Format a creator's expected reply time from a whole-hour value. */
+export function formatExpectedReplyHours(hours: number): string {
+  const safe = Math.max(1, Math.round(hours));
+  switch (safe) {
+    case 6:
+      return '~6 hours';
+    case 24:
+      return '~1 day';
+    case 72:
+      return '~3 days';
+    case 168:
+      return '~1 week';
+    case 720:
+      return '~1 month';
+    default:
+      break;
+  }
+  if (safe % 24 === 0) {
+    const days = safe / 24;
+    return `~${days} day${days === 1 ? '' : 's'}`;
+  }
+  return `~${safe} hour${safe === 1 ? '' : 's'}`;
+}
+
+/** Parse a typical-wait label ("~3 days", "1 week", "Usually ~1 month") into whole hours. */
+export function parseTypicalWaitHours(label: string | null | undefined): number | null {
+  if (!label) return null;
+  const match = label
+    .trim()
+    .toLowerCase()
+    .match(/(\d+(?:\.\d+)?)\s*(hours?|days?|weeks?|months?)\b/);
+  if (!match) return null;
+  const value = Number(match[1]);
+  if (!Number.isFinite(value) || value <= 0) return null;
+  const unit = match[2];
+  const hoursPer = unit.startsWith('month')
+    ? 720
+    : unit.startsWith('week')
+      ? 168
+      : unit.startsWith('day')
+        ? 24
+        : 1;
+  return Math.round(value * hoursPer);
+}
+
+/** Humanize an inactivity threshold (hours) into a concise month/day/hour duration. */
+export function formatInactivityDuration(hours: number): string {
+  // The auto-hide threshold never exceeds 3 months (2,160 hours), so clamp for a clean label.
+  const safe = Math.min(2160, Math.max(0, Math.round(hours)));
+  if (safe >= 720 && safe % 720 === 0) {
+    const months = Math.round(safe / 720);
+    return `${months} month${months === 1 ? '' : 's'}`;
+  }
+  if (safe % 24 === 0) {
+    const days = safe / 24;
+    return `${days} day${days === 1 ? '' : 's'}`;
+  }
+  return `${safe} hour${safe === 1 ? '' : 's'}`;
+}
+
 /** Kaspa refund timeout presets expressed in DAA scores (~10 BPS). */
 export const KASPA_REFUND_TIMEOUT_OPTIONS = [
   { hours: '24', blocks: 864_000, label: '1 day' },

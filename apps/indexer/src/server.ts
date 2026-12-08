@@ -13,10 +13,12 @@ import {
   canonicalRandomSampleSetBytes,
   canonicalReportReplyBytes,
   canonicalSellerListingsRequestBytes,
+  computeAutoHideThresholdHours,
   computeItemTag16Hex,
   getInstantRefundTimeoutBlocks,
   INSTANT_OFFER_TIMEOUT_MS,
   pqCrypto,
+  resolveExpectedReplyHours,
   selectRandomSampleArtifacts,
   sha256Hex,
   type AnchorBlockInfo,
@@ -469,16 +471,43 @@ export async function startIndexerServer(
           : row.anchorBlockHash
             ? 'awaiting_reveal'
             : 'awaiting_block';
+
+    const profile = store.getCreatorProfile(row.creatorId);
+    const body = row.signedListing.body;
+    const isFree = Boolean(body.isFreeRelease || body.priceSats === 0);
+
+    // Paid listings auto-hide after `expectedReplyHours * AUTO_HIDE_MULTIPLIER` hours of
+    // inactivity (capped at 90 days). Free releases are never auto-hidden.
+    let autoHidden = false;
+    let autoHideThresholdHours: number | null = null;
+    if (!isFree) {
+      const expectedHours = resolveExpectedReplyHours(
+        profile?.body,
+        body.fulfillment?.typicalWaitLabel,
+      );
+      autoHideThresholdHours = computeAutoHideThresholdHours(expectedHours);
+      const creatorLastSeen = store.getCreatorLastSeenMs(row.creatorId) ?? 0;
+      const updatedMs = Date.parse(row.updatedAt) || Date.parse(row.createdAt) || 0;
+      const effectiveLastSeenMs = Math.max(
+        creatorLastSeen,
+        presence?.lastSeenMs ?? 0,
+        updatedMs,
+      );
+      autoHidden =
+        !sellerOnline && now - effectiveLastSeenMs >= autoHideThresholdHours * 3_600_000;
+    }
+
     return {
       ...row,
-      creatorProfile: store.getCreatorProfile(row.creatorId),
+      creatorProfile: profile,
       sellerOnline,
       liveFulfillmentMode,
-      lastHeartbeatAt: presence ? new Date(presence.lastSeenMs).toISOString() : null,
       pendingRequestsCount: store.countPendingRequests(row.listingId),
       defectReportCount: store.countDefectReports(row.listingId),
       randomSamplingStatus,
       randomSampleRevealedCount: sampleSet ? sampleSet.body.samples.length : 0,
+      autoHidden,
+      autoHideThresholdHours,
     };
   };
 
@@ -1472,6 +1501,7 @@ export async function startIndexerServer(
       // 3. Browse listings (dynamically enriched with live Instant <-> Manual seller presence)
       if (req.method === 'GET' && path === '/api/listings') {
         const isAdmin = adminTokenMatches(req.headers['x-admin-token'], opts.adminToken);
+        const includeAutoHidden = url.searchParams.get('includeAutoHidden') === 'true';
         const modeFilter = url.searchParams.get('mode') ?? undefined;
         const rows = store.listListings({
           includePending: isAdmin && url.searchParams.get('includePending') === 'true',
@@ -1484,7 +1514,30 @@ export async function startIndexerServer(
         if (modeFilter) {
           items = items.filter((item) => item.liveFulfillmentMode === modeFilter);
         }
+        // Auto-hidden listings are omitted from the public catalog (admins and explicit
+        // `?includeAutoHidden=true` callers can still see them).
+        if (!includeAutoHidden && !isAdmin) {
+          items = items.filter((item) => item.autoHidden !== true);
+        }
         sendJson(res, 200, { listings: items });
+        return;
+      }
+
+      // 3a. Single listing lookup (direct deep links still resolve while autoHidden).
+      const singleListingMatch = path.match(/^\/api\/listings\/([^/]+)$/);
+      if (req.method === 'GET' && singleListingMatch) {
+        const isAdmin = adminTokenMatches(req.headers['x-admin-token'], opts.adminToken);
+        const listingId = decodeURIComponent(singleListingMatch[1]);
+        const row = store.getListing(listingId);
+        if (
+          !row ||
+          (!isAdmin && (row.status === 'delisted' || row.approvalStatus !== 'approved'))
+        ) {
+          sendJson(res, 404, { error: 'Listing not found' });
+          return;
+        }
+        // Direct links intentionally include auto-hidden listings so shared URLs keep working.
+        sendJson(res, 200, { listing: enrichListing(row) });
         return;
       }
 
@@ -1942,6 +1995,8 @@ export async function startIndexerServer(
           signedListing,
         });
 
+        store.recordCreatorActivity(sigCheck.creator_id, Date.now());
+
         emitToSeller(saved.creatorId, 'listing_updated', {
           listingId: saved.listingId,
           revision: saved.revision,
@@ -2387,6 +2442,43 @@ export async function startIndexerServer(
           }
         }
 
+        // Optional inactivity/reply fields: accepted when absent (legacy profiles) or
+        // explicit `null`, but must be whole hours in [1, 720] when present.
+        if (
+          profileBody.expectedReplyHours !== undefined &&
+          profileBody.expectedReplyHours !== null &&
+          (!Number.isInteger(profileBody.expectedReplyHours) ||
+            profileBody.expectedReplyHours < 1 ||
+            profileBody.expectedReplyHours > 720)
+        ) {
+          sendJson(res, 400, {
+            error: 'profile.body.expectedReplyHours must be an integer between 1 and 720',
+          });
+          return;
+        }
+        if (
+          profileBody.manualRefundHours !== undefined &&
+          profileBody.manualRefundHours !== null &&
+          (!Number.isInteger(profileBody.manualRefundHours) ||
+            profileBody.manualRefundHours < 1 ||
+            profileBody.manualRefundHours > 720)
+        ) {
+          sendJson(res, 400, {
+            error: 'profile.body.manualRefundHours must be an integer between 1 and 720',
+          });
+          return;
+        }
+        if (
+          typeof profileBody.expectedReplyHours === 'number' &&
+          typeof profileBody.manualRefundHours === 'number' &&
+          profileBody.manualRefundHours < profileBody.expectedReplyHours
+        ) {
+          sendJson(res, 400, {
+            error: 'Refund timeout must be at least as long as expected reply time',
+          });
+          return;
+        }
+
         const sigCheck = await pqCrypto.verifySignature(
           profile.creatorPublicKeyHex,
           canonicalCreatorProfileBytes(profileBody),
@@ -2415,6 +2507,7 @@ export async function startIndexerServer(
         }
 
         const savedProfile = store.upsertCreatorProfile(profile);
+        store.recordCreatorActivity(sigCheck.creator_id, Date.now());
         for (const key of [...domainVerifyCache.keys()]) {
           if (key.startsWith(`${creatorId}:`)) domainVerifyCache.delete(key);
         }
@@ -2559,6 +2652,9 @@ export async function startIndexerServer(
         }
 
         if (hb.body.offline) {
+          // Sign-off still counts as activity: the inactivity clock starts from this moment,
+          // and the persistent `creator_activity` row is intentionally NOT cleared.
+          store.recordCreatorActivity(sigCheck.creator_id, Date.now());
           store.clearPresence(
             sigCheck.creator_id,
             hb.body.listingIds.length > 0 ? hb.body.listingIds : undefined,
@@ -2574,6 +2670,23 @@ export async function startIndexerServer(
           return listing && listing.creatorId === sigCheck.creator_id;
         });
         const seenMs = Date.now();
+
+        // Count listings currently auto-hidden so a returning seller can be told they were
+        // restored. Measured BEFORE recording activity/presence (which would flip them back).
+        let restoredCount = 0;
+        let thresholdHours: number | null = null;
+        for (const listing of store.listListingsByCreator(sigCheck.creator_id)) {
+          if (listing.status !== 'active' || listing.approvalStatus !== 'approved') continue;
+          const enriched = enrichListing(listing);
+          if (enriched.autoHidden) {
+            restoredCount += 1;
+            if (thresholdHours === null && typeof enriched.autoHideThresholdHours === 'number') {
+              thresholdHours = enriched.autoHideThresholdHours;
+            }
+          }
+        }
+
+        store.recordCreatorActivity(sigCheck.creator_id, seenMs);
         store.recordPresence(
           sigCheck.creator_id,
           ownedIds,
@@ -2586,6 +2699,9 @@ export async function startIndexerServer(
           online: true,
           listingsUpdated: ownedIds.length,
           ttlMs: presenceTtlMs,
+          ...(restoredCount > 0
+            ? { restoredFromInactivity: { count: restoredCount, thresholdHours } }
+            : {}),
         });
         return;
       }
@@ -2734,6 +2850,17 @@ export async function startIndexerServer(
         if (listingBody.isFreeRelease || listingBody.priceSats === 0) {
           sendJson(res, 400, {
             error: 'Free releases can be downloaded directly without escrow checkout.',
+          });
+          return;
+        }
+
+        // Auto-hidden (inactive seller) paid listings reject new purchase requests.
+        // (A hypothetical 'tip' request kind would bypass this, but all purchase kinds
+        //  today — escrow / direct_invoice — must respect the inactivity pause.)
+        const enrichedForRequest = enrichListing(listing);
+        if ((requestKind as string) !== 'tip' && enrichedForRequest.autoHidden) {
+          sendJson(res, 409, {
+            error: 'This listing is temporarily paused while the seller is away.',
           });
           return;
         }
@@ -2951,6 +3078,8 @@ export async function startIndexerServer(
           sendJson(res, 409, { error: 'Failed to attach sealed offer' });
           return;
         }
+        // Sealing an offer is active seller work: bump the persistent activity clock.
+        store.recordCreatorActivity(existing.creatorId, Date.now());
         emitToRequest(updated);
         sendJson(res, 200, { request: updated });
         return;
@@ -3162,6 +3291,8 @@ export async function startIndexerServer(
             sendJson(res, 404, { error: 'Purchase request not found' });
             return;
           }
+          // Claiming escrow is active seller work: bump the persistent activity clock.
+          store.recordCreatorActivity(existing.creatorId, Date.now());
           emitToRequest(updated);
           sendJson(res, 200, { request: updated });
           return;
@@ -3221,6 +3352,8 @@ export async function startIndexerServer(
           sendJson(res, 404, { error: 'Purchase request not found' });
           return;
         }
+        // Claiming escrow is active seller work: bump the persistent activity clock.
+        store.recordCreatorActivity(existing.creatorId, Date.now());
         emitToRequest(updated);
         sendJson(res, 200, { request: updated });
         return;

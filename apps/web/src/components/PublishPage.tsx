@@ -16,10 +16,17 @@ import {
   type HashwickChain,
   type HashwickNetwork,
 } from '../lib/chainConfig';
-import { formatFileSize } from '../lib/format';
+import {
+  formatExpectedReplyHours,
+  formatFileSize,
+  formatRefundWindow,
+  parseTypicalWaitHours,
+} from '../lib/format';
 import {
   convertFiatCentsToSats,
+  fetchCreatorProfileLive,
   fetchFiatRatesLive,
+  publishCreatorProfileLive,
   publishListingLive,
   type LiveFiatRates,
   type LiveIndexerInfo,
@@ -27,13 +34,17 @@ import {
 } from '../lib/liveApi';
 import { isValidHdXpub } from '@hashwick/contracts/browser';
 import {
+  applyRemoteCreatorProfileToVault,
+  buildAndSignCreatorProfile,
   ensureSellerVault,
   finalizeBrowserListingSubmission,
   loadSellerVault,
   prepareListingFromBrowserVault,
   prepareListingRevisionFromBrowserVault,
+  saveSellerVault,
   sellerPayoutDisplayValue,
   suggestArtifactLabel,
+  updateSellerVaultProfile,
   type BrowserPreparedListing,
   type BrowserSignedListing,
   type SellerVault,
@@ -242,6 +253,12 @@ export const PublishPage: React.FC<PublishPageProps> = ({
       ? String(refundBlocksToHours(editBody.fulfillment.refundTimeoutBlocks, chain))
       : (initialDraft?.maxRefundHours ?? (chain === 'kaspa' ? '24' : '48')),
   );
+  const [profileReplyHours, setProfileReplyHours] = useState<number | null>(
+    () => loadSellerVault()?.expectedReplyHours ?? null,
+  );
+  const [profileRefundHours, setProfileRefundHours] = useState<number | null>(
+    () => loadSellerVault()?.manualRefundHours ?? null,
+  );
   const [selectedFiles, setSelectedFiles] = useState<
     Array<{ file: File; label: string; provableSample: boolean }>
   >([]);
@@ -286,6 +303,24 @@ export const PublishPage: React.FC<PublishPageProps> = ({
       cancelled = true;
     };
   }, [pricingMode]);
+
+  // Hydrate creator-profile reply/refund hours from the published Creator Profile when this
+  // browser does not have them cached yet (existing seller on a fresh device).
+  useEffect(() => {
+    const vault = loadSellerVault();
+    if (!vault?.identity?.creator_id) return;
+    if (vault.expectedReplyHours != null && vault.manualRefundHours != null) return;
+    let active = true;
+    void fetchCreatorProfileLive(vault.identity.creator_id).then((remoteProfile) => {
+      if (!active || !remoteProfile) return;
+      const synced = applyRemoteCreatorProfileToVault(vault, remoteProfile);
+      setProfileReplyHours(synced.expectedReplyHours ?? null);
+      setProfileRefundHours(synced.manualRefundHours ?? null);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const walletPayoutXpub = (() => {
     if (!connectedWallet || chain === 'kaspa') return null;
@@ -342,6 +377,44 @@ export const PublishPage: React.FC<PublishPageProps> = ({
     }
   };
 
+  const handleManualTypicalWaitChange = (value: string) => {
+    setManualTypicalWait(value);
+    const replyHours = parseTypicalWaitHours(value);
+    if (replyHours != null) {
+      const refundHours = Number(maxRefundHours || '0');
+      if (refundHours < replyHours) setMaxRefundHours(String(replyHours));
+    }
+  };
+
+  const handleMaxRefundHoursChange = (value: string) => {
+    setMaxRefundHours(value);
+  };
+
+  // First-time sellers who publish inline reply/refund times also save them to the Creator
+  // Profile and publish the updated signed profile (best-effort after a successful listing).
+  const persistProfileFromFirstPublish = async (
+    replyHours: number | null,
+    refundHours: number | null,
+  ) => {
+    if (replyHours == null || refundHours == null) return;
+    try {
+      const updated = updateSellerVaultProfile({
+        expectedReplyHours: replyHours,
+        manualRefundHours: refundHours,
+      });
+      const remote = await fetchCreatorProfileLive(updated.identity.creator_id);
+      const nextRevision =
+        Math.max(updated.profileRevision ?? 0, remote?.body.revision ?? 0) + 1;
+      const signed = await buildAndSignCreatorProfile(updated, nextRevision);
+      const published = await publishCreatorProfileLive(signed);
+      saveSellerVault({ ...updated, profileRevision: published.body.revision });
+      setProfileReplyHours(replyHours);
+      setProfileRefundHours(refundHours);
+    } catch {
+      // Best-effort: leave the listing published even if the profile sync fails transiently.
+    }
+  };
+
   useEffect(() => {
     if (submitted || isEditing) return;
     const draft: PublishDraft = {
@@ -374,10 +447,20 @@ export const PublishPage: React.FC<PublishPageProps> = ({
     isEditing,
   ]);
 
+  // A global Creator Profile (if configured) is authoritative for reply/refund times on every
+  // new listing; a first-time seller edits them inline instead.
+  const profileConfigured = profileReplyHours != null && profileRefundHours != null;
+  const effectiveTypicalWaitLabel = profileConfigured
+    ? formatExpectedReplyHours(profileReplyHours as number)
+    : manualTypicalWait;
+  const effectiveMaxRefundHours = profileConfigured
+    ? String(profileRefundHours)
+    : maxRefundHours;
+
   // Listing always stores the seller's manual/fallback refund timeout; live Instant
   // orders enforce a chain-native fixed timeout automatically while online.
   const manualRefundTimeoutBlocks = hoursToRefundBlocks(
-    Number(maxRefundHours || (chain === 'kaspa' ? '24' : '48')),
+    Number(effectiveMaxRefundHours || (chain === 'kaspa' ? '24' : '48')),
     chain,
   );
   const effectiveRefundTimeoutBlocks = manualRefundTimeoutBlocks;
@@ -501,7 +584,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
           `Enter the ${isKaspa ? 'Kaspa xpub or address' : 'BCH xpub, tpub, or address'} where you want to receive sales.`,
         );
       }
-      if (!isFreeRelease && !manualTypicalWait.trim()) {
+      if (!isFreeRelease && !effectiveTypicalWaitLabel.trim()) {
         throw new Error('Choose an expected reply time for Manual delivery.');
       }
 
@@ -538,7 +621,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
             allowPayWhatYouWant: !isFreeRelease && allowPayWhatYouWant,
             pricing: pricingSpec,
             autoSpeed,
-            typicalWaitLabel: isFreeRelease ? 'Free download' : manualTypicalWait,
+            typicalWaitLabel: isFreeRelease ? 'Free download' : effectiveTypicalWaitLabel,
             refundTimeoutBlocks: effectiveRefundTimeoutBlocks,
           },
         });
@@ -725,7 +808,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
           payWhatYouWant: !isFreeRelease && allowPayWhatYouWant,
           mirrors: extraMirrors,
           autoSpeed,
-          wait: isFreeRelease ? 'Free download' : manualTypicalWait,
+          wait: isFreeRelease ? 'Free download' : effectiveTypicalWaitLabel,
           refundTimeoutBlocks: effectiveRefundTimeoutBlocks,
           payout: effectivePayout,
           sampling: useRandomSampling
@@ -770,7 +853,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
             pricing: pricingSpec,
             extraMirrors,
             autoSpeed,
-            typicalWaitLabel: isFreeRelease ? 'Free download' : manualTypicalWait,
+            typicalWaitLabel: isFreeRelease ? 'Free download' : effectiveTypicalWaitLabel,
             refundTimeoutBlocks: effectiveRefundTimeoutBlocks,
             fileName,
             fileSource,
@@ -879,6 +962,13 @@ export const PublishPage: React.FC<PublishPageProps> = ({
         });
         setPublishCheckpoint(null);
 
+        if (!isFreeRelease && !profileConfigured) {
+          await persistProfileFromFirstPublish(
+            parseTypicalWaitHours(effectiveTypicalWaitLabel),
+            Number(effectiveMaxRefundHours) || null,
+          );
+        }
+
         setLivePublish({
           listingId: submittedRes.listingId,
           creatorId: vault.identity.creator_id,
@@ -905,7 +995,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
           category,
           priceSats,
           autoSpeed,
-          typicalWaitLabel: isFreeRelease ? 'Free download' : manualTypicalWait,
+          typicalWaitLabel: isFreeRelease ? 'Free download' : effectiveTypicalWaitLabel,
           refundTimeoutBlocks: effectiveRefundTimeoutBlocks,
           fileName,
           fileContentBase64: bin,
@@ -1018,6 +1108,12 @@ export const PublishPage: React.FC<PublishPageProps> = ({
       if (pendingAnchorReview.kind === 'publish') {
         setPublishCheckpoint(null);
         clearPublishDraft();
+        if (pricingMode !== 'free' && !profileConfigured) {
+          await persistProfileFromFirstPublish(
+            parseTypicalWaitHours(effectiveTypicalWaitLabel),
+            Number(effectiveMaxRefundHours) || null,
+          );
+        }
       }
       setLivePublish({
         listingId: submittedRes.listingId,
@@ -1103,8 +1199,8 @@ export const PublishPage: React.FC<PublishPageProps> = ({
           onRandomSamplesPublished={onPublished}
           approvalRequired={Boolean(indexerInfo?.approvalRequired)}
           autoSpeed={autoSpeed}
-          manualTypicalWait={manualTypicalWait}
-          maxRefundHours={maxRefundHours}
+          manualTypicalWait={effectiveTypicalWaitLabel}
+          maxRefundHours={effectiveMaxRefundHours}
           onOpenListing={onOpenListing}
           onBack={onBack}
           onAddAnother={isEditing ? undefined : handleAddAnother}
@@ -1757,9 +1853,20 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                 manualTypicalWait={manualTypicalWait}
                 maxRefundHours={maxRefundHours}
                 chain={chain}
+                profileSummary={
+                  profileConfigured
+                    ? {
+                        expectedReplyLabel: formatExpectedReplyHours(profileReplyHours as number),
+                        refundLabel: formatRefundWindow(
+                          hoursToRefundBlocks(profileRefundHours as number, chain),
+                          chain,
+                        ),
+                      }
+                    : null
+                }
                 onAutoSpeedChange={setAutoSpeed}
-                onManualTypicalWaitChange={setManualTypicalWait}
-                onMaxRefundHoursChange={setMaxRefundHours}
+                onManualTypicalWaitChange={handleManualTypicalWaitChange}
+                onMaxRefundHoursChange={handleMaxRefundHoursChange}
               />
             )}
           </div>

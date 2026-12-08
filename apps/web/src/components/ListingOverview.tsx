@@ -42,6 +42,8 @@ interface ListingOverviewProps {
   onOpenSellerDash?: () => void;
   onOpenCreator?: (creatorId: string) => void;
   onBack: () => void;
+  /** When true, disable starting a brand-new purchase (auto-hidden listing). */
+  checkoutDisabled?: boolean;
   children: React.ReactNode;
 }
 
@@ -66,6 +68,7 @@ export const ListingOverview: React.FC<ListingOverviewProps> = ({
   onOpenSellerDash,
   onOpenCreator,
   onBack,
+  checkoutDisabled = false,
   children,
 }) => {
   const fulfillment = listing.fulfillment;
@@ -302,7 +305,13 @@ export const ListingOverview: React.FC<ListingOverviewProps> = ({
                       <button
                         type="button"
                         onClick={onToggleExtraCopiesPanel}
-                        className={`flex-1 sm:flex-none inline-flex items-center justify-center gap-2 rounded-xl px-4 py-3 text-sm font-semibold border transition-colors cursor-pointer ${
+                        disabled={checkoutDisabled}
+                        title={
+                          checkoutDisabled
+                            ? 'New orders are paused until the seller is back online'
+                            : undefined
+                        }
+                        className={`flex-1 sm:flex-none inline-flex items-center justify-center gap-2 rounded-xl px-4 py-3 text-sm font-semibold border transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
                           showExtraCopiesPanel
                             ? 'border-[var(--hw-accent)] bg-[var(--hw-accent-soft)] text-[var(--hw-accent)]'
                             : 'border-[var(--hw-border-strong)] bg-[var(--hw-surface)] text-[var(--hw-ink)] hover:border-[var(--hw-accent)]'
@@ -320,7 +329,13 @@ export const ListingOverview: React.FC<ListingOverviewProps> = ({
                             fulfillment.kind === 'manual' ? 'manual' : fulfillment.kind,
                           )
                         }
-                        className="flex-1 sm:flex-none inline-flex items-center justify-center gap-2 rounded-xl px-7 py-3.5 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] shadow-sm hover:bg-[var(--hw-accent-hover)] transition-colors cursor-pointer"
+                        disabled={checkoutDisabled}
+                        title={
+                          checkoutDisabled
+                            ? 'New orders are paused until the seller is back online'
+                            : undefined
+                        }
+                        className="flex-1 sm:flex-none inline-flex items-center justify-center gap-2 rounded-xl px-7 py-3.5 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] shadow-sm hover:bg-[var(--hw-accent-hover)] disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer"
                       >
                         {fulfillment.kind === 'instant' ? (
                           <Zap className="h-4 w-4" />
@@ -329,11 +344,13 @@ export const ListingOverview: React.FC<ListingOverviewProps> = ({
                         ) : (
                           <Lock className="h-4 w-4" />
                         )}
-                        {fulfillment.kind === 'instant'
-                          ? 'Buy instantly'
-                          : fulfillment.kind === 'next-block'
-                            ? 'Buy now'
-                            : 'Request purchase'}
+                        {checkoutDisabled
+                          ? 'Paused'
+                          : fulfillment.kind === 'instant'
+                            ? 'Buy instantly'
+                            : fulfillment.kind === 'next-block'
+                              ? 'Buy now'
+                              : 'Request purchase'}
                       </button>
                     </div>
                   ))}

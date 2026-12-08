@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import { deriveSellerSeedMaterialFromPhrase } from '@hashwick/contracts/browser';
+import { getActiveChain, setActiveChain } from './chainConfig';
 import { mapRemoteRowToListing, type RemoteSignedListingRow } from './liveApi';
 import {
   deriveListingMasterKeyHex,
@@ -216,5 +217,89 @@ describe('mapRemoteRowToListing creator profile overlay', () => {
     expect(listing.nostrVerified).toBe(true);
     expect(listing.creatorLinks).toEqual([{ label: 'Old link', url: 'https://old.example' }]);
     expect(listing.tipAddress).toBe('bchtest:oldtip');
+  });
+
+  it('prefers profile reply/refund hours over stale per-listing values', () => {
+    const row = makeRow();
+    row.creatorProfile = {
+      body: {
+        version: 1,
+        creatorId: 'hwk1testcreator',
+        revision: 5,
+        creatorName: 'New Global Name',
+        verifiedDomain: null,
+        nostrNpub: null,
+        nostrAttestation: null,
+        creatorLinks: [],
+        tipAddress: null,
+        expectedReplyHours: 72,
+        manualRefundHours: 168,
+        updatedAt: '2026-02-01T00:00:00.000Z',
+      },
+      creatorPublicKeyHex: '02'.repeat(32),
+      signatureHex: '11'.repeat(32),
+    };
+
+    const listing = mapRemoteRowToListing(row, 0);
+
+    expect(listing.fulfillment.typicalWait).toBe('~3 days');
+    expect(listing.fulfillment.badgeLabel).toBe('Manual · ~3d');
+    expect(listing.fulfillment.refundTimeoutBlocks).toBe(1008);
+    expect(listing.fulfillment.refundAfterLabel).toBe('1 week');
+  });
+
+  it('maps auto-hidden status and threshold from the listing row', () => {
+    const row = makeRow();
+    row.autoHidden = true;
+    row.autoHideThresholdHours = 168;
+
+    const listing = mapRemoteRowToListing(row, 0);
+
+    expect(listing.autoHidden).toBe(true);
+    expect(listing.autoHideThresholdHours).toBe(168);
+  });
+
+  it('converts profile manualRefundHours to Kaspa DAA scores while preserving instant timeout', () => {
+    const prevChain = getActiveChain();
+    setActiveChain('kaspa');
+    try {
+      const manualRow = makeRow();
+      manualRow.creatorProfile = {
+        body: {
+          version: 1,
+          creatorId: 'hwk1testcreator',
+          revision: 6,
+          creatorName: 'Kaspa Creator',
+          verifiedDomain: null,
+          nostrNpub: null,
+          nostrAttestation: null,
+          creatorLinks: [],
+          tipAddress: null,
+          expectedReplyHours: 24,
+          manualRefundHours: 72,
+          updatedAt: '2026-02-01T00:00:00.000Z',
+        },
+        creatorPublicKeyHex: '02'.repeat(32),
+        signatureHex: '11'.repeat(32),
+      };
+
+      const manualListing = mapRemoteRowToListing(manualRow, 0);
+      expect(manualListing.fulfillment.refundTimeoutBlocks).toBe(2_592_000);
+      expect(manualListing.fulfillment.refundAfterLabel).toBe('3 days');
+      expect(manualListing.fulfillment.typicalWait).toBe('~1 day');
+
+      const instantRow = { ...manualRow, sellerOnline: true, liveFulfillmentMode: 'instant' as const };
+      const instantListing = mapRemoteRowToListing(instantRow, 0);
+      expect(instantListing.fulfillment.refundTimeoutBlocks).toBe(12_000);
+    } finally {
+      setActiveChain(prevChain);
+    }
+  });
+
+  it('defaults auto-hidden fields when the indexer omits them', () => {
+    const listing = mapRemoteRowToListing(makeRow(), 0);
+
+    expect(listing.autoHidden).toBe(false);
+    expect(listing.autoHideThresholdHours).toBeNull();
   });
 });

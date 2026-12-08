@@ -12,10 +12,17 @@ import {
 import { isValidHdXpub } from '@hashwick/contracts/browser';
 import {
   chainTicker,
+  hoursToRefundBlocks,
   isValidChainAddress,
   type HashwickChain,
   type HashwickNetwork,
 } from '../lib/chainConfig';
+import {
+  EXPECTED_REPLY_HOUR_OPTIONS,
+  KASPA_REFUND_TIMEOUT_OPTIONS,
+  REFUND_TIMEOUT_OPTIONS,
+  formatRefundWindow,
+} from '../lib/format';
 import { INDEXER_URL, type CreatorDomainVerification } from '../lib/liveApi';
 import type { ConnectedWalletState } from '../lib/walletConnector';
 import {
@@ -78,6 +85,8 @@ interface SellerVaultCardProps {
   tipAddressDraft: string;
   domainDraft: string;
   nostrNpubDraft: string;
+  expectedReplyHoursDraft: number | null;
+  manualRefundHoursDraft: number | null;
   nostrBusy: boolean;
   profileSaving: boolean;
   creatorLinkUrlDraft: string;
@@ -96,6 +105,8 @@ interface SellerVaultCardProps {
   onTipAddressChange: (value: string) => void;
   onDomainChange: (value: string) => void;
   onNostrNpubChange: (value: string) => void;
+  onExpectedReplyHoursChange: (hours: number | null) => void;
+  onManualRefundHoursChange: (hours: number | null) => void;
   onSignNostrNip07: () => void;
   onCreatorLinkUrlChange: (value: string) => void;
   onSaveProfile: (event: React.FormEvent) => void;
@@ -120,6 +131,8 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
   tipAddressDraft,
   domainDraft,
   nostrNpubDraft,
+  expectedReplyHoursDraft,
+  manualRefundHoursDraft,
   nostrBusy,
   profileSaving,
   creatorLinkUrlDraft,
@@ -137,6 +150,8 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
   onTipAddressChange,
   onDomainChange,
   onNostrNpubChange,
+  onExpectedReplyHoursChange,
+  onManualRefundHoursChange,
   onSignNostrNip07,
   onCreatorLinkUrlChange,
   onSaveProfile,
@@ -187,6 +202,15 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
   const chainEnv =
     chain === 'kaspa' ? `HASHWICK_CHAIN=kaspa HASHWICK_NETWORK=${network} ` : '';
   const ticker = chainTicker(chain);
+  const refundOptions = chain === 'kaspa' ? KASPA_REFUND_TIMEOUT_OPTIONS : REFUND_TIMEOUT_OPTIONS;
+  const refundFallbackLabel =
+    manualRefundHoursDraft != null
+      ? formatRefundWindow(hoursToRefundBlocks(manualRefundHoursDraft, chain), chain)
+      : '';
+  const refundBelowReply =
+    expectedReplyHoursDraft != null &&
+    manualRefundHoursDraft != null &&
+    manualRefundHoursDraft < expectedReplyHoursDraft;
   const instantServerCommand = hasRecoveryPhrase
     ? `${chainEnv}HASHWICK_INDEXER_URL=${resolvedIndexerUrl} HASHWICK_SELLER_PHRASE="<your 24-word recovery phrase>" ${payoutEnv} node apps/seller-daemon/dist/cli.js`
     : `${chainEnv}HASHWICK_INDEXER_URL=${resolvedIndexerUrl} node apps/seller-daemon/dist/cli.js --vault ${legacyBackupFileName}`;
@@ -470,6 +494,67 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
                     </p>
                   )}
                 </div>
+              </div>
+
+              <div className="space-y-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="space-y-1.5">
+                    <label className="block text-sm font-medium text-[var(--hw-ink-muted)]">
+                      Expected reply time
+                    </label>
+                    <select
+                      value={expectedReplyHoursDraft ?? ''}
+                      onChange={(event) =>
+                        onExpectedReplyHoursChange(
+                          event.target.value ? Number(event.target.value) : null,
+                        )
+                      }
+                      className="hw-input w-full rounded-xl px-3.5 py-2.5 text-sm"
+                    >
+                      <option value="">Not set</option>
+                      {EXPECTED_REPLY_HOUR_OPTIONS.map((opt) => (
+                        <option key={opt.hours} value={opt.hours}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="block text-sm font-medium text-[var(--hw-ink-muted)]">
+                      Refund timeout
+                    </label>
+                    <select
+                      value={manualRefundHoursDraft != null ? String(manualRefundHoursDraft) : ''}
+                      onChange={(event) =>
+                        onManualRefundHoursChange(
+                          event.target.value ? Number(event.target.value) : null,
+                        )
+                      }
+                      className="hw-input w-full rounded-xl px-3.5 py-2.5 text-sm"
+                    >
+                      <option value="">Not set</option>
+                      {manualRefundHoursDraft != null &&
+                        !refundOptions.some(
+                          (opt) => Number(opt.hours) === manualRefundHoursDraft,
+                        ) && <option value={manualRefundHoursDraft}>{refundFallbackLabel}</option>}
+                      {refundOptions.map((opt) => (
+                        <option key={opt.hours} value={opt.hours}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+                {refundBelowReply && (
+                  <p className="text-sm text-[var(--hw-warning)]">
+                    Refund timeout must be at least your expected reply time.
+                  </p>
+                )}
+                <p className="text-sm text-[var(--hw-ink-faint)]">
+                  Applies to all listings. Paid listings auto-hide if you're offline for 5x your
+                  reply time (max 3 months).
+                </p>
               </div>
 
               <div className="space-y-2">

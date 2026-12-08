@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { SELLER_HEARTBEAT_INTERVAL_MS } from './liveApi';
 import {
   hasSellerPayoutConfigured,
@@ -6,12 +6,24 @@ import {
   type SellerVault,
 } from './sellerVault';
 
+export interface RestoredInactivityNotice {
+  count: number;
+  thresholdHours: number;
+}
+
 export interface SellerPresenceState {
   advertising: boolean;
   online: boolean;
   listingsUpdated: number;
   lastHeartbeatAt: number | null;
   error: string | null;
+  /** Set when a heartbeat brought auto-hidden listings back online; cleared by dismissal or identity change. */
+  restoredFromInactivity: RestoredInactivityNotice | null;
+}
+
+export interface SellerPresenceResult extends SellerPresenceState {
+  /** Clear the restored-from-inactivity notice without waiting for an identity change. */
+  dismissRestoredNotice: () => void;
 }
 
 /** Keep browser sellers in the same signed presence protocol as servers and custom clients. */
@@ -20,13 +32,14 @@ export function useSellerPresence(
   enabled: boolean,
   listingIds?: string[],
   onOnline?: () => void,
-): SellerPresenceState {
+): SellerPresenceResult {
   const [state, setState] = useState<SellerPresenceState>({
     advertising: false,
     online: false,
     listingsUpdated: 0,
     lastHeartbeatAt: null,
     error: null,
+    restoredFromInactivity: null,
   });
   const inFlightRef = useRef(false);
   const wasOnlineRef = useRef(false);
@@ -51,6 +64,7 @@ export function useSellerPresence(
         listingsUpdated: 0,
         lastHeartbeatAt: null,
         error: null,
+        restoredFromInactivity: null,
       });
       return;
     }
@@ -66,13 +80,17 @@ export function useSellerPresence(
         if (!active) return;
         const justCameOnline = !wasOnlineRef.current;
         wasOnlineRef.current = true;
-        setState({
+        setState((previous) => ({
           advertising: true,
           online: true,
           listingsUpdated: result.listingsUpdated,
           lastHeartbeatAt: Date.now(),
           error: null,
-        });
+          // A fresh "restored from inactivity" notice replaces any stale one; periodic beats
+          // without a notice preserve whatever is already showing until dismissed.
+          restoredFromInactivity:
+            result.restoredFromInactivity ?? previous.restoredFromInactivity,
+        }));
         if (justCameOnline) {
           latestRef.current.onOnline?.();
         }
@@ -118,8 +136,26 @@ export function useSellerPresence(
     const currentVault = latestRef.current.vault;
     const currentIds = latestRef.current.resolvedIds;
     if (!currentVault || currentIds.length === 0 || inFlightRef.current) return;
-    void sendBrowserSellerHeartbeat(currentVault, false, currentIds).catch(() => {});
+    let active = true;
+    void sendBrowserSellerHeartbeat(currentVault, false, currentIds)
+      .then((result) => {
+        if (!active || !result.restoredFromInactivity) return;
+        setState((previous) => ({
+          ...previous,
+          restoredFromInactivity: result.restoredFromInactivity ?? previous.restoredFromInactivity,
+        }));
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
   }, [ready, listingIdsKey]);
 
-  return state;
+  const dismissRestoredNotice = useCallback(() => {
+    setState((previous) =>
+      previous.restoredFromInactivity ? { ...previous, restoredFromInactivity: null } : previous,
+    );
+  }, []);
+
+  return { ...state, dismissRestoredNotice };
 }

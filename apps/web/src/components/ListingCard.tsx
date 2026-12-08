@@ -1,5 +1,5 @@
 import React from 'react';
-import { AlertTriangle, ArrowUpRight, Globe } from 'lucide-react';
+import { AlertTriangle, ArrowUpRight, Globe, Pause } from 'lucide-react';
 import type { Listing } from '../data/catalog';
 import { chainTicker, type HashwickChain } from '../lib/chainConfig';
 import { cleanCardFormatSummary } from '../lib/format';
@@ -13,6 +13,9 @@ interface ListingCardProps {
   onOpenListing: (listingId: string) => void;
   onOpenCreator?: (creatorId: string) => void;
   showCreator?: boolean;
+  /** Mute the card and show a paused badge (for auto-hidden listings). */
+  paused?: boolean;
+  pausedLabel?: string;
 }
 
 export const ListingCard: React.FC<ListingCardProps> = ({
@@ -21,6 +24,8 @@ export const ListingCard: React.FC<ListingCardProps> = ({
   onOpenListing,
   onOpenCreator,
   showCreator = true,
+  paused = false,
+  pausedLabel = 'Paused (away)',
 }) => {
   const ticker = chainTicker(chain);
   const handleKeyDown = (event: React.KeyboardEvent) => {
@@ -36,8 +41,10 @@ export const ListingCard: React.FC<ListingCardProps> = ({
       onKeyDown={handleKeyDown}
       role="link"
       tabIndex={0}
-      aria-label={`View ${listing.title}`}
-      className="group flex flex-col rounded-2xl overflow-hidden border border-[var(--hw-border)] bg-[var(--hw-surface)] shadow-[0_1px_2px_rgba(20,10,51,0.03)] hover:border-[var(--hw-accent)]/40 hover:-translate-y-1 hover:shadow-[0_14px_32px_rgba(20,10,51,0.09)] transition-all duration-200 cursor-pointer"
+      aria-label={`View ${listing.title}${paused ? ' (paused)' : ''}`}
+      className={`group flex flex-col rounded-2xl overflow-hidden border border-[var(--hw-border)] bg-[var(--hw-surface)] shadow-[0_1px_2px_rgba(20,10,51,0.03)] hover:border-[var(--hw-accent)]/40 hover:-translate-y-1 hover:shadow-[0_14px_32px_rgba(20,10,51,0.09)] transition-all duration-200 cursor-pointer${
+        paused ? ' opacity-70 saturate-50' : ''
+      }`}
     >
       <div className="relative aspect-square max-h-72 overflow-hidden border-b border-[var(--hw-border)] bg-[var(--hw-surface-subtle)]">
         <CoverArt
@@ -55,6 +62,12 @@ export const ListingCard: React.FC<ListingCardProps> = ({
           variant="overlay"
           className="absolute top-3 right-3"
         />
+        {paused && (
+          <span className="absolute bottom-3 left-3 inline-flex items-center gap-1 rounded-md bg-black/80 backdrop-blur-sm px-2 py-0.5 text-sm font-semibold text-[var(--hw-warning)]">
+            <Pause className="h-3 w-3" />
+            {pausedLabel}
+          </span>
+        )}
         {(listing.defectReportCount ?? 0) > 0 && (
           <span className="absolute bottom-3 right-3 inline-flex items-center gap-1 rounded-md bg-black/80 backdrop-blur-sm px-2 py-0.5 text-sm font-mono-code font-semibold text-[var(--hw-warning)]">
             <AlertTriangle className="h-3 w-3" />

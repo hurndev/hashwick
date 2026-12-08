@@ -20,6 +20,7 @@ import {
   fetchChainStatus,
   fetchFiatRatesLive,
   fetchIndexerInfoLive,
+  fetchListingByIdLive,
   fetchLiveListings,
   fetchLiveRequests,
   fetchLiveWalletStatus,
@@ -214,6 +215,7 @@ export const App: React.FC = () => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [promptSellerIdentity, setPromptSellerIdentity] = useState(false);
   const [liveListings, setLiveListings] = useState<Listing[] | null>(null);
+  const [directListing, setDirectListing] = useState<Listing | null>(null);
   const [liveListingRows, setLiveListingRows] = useState<RemoteSignedListingRow[]>([]);
   const [sellerListingRows, setSellerListingRows] = useState<RemoteSignedListingRow[]>([]);
   const [liveRequests, setLiveRequests] = useState<LivePurchaseRequest[]>([]);
@@ -379,13 +381,38 @@ export const App: React.FC = () => {
     return buyerVault.swaps.find((s) => s.id === route.swapId) ?? null;
   }, [route, buyerVault.swaps]);
 
+  // Direct links to auto-hidden listings (which public `/api/listings` filters out) still open
+  // cleanly by fetching the single listing row by ID.
+  const routeListingId = route.page === 'listing' ? route.listingId : null;
+  useEffect(() => {
+    if (!routeListingId) {
+      setDirectListing(null);
+      return;
+    }
+    if (liveListings?.some((item) => item.id === routeListingId)) {
+      setDirectListing(null);
+      return;
+    }
+    let active = true;
+    // Drop a stale direct listing while the new ID loads.
+    setDirectListing((previous) => (previous?.id === routeListingId ? previous : null));
+    void fetchListingByIdLive(routeListingId).then((row) => {
+      if (!active) return;
+      setDirectListing(row ? mapRemoteRowToListing(row, 0) : null);
+    });
+    return () => {
+      active = false;
+    };
+  }, [routeListingId, liveListings]);
+
   const activeListing = useMemo(() => {
     if (route.page !== 'listing') return null;
     const found = catalog.find((item) => item.id === route.listingId);
     if (found) return found;
+    if (directListing && directListing.id === route.listingId) return directListing;
     if (activeResumeSwap) return buildFallbackListingFromSwap(activeResumeSwap);
     return null;
-  }, [route, catalog, activeResumeSwap]);
+  }, [route, catalog, activeResumeSwap, directListing]);
 
   const handleSearchChange = (value: string) => {
     setSearchQuery(value);

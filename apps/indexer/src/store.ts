@@ -185,7 +185,30 @@ export class IndexerStore {
         signed_json TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
+
+      -- Persistent last-seen activity per creator (drives paid-listing inactivity auto-hide).
+      -- Unlike seller_presence (live instant/online state), these rows are NOT cleared on sign-off.
+      CREATE TABLE IF NOT EXISTS creator_activity (
+        creator_id TEXT PRIMARY KEY,
+        last_seen_ms INTEGER NOT NULL
+      );
     `);
+
+    // Seed persistent activity for creators who already have listings but no activity row yet,
+    // so pre-migration creators do not have every paid listing instantly auto-hidden.
+    const seedActivity = this.db.prepare(
+      `INSERT OR IGNORE INTO creator_activity (creator_id, last_seen_ms) VALUES (?, ?)`,
+    );
+    const existingActivityCreators = this.db
+      .prepare(
+        `SELECT creator_id, MAX(updated_at) AS latest_updated_at FROM listings GROUP BY creator_id`,
+      )
+      .all() as Array<{ creator_id: string; latest_updated_at: string }>;
+    for (const row of existingActivityCreators) {
+      const parsed = Date.parse(row.latest_updated_at);
+      const seenMs = Number.isFinite(parsed) && parsed > 0 ? parsed : Date.now();
+      seedActivity.run(String(row.creator_id), seenMs);
+    }
 
     const listingColumns = this.db.prepare(`PRAGMA table_info(listings)`).all() as Array<{
       name: string;
@@ -468,6 +491,29 @@ export class IndexerStore {
       mode: String(row.mode) === 'next-block' ? 'next-block' : 'instant',
       lastSeenMs: Number(row.last_seen_ms),
     };
+  }
+
+  /**
+   * Record persistent creator activity. Unlike live presence, this is monotonic and
+   * survives sign-offs: heartbeats, listing publications, offers and claims all bump it,
+   * but `clearPresence()` intentionally leaves it untouched so inactivity windows are
+   * measured from the creator's true last interaction.
+   */
+  recordCreatorActivity(creatorId: string, seenMs: number): void {
+    this.db
+      .prepare(
+        `INSERT INTO creator_activity (creator_id, last_seen_ms) VALUES (?, ?)
+         ON CONFLICT(creator_id) DO UPDATE SET
+           last_seen_ms = MAX(creator_activity.last_seen_ms, excluded.last_seen_ms)`,
+      )
+      .run(creatorId, seenMs);
+  }
+
+  getCreatorLastSeenMs(creatorId: string): number | null {
+    const row = this.db
+      .prepare(`SELECT last_seen_ms FROM creator_activity WHERE creator_id = ?`)
+      .get(creatorId) as { last_seen_ms: number } | undefined;
+    return row ? Number(row.last_seen_ms) : null;
   }
 
   /**

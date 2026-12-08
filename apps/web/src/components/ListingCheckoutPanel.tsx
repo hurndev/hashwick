@@ -53,6 +53,8 @@ export interface ListingCheckoutPanelProps {
   listing: Listing;
   chain?: HashwickChain;
   stage: CheckoutStage;
+  /** True when the listing is auto-hidden; disables starting a brand-new order. */
+  paused?: boolean;
   liveMode: boolean;
   liveSwap: LiveSwapArtifacts | null;
   resumeSwap: StoredBuyerSwap | null;
@@ -158,6 +160,7 @@ export const ListingCheckoutPanel: React.FC<ListingCheckoutPanelProps> = (props)
     listing,
     chain = 'bch',
     stage,
+    paused = false,
     liveMode,
     liveSwap,
     resumeSwap,
@@ -262,6 +265,16 @@ export const ListingCheckoutPanel: React.FC<ListingCheckoutPanelProps> = (props)
                   </div>
                 </div>
 
+                {paused && (
+                  <div
+                    role="alert"
+                    className="rounded-xl border border-[var(--hw-warning)]/35 bg-[var(--hw-warning-soft)] px-4 py-2.5 text-sm text-[var(--hw-warning)] leading-relaxed"
+                  >
+                    Listing paused: the seller hasn't been online recently. New orders are disabled
+                    until they return.
+                  </div>
+                )}
+
                 {/* Step progress bar */}
                 <div className="grid grid-cols-3 gap-2 text-sm font-mono-code">
                   {CHECKOUT_STEPS.map((step, idx) => {
@@ -333,7 +346,8 @@ export const ListingCheckoutPanel: React.FC<ListingCheckoutPanelProps> = (props)
                       <button
                         type="button"
                         onClick={() => onStartCheckout('manual')}
-                        className="inline-flex items-center gap-2 rounded-xl bg-[var(--hw-accent)] px-4 py-2.5 text-sm font-bold text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] cursor-pointer"
+                        disabled={paused}
+                        className="inline-flex items-center gap-2 rounded-xl bg-[var(--hw-accent)] px-4 py-2.5 text-sm font-bold text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                       >
                         <Hourglass className="h-4 w-4" />
                         Buy with Manual delivery
@@ -822,7 +836,8 @@ export const ListingCheckoutPanel: React.FC<ListingCheckoutPanelProps> = (props)
                           <button
                             type="button"
                             onClick={() => onStartCheckout('manual')}
-                            className="inline-flex items-center gap-2 rounded-xl bg-[var(--hw-accent)] px-4 py-2.5 text-sm font-bold text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] cursor-pointer"
+                            disabled={paused}
+                            className="inline-flex items-center gap-2 rounded-xl bg-[var(--hw-accent)] px-4 py-2.5 text-sm font-bold text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                           >
                             <Hourglass className="h-4 w-4" />
                             Buy with Manual delivery

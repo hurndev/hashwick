@@ -137,6 +137,10 @@ export interface Listing {
   randomSamplingStatus?: 'none' | 'awaiting_block' | 'awaiting_reveal' | 'ready';
   randomSampleRevealedCount?: number;
   defectReportCount?: number;
+  /** True when the listing is auto-hidden because the seller was inactive too long. */
+  autoHidden?: boolean;
+  /** Hours of seller inactivity that trigger auto-hide for this listing (profile-derived). */
+  autoHideThresholdHours?: number | null;
   approvalStatus?: 'pending' | 'approved' | 'rejected';
   cover?: SignedMediaSource | null;
   previewMedia?: FreePreviewMedia[];

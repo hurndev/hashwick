@@ -9,7 +9,9 @@ import type { Listing } from '../data/catalog';
 import type { HashwickChain } from '../lib/chainConfig';
 import {
   fetchCreatorDomainVerificationLive,
+  fetchCreatorListingsLive,
   fetchCreatorProfileLive,
+  mapRemoteRowToListing,
   type CreatorDomainVerification,
   type RemoteSignedCreatorProfile,
 } from '../lib/liveApi';
@@ -36,19 +38,16 @@ export const CreatorPage: React.FC<CreatorPageProps> = ({
   onOpenListing,
   onBack,
 }) => {
-  const creatorListings = useMemo(
-    () => listings.filter((listing) => listing.creatorId === creatorId),
-    [creatorId, listings],
-  );
-  const profile = creatorListings[0] ?? null;
   const [verification, setVerification] = useState<CreatorDomainVerification | null>(null);
   const [signedProfile, setSignedProfile] = useState<RemoteSignedCreatorProfile | null>(null);
+  const [liveCreatorListings, setLiveCreatorListings] = useState<Listing[] | null>(null);
   const [showTipPanel, setShowTipPanel] = useState(false);
 
   useEffect(() => {
     let active = true;
     setVerification(null);
     setSignedProfile(null);
+    setLiveCreatorListings(null);
     setShowTipPanel(false);
     void Promise.all([
       fetchCreatorDomainVerificationLive(creatorId),
@@ -58,10 +57,22 @@ export const CreatorPage: React.FC<CreatorPageProps> = ({
       setVerification(result);
       setSignedProfile(profileResult);
     });
+    // Include auto-hidden listings so an inactive creator's profile does not look empty.
+    void fetchCreatorListingsLive(creatorId).then((rows) => {
+      if (!active || rows.length === 0) return;
+      setLiveCreatorListings(rows.map((row, index) => mapRemoteRowToListing(row, index)));
+    });
     return () => {
       active = false;
     };
   }, [creatorId]);
+
+  const creatorListings = useMemo(
+    () =>
+      (liveCreatorListings ?? listings).filter((listing) => listing.creatorId === creatorId),
+    [creatorId, listings, liveCreatorListings],
+  );
+  const profile = creatorListings[0] ?? null;
 
   // The global signed profile is authoritative when present (even with zero listings).
   const profileBody = signedProfile?.body ?? null;
@@ -229,6 +240,8 @@ export const CreatorPage: React.FC<CreatorPageProps> = ({
               key={listing.id}
               listing={listing}
               chain={chain}
+              paused={Boolean(listing.autoHidden)}
+              pausedLabel="Paused (away)"
               onOpenListing={onOpenListing}
               showCreator={false}
             />

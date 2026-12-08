@@ -29,6 +29,7 @@ import {
   getActiveKaspaNetwork,
   getActiveNetwork,
   getInstantRefundTimeoutBlocks,
+  hoursToRefundBlocks,
   type HashwickChain,
 } from './chainConfig';
 import type { RandomSamplingFileStatus } from '../data/catalog';
@@ -47,6 +48,7 @@ import {
   uploadBlobWithRetry,
   type LivePurchaseRequest,
   type LiveBlobUploadRetry,
+  type RemoteSignedCreatorProfile,
   type RemoteSignedListingRow,
 } from './liveApi';
 
@@ -94,6 +96,10 @@ export interface CreatorProfileBody {
   nostrAttestation: BrowserNostrAttestation | null;
   creatorLinks: CreatorProfileLink[];
   tipAddress: string | null;
+  /** Expected manual reply time in whole hours (1..720). */
+  expectedReplyHours?: number | null;
+  /** Manual refund timeout in whole hours (1..720; >= expectedReplyHours when both set). */
+  manualRefundHours?: number | null;
   updatedAt: string;
 }
 
@@ -217,6 +223,10 @@ export interface SellerVault {
   };
   catalog: Record<string, SellerCatalogEntry>;
   sessions: Record<string, SellerOfferSession>;
+  /** Expected manual reply time in whole hours (1..720); undefined until first set. */
+  expectedReplyHours?: number;
+  /** Manual refund timeout in whole hours (1..720; >= expectedReplyHours). */
+  manualRefundHours?: number;
   /** Last Creator Profile revision signed & published from this vault. */
   profileRevision?: number;
   /**
@@ -338,6 +348,8 @@ export async function buildAndSignCreatorProfile(
       .map((link) => ({ label: link.label.trim(), url: link.url.trim() }))
       .filter((link) => link.label && link.url),
     tipAddress: vault.tipAddress?.trim() || null,
+    expectedReplyHours: vault.expectedReplyHours ?? null,
+    manualRefundHours: vault.manualRefundHours ?? null,
     updatedAt: new Date().toISOString(),
   };
   const { signature_hex } = await wasmCrypto.sign(
@@ -517,7 +529,11 @@ export async function sendBrowserSellerHeartbeat(
   vault: SellerVault,
   offline = false,
   listingIdsOverride?: string[],
-): Promise<{ listingsUpdated: number; ttlMs?: number }> {
+): Promise<{
+  listingsUpdated: number;
+  ttlMs?: number;
+  restoredFromInactivity?: { count: number; thresholdHours: number };
+}> {
   const listingIds = listingIdsOverride ?? Object.keys(vault.catalog);
   const body = {
     version: 1 as const,
@@ -546,10 +562,17 @@ export async function sendBrowserSellerHeartbeat(
   const data = (await res.json()) as {
     listingsUpdated?: number;
     ttlMs?: number;
+    restoredFromInactivity?: { count: number; thresholdHours: number };
     error?: string;
   };
   if (!res.ok) throw new Error(data.error ?? `Seller presence update failed (${res.status})`);
-  return { listingsUpdated: data.listingsUpdated ?? 0, ttlMs: data.ttlMs };
+  return {
+    listingsUpdated: data.listingsUpdated ?? 0,
+    ttlMs: data.ttlMs,
+    ...(data.restoredFromInactivity
+      ? { restoredFromInactivity: data.restoredFromInactivity }
+      : {}),
+  };
 }
 
 function canonicalSellerListingsRequestBytesBrowser(body: {
@@ -653,6 +676,12 @@ export function loadSellerVault(): SellerVault | null {
           : {}),
         catalog: parsed.catalog ?? {},
         sessions: parsed.sessions ?? {},
+        ...(typeof parsed.expectedReplyHours === 'number'
+          ? { expectedReplyHours: parsed.expectedReplyHours }
+          : {}),
+        ...(typeof parsed.manualRefundHours === 'number'
+          ? { manualRefundHours: parsed.manualRefundHours }
+          : {}),
         ...(typeof parsed.profileRevision === 'number'
           ? { profileRevision: parsed.profileRevision }
           : {}),
@@ -819,6 +848,8 @@ export function updateSellerVaultProfile(updates: {
   creatorLinks?: Array<{ label: string; url: string }>;
   payoutAddress?: string;
   tipAddress?: string;
+  expectedReplyHours?: number | null;
+  manualRefundHours?: number | null;
 }): SellerVault {
   const vault = loadSellerVault();
   if (!vault) throw new Error('Seller identity is not initialized yet');
@@ -849,6 +880,38 @@ export function updateSellerVaultProfile(updates: {
     ...(updates.creatorLinks !== undefined ? { creatorLinks: updates.creatorLinks } : {}),
     ...payoutPatch,
     ...(updates.tipAddress !== undefined ? { tipAddress: updates.tipAddress.trim() } : {}),
+    ...(updates.expectedReplyHours !== undefined
+      ? { expectedReplyHours: updates.expectedReplyHours ?? undefined }
+      : {}),
+    ...(updates.manualRefundHours !== undefined
+      ? { manualRefundHours: updates.manualRefundHours ?? undefined }
+      : {}),
+  });
+}
+
+/**
+ * Merge a published Creator Profile back into a local vault (used on restore, import, and mount).
+ * Keeps the new hours-based timeout fields in sync so a fresh browser immediately honors them.
+ */
+export function applyRemoteCreatorProfileToVault(
+  vault: SellerVault,
+  profile: RemoteSignedCreatorProfile,
+): SellerVault {
+  return saveSellerVault({
+    ...vault,
+    creatorName: profile.body.creatorName,
+    verifiedDomain: profile.body.verifiedDomain ?? '',
+    nostrNpub: profile.body.nostrNpub ?? '',
+    nostrAttestation: profile.body.nostrAttestation ?? null,
+    creatorLinks: profile.body.creatorLinks ?? [],
+    tipAddress: profile.body.tipAddress ?? '',
+    ...(profile.body.expectedReplyHours !== undefined
+      ? { expectedReplyHours: profile.body.expectedReplyHours ?? undefined }
+      : {}),
+    ...(profile.body.manualRefundHours !== undefined
+      ? { manualRefundHours: profile.body.manualRefundHours ?? undefined }
+      : {}),
+    profileRevision: profile.body.revision,
   });
 }
 
@@ -1005,6 +1068,12 @@ export function importSellerVaultJson(rawText: string): SellerVault {
       : {}),
     catalog: candidate.catalog ?? {},
     sessions: candidate.sessions ?? {},
+    ...(typeof candidate.expectedReplyHours === 'number'
+      ? { expectedReplyHours: candidate.expectedReplyHours }
+      : {}),
+    ...(typeof candidate.manualRefundHours === 'number'
+      ? { manualRefundHours: candidate.manualRefundHours }
+      : {}),
     ...(typeof candidate.profileRevision === 'number'
       ? { profileRevision: candidate.profileRevision }
       : {}),
@@ -1769,7 +1838,9 @@ export async function approveRequestFromBrowserVault(
   const refundTimeoutBlocks =
     purchaseMode === 'instant'
       ? getInstantRefundTimeoutBlocks(chain)
-      : item.refundTimeoutBlocks;
+      : vaultWithKem.manualRefundHours
+        ? hoursToRefundBlocks(vaultWithKem.manualRefundHours, chain)
+        : item.refundTimeoutBlocks;
   const proven = await wasmCrypto.proveWrap(listingKMasterHex);
   const offerId = generateUuid();
   const perOfferKey = isKaspa

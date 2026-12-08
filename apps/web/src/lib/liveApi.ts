@@ -18,6 +18,7 @@ import {
   getActiveChain,
   getActiveKaspaNetwork,
   getInstantRefundTimeoutBlocks,
+  hoursToRefundBlocks,
   isKaspaChain,
   setActiveChain,
   type HashwickChain,
@@ -30,7 +31,13 @@ import type {
   SignedMediaSource,
 } from '../data/catalog';
 import type { LiveSignedDirectInvoice, LiveSignedWrappedOffer } from './checkoutTypes';
-import { computeLiveUsdEstimate, formatFileSize, formatRefundWindow, formatWaitBadge } from './format';
+import {
+  computeLiveUsdEstimate,
+  formatExpectedReplyHours,
+  formatFileSize,
+  formatRefundWindow,
+  formatWaitBadge,
+} from './format';
 import { sha256BlobStreamHex, type WasmSealedEnvelope } from './wasmCrypto';
 
 export const INDEXER_URL =
@@ -208,6 +215,10 @@ export interface RemoteCreatorProfileBody {
   } | null;
   creatorLinks: RemoteCreatorProfileLink[];
   tipAddress: string | null;
+  /** Expected manual reply time in whole hours (1..720). */
+  expectedReplyHours?: number | null;
+  /** Manual refund timeout in whole hours (1..720; >= expectedReplyHours when both set). */
+  manualRefundHours?: number | null;
   updatedAt: string;
 }
 
@@ -229,7 +240,10 @@ export interface RemoteSignedListingRow {
   updatedAt?: string;
   sellerOnline?: boolean;
   liveFulfillmentMode?: 'instant' | 'next-block' | 'manual';
-  lastHeartbeatAt?: string | null;
+  /** True when the seller was inactive long enough that this listing was auto-hidden. */
+  autoHidden?: boolean;
+  /** Hours of seller inactivity that trigger auto-hide (profile-derived). */
+  autoHideThresholdHours?: number | null;
   pendingRequestsCount?: number;
   defectReportCount?: number;
   randomSamplingStatus?: 'none' | 'awaiting_block' | 'awaiting_reveal' | 'ready';
@@ -509,8 +523,16 @@ export function mapRemoteRowToListing(row: RemoteSignedListingRow, index: number
   const priceBch = Number((b.priceSats / 1e8).toFixed(6));
   const priceUsd = computeLiveUsdEstimate(priceBch, getCachedUsdPerCoin(chain));
   const mode = row.liveFulfillmentMode ?? (row.sellerOnline ? b.fulfillment.mode : 'manual');
+  // A Creator Profile's hours-based timeouts are authoritative over stale per-listing values.
+  const typicalWaitLabel = profileBody?.expectedReplyHours
+    ? formatExpectedReplyHours(profileBody.expectedReplyHours)
+    : b.fulfillment.typicalWaitLabel;
   const refundTimeoutBlocks =
-    mode === 'instant' ? getInstantRefundTimeoutBlocks(chain) : b.fulfillment.refundTimeoutBlocks;
+    mode === 'instant'
+      ? getInstantRefundTimeoutBlocks(chain)
+      : profileBody?.manualRefundHours
+        ? hoursToRefundBlocks(profileBody.manualRefundHours, chain)
+        : b.fulfillment.refundTimeoutBlocks;
   const refundAfterLabel = formatRefundWindow(refundTimeoutBlocks, chain);
 
   const badgeLabel =
@@ -520,7 +542,7 @@ export function mapRemoteRowToListing(row: RemoteSignedListingRow, index: number
         ? chain === 'kaspa'
           ? '~10s'
           : '~10 min'
-        : `Manual · ${formatWaitBadge(b.fulfillment.typicalWaitLabel)}`;
+        : `Manual · ${formatWaitBadge(typicalWaitLabel)}`;
 
   const headline =
     mode === 'instant'
@@ -531,7 +553,7 @@ export function mapRemoteRowToListing(row: RemoteSignedListingRow, index: number
         ? chain === 'kaspa'
           ? 'Automated delivery (~10s · next block)'
           : 'Automated delivery (~10 min · next block)'
-        : `Manual approval · usually within ${b.fulfillment.typicalWaitLabel}`;
+        : `Manual approval · usually within ${typicalWaitLabel}`;
 
   const explanation =
     mode === 'instant'
@@ -577,7 +599,7 @@ export function mapRemoteRowToListing(row: RemoteSignedListingRow, index: number
       badgeLabel,
       headline,
       explanation,
-      typicalWait: b.fulfillment.typicalWaitLabel,
+      typicalWait: typicalWaitLabel,
       refundAfterLabel,
       refundTimeoutBlocks,
       usesServer: mode !== 'manual',
@@ -609,6 +631,8 @@ export function mapRemoteRowToListing(row: RemoteSignedListingRow, index: number
     randomSamplingStatus: row.randomSamplingStatus ?? 'none',
     randomSampleRevealedCount: row.randomSampleRevealedCount ?? 0,
     defectReportCount: row.defectReportCount ?? 0,
+    autoHidden: Boolean(row.autoHidden),
+    autoHideThresholdHours: row.autoHideThresholdHours ?? null,
     approvalStatus: row.approvalStatus,
     protocol: {
       ciphertextHash: b.archive.sha256,
@@ -1407,6 +1431,43 @@ export async function fetchLiveListings(): Promise<RemoteSignedListingRow[] | nu
     return json.listings;
   } catch {
     return null;
+  }
+}
+
+/** Fetch a single listing row by ID, including auto-hidden listings (null on 404/error). */
+export async function fetchListingByIdLive(
+  listingId: string,
+): Promise<RemoteSignedListingRow | null> {
+  try {
+    const res = await fetch(`${INDEXER_URL}/api/listings/${encodeURIComponent(listingId)}`, {
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (!res.ok) return null;
+    const json = (await res.json().catch(() => null)) as
+      | { listing?: RemoteSignedListingRow }
+      | null;
+    return json?.listing ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Fetch all of a creator's listings, including auto-hidden ones (empty array on failure). */
+export async function fetchCreatorListingsLive(
+  creatorId: string,
+): Promise<RemoteSignedListingRow[]> {
+  try {
+    const res = await fetch(
+      `${INDEXER_URL}/api/listings?creatorId=${encodeURIComponent(creatorId)}&includeAutoHidden=true`,
+      { signal: AbortSignal.timeout(8_000) },
+    );
+    if (!res.ok) return [];
+    const json = (await res.json().catch(() => null)) as
+      | { listings?: RemoteSignedListingRow[] }
+      | null;
+    return Array.isArray(json?.listings) ? json.listings : [];
+  } catch {
+    return [];
   }
 }
 
