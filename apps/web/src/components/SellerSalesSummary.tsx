@@ -1,5 +1,5 @@
 import React from 'react';
-import { Clock, Coins, Layers, ReceiptText } from 'lucide-react';
+import { Clock, Coins, ReceiptText } from 'lucide-react';
 import { formatSatsAmount, type SellerSalesAggregate } from '../lib/sellerSales';
 
 interface SellerSalesSummaryProps {
@@ -30,22 +30,17 @@ const KpiCard: React.FC<KpiCardProps> = ({ label, value, icon, valueClassName })
   </div>
 );
 
-/** Seller sales KPI strip: fulfilled orders, copies sold, earned, and pending. */
+/** Seller sales KPI strip: copies sold, earned, and pending. */
 export const SellerSalesSummary: React.FC<SellerSalesSummaryProps> = ({ aggregate, ticker }) => {
   const { totals } = aggregate;
 
   return (
     <section aria-label="Sales overview">
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
         <KpiCard
-          label="Fulfilled Sales"
-          value={String(totals.sales)}
-          icon={<ReceiptText className="h-4 w-4 text-[var(--hw-verified)]" />}
-        />
-        <KpiCard
-          label="Copies Sold"
+          label="Sales"
           value={String(totals.copies)}
-          icon={<Layers className="h-4 w-4 text-[var(--hw-accent)]" />}
+          icon={<ReceiptText className="h-4 w-4 text-[var(--hw-verified)]" />}
         />
         <KpiCard
           label="Earned"

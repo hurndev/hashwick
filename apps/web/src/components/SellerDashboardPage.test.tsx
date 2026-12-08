@@ -315,14 +315,14 @@ describe('SellerDashboardPage sales tracking', () => {
     renderDashboard();
 
     const overview = screen.getByLabelText('Sales overview');
-    expect(within(overview).getByText('Fulfilled Sales')).toBeInTheDocument();
+    expect(within(overview).getByText('Sales')).toBeInTheDocument();
     expect(within(overview).getAllByText('3')).toHaveLength(2);
     expect(await within(overview).findByText('0.000170 BCH')).toBeInTheDocument();
 
     expect(
-      await screen.findByText('1 sale · 2 copies · 0.000150 BCH'),
+      await screen.findByText('2 copies · 0.000150 BCH'),
     ).toBeInTheDocument();
-    expect(screen.getByText('1 sale · 1 copy · 0.000020 BCH')).toBeInTheDocument();
+    expect(screen.getByText('1 copy · 0.000020 BCH')).toBeInTheDocument();
     expect(screen.getByText('2 pending')).toBeInTheDocument();
     expect(screen.getAllByText('Blind Album').length).toBeGreaterThan(0);
     expect(screen.getByText('Pay what you want')).toBeInTheDocument();
@@ -334,7 +334,7 @@ describe('SellerDashboardPage sales tracking', () => {
   it('filters fulfilled orders by listing', async () => {
     renderDashboard();
 
-    await screen.findByText('1 sale · 2 copies · 0.000150 BCH');
+    await screen.findByText('2 copies · 0.000150 BCH');
     const viewOrderButtons = screen.getAllByRole('button', { name: /View orders/i });
     fireEvent.click(viewOrderButtons[0]);
 
@@ -356,7 +356,7 @@ describe('SellerDashboardPage sales tracking', () => {
       expect(within(overview).getByText('0.000170 KAS')).toBeInTheDocument();
     });
     expect(
-      await screen.findByText('1 sale · 2 copies · 0.000150 KAS'),
+      await screen.findByText('2 copies · 0.000150 KAS'),
     ).toBeInTheDocument();
     expect(screen.queryByText(/0\.000170 BCH/)).not.toBeInTheDocument();
   });

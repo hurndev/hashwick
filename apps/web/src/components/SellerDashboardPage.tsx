@@ -445,7 +445,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
     : fulfilledSales;
   const filteredListingTitle = salesFilter ? listingTitleFor(salesFilter) : null;
   const listingsWithSales = Object.values(salesAggregate.perListing).filter(
-    (stats) => stats.sales > 0,
+    (stats) => stats.copies > 0,
   );
 
   const fulfilmentEntryFor = (
@@ -1192,7 +1192,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                 const isPendingApproval = row.approvalStatus === 'pending';
                 const randomSampleState = randomSampleStates[row.listingId];
                 const stats = salesAggregate.perListing[row.listingId];
-                const hasSales = Boolean(stats && stats.sales > 0);
+                const hasSales = Boolean(stats && stats.copies > 0);
                 const listingSummary = (
                   <>
                     <div className="flex flex-wrap items-center gap-2">
@@ -1306,7 +1306,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                     <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-sm">
                       <span className={hasSales ? 'font-semibold text-[var(--hw-verified)]' : 'text-[var(--hw-ink-faint)]'}>
                         {hasSales && stats
-                          ? `${stats.sales} sale${stats.sales === 1 ? '' : 's'} · ${stats.copies} ${
+                          ? `${stats.copies} ${
                               stats.copies === 1 ? 'copy' : 'copies'
                             } · ${formatSatsAmount(stats.earnedSats, ticker)}`
                           : 'No sales yet'}
