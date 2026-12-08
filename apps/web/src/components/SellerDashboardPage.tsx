@@ -1178,9 +1178,6 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
             <h2 className="text-sm font-semibold uppercase tracking-[0.09em] text-[var(--hw-ink-faint)]">
               Your listings ({myListingRows.length})
             </h2>
-            <span className="text-sm text-[var(--hw-ink-muted)]">
-              Updates are signed and anchored as free revisions
-            </span>
           </div>
 
           {myListingRows.length === 0 ? (

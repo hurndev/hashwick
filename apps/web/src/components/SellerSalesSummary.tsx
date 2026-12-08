@@ -38,24 +38,23 @@ export const SellerSalesSummary: React.FC<SellerSalesSummaryProps> = ({ aggregat
     <section aria-label="Sales overview">
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <KpiCard
-          label="fulfilled sales"
+          label="Fulfilled Sales"
           value={String(totals.sales)}
           icon={<ReceiptText className="h-4 w-4 text-[var(--hw-verified)]" />}
-          valueClassName="text-[var(--hw-verified)]"
         />
         <KpiCard
-          label="copies sold"
+          label="Copies Sold"
           value={String(totals.copies)}
           icon={<Layers className="h-4 w-4 text-[var(--hw-accent)]" />}
         />
         <KpiCard
-          label="earned"
+          label="Earned"
           value={formatSatsAmount(totals.earnedSats, ticker)}
           icon={<Coins className="h-4 w-4 text-[var(--hw-verified)]" />}
           valueClassName="text-[var(--hw-ink)]"
         />
         <KpiCard
-          label="pending orders"
+          label="Pending Orders"
           value={String(totals.pending)}
           icon={<Clock className="h-4 w-4 text-[var(--hw-warning)]" />}
           valueClassName={

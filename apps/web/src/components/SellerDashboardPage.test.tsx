@@ -315,7 +315,7 @@ describe('SellerDashboardPage sales tracking', () => {
     renderDashboard();
 
     const overview = screen.getByLabelText('Sales overview');
-    expect(within(overview).getByText('fulfilled sales')).toBeInTheDocument();
+    expect(within(overview).getByText('Fulfilled Sales')).toBeInTheDocument();
     expect(within(overview).getAllByText('3')).toHaveLength(2);
     expect(await within(overview).findByText('0.000170 BCH')).toBeInTheDocument();
 
