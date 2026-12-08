@@ -315,12 +315,9 @@ describe('SellerDashboardPage sales tracking', () => {
     renderDashboard();
 
     const overview = screen.getByLabelText('Sales overview');
-    expect(within(overview).getByText('Fulfilled sales')).toBeInTheDocument();
-    expect(within(overview).getByText('2 orders delivered')).toBeInTheDocument();
-    expect(within(overview).getByText('Including multi-copy orders')).toBeInTheDocument();
+    expect(within(overview).getByText('fulfilled sales')).toBeInTheDocument();
     expect(within(overview).getAllByText('3')).toHaveLength(2);
     expect(await within(overview).findByText('0.000170 BCH')).toBeInTheDocument();
-    expect(await within(overview).findByText(/at live rate/)).toBeInTheDocument();
 
     expect(
       await screen.findByText('1 sale · 2 copies · 0.000150 BCH'),

@@ -28,8 +28,6 @@ import {
 import {
   fetchCreatorDomainVerificationLive,
   fetchCreatorProfileLive,
-  fetchFiatRatesLive,
-  getCachedUsdPerCoin,
   INDEXER_URL,
   publishCreatorProfileLive,
   toggleOutboundDaemonLive,
@@ -161,9 +159,6 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [revisionBusyId, setRevisionBusyId] = useState<string | null>(null);
   const [salesFilter, setSalesFilter] = useState<string | null>(null);
-  const [usdPerCoin, setUsdPerCoin] = useState<number | undefined>(() =>
-    getCachedUsdPerCoin(chain),
-  );
 
   const refreshBrowserVault = useCallback(() => {
     setBrowserVault(loadSellerVault(chain, network));
@@ -296,31 +291,6 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
       unitPriceSats: listing?.priceSats ?? null,
     });
   };
-
-  useEffect(() => {
-    let active = true;
-    setUsdPerCoin(getCachedUsdPerCoin(chain));
-    void fetchFiatRatesLive()
-      .then((rates) => {
-        if (!active) return;
-        const usd = rates.bchPerCurrency?.USD;
-        if (
-          typeof usd === 'number' &&
-          Number.isFinite(usd) &&
-          usd > 0 &&
-          rates.source !== 'unavailable' &&
-          rates.source !== 'fallback-reference'
-        ) {
-          setUsdPerCoin(usd);
-        }
-      })
-      .catch(() => {
-        // No live rate: the summary omits the fiat estimate rather than inventing one.
-      });
-    return () => {
-      active = false;
-    };
-  }, [chain]);
 
   const bchNetwork: BrowserBchNetwork = network === 'mainnet' ? 'mainnet' : 'chipnet';
   const ticker = chainTicker(chain);
@@ -907,11 +877,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
       )}
 
       {(browserVault || walletStatus) && (
-        <SellerSalesSummary
-          aggregate={salesAggregate}
-          ticker={ticker}
-          usdPerCoin={usdPerCoin}
-        />
+        <SellerSalesSummary aggregate={salesAggregate} ticker={ticker} />
       )}
 
       <SellerVaultCard
@@ -1264,7 +1230,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                           : '0-conf'}
                     </div>
                     {isPendingApproval && (
-                      <div className="text-xs text-[var(--hw-ink-faint)]">
+                      <div className="text-sm text-[var(--hw-ink-faint)]">
                         Hidden from the marketplace catalog until storefront review approves it.
                       </div>
                     )}
@@ -1340,7 +1306,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                         </button>
                       </div>
                     </div>
-                    <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
+                    <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-sm">
                       <span className={hasSales ? 'font-semibold text-[var(--hw-verified)]' : 'text-[var(--hw-ink-faint)]'}>
                         {hasSales && stats
                           ? `${stats.sales} sale${stats.sales === 1 ? '' : 's'} · ${stats.copies} ${
@@ -1387,9 +1353,6 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                 <h2 className="text-sm font-semibold uppercase tracking-[0.09em] text-[var(--hw-ink-faint)]">
                   Incoming requests ({pendingOfferRequests.length})
                 </h2>
-                <span className="text-xs text-[var(--hw-ink-faint)]">
-                  Free releases and direct tips settle without escrow
-                </span>
               </div>
 
               {pendingOfferRequests.length === 0 ? (
@@ -1615,12 +1578,6 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                     ))}
                   </div>
                 )}
-
-                <p className="text-xs text-[var(--hw-ink-faint)] leading-relaxed">
-                  Amounts marked verified come from the buyer's encrypted funding notice or your
-                  local claim record. Free releases and direct on-chain tips or extra-copy invoices
-                  settle directly without escrow, so they have no escrow transaction.
-                </p>
               </section>
             )}
 

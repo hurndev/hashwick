@@ -109,7 +109,7 @@ export const SellerOrderCard: React.FC<SellerOrderCardProps> = ({
           {statusBadge}
         </div>
 
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--hw-ink-faint)]">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-[var(--hw-ink-faint)]">
           {timestamp && (
             <span title={fullTimestamp ? new Date(fullTimestamp).toLocaleString() : undefined}>
               {timestamp}
@@ -155,7 +155,7 @@ export const SellerOrderCard: React.FC<SellerOrderCardProps> = ({
           </span>
         )}
         {trailing && (
-          <span className="text-xs text-[var(--hw-ink-faint)] sm:text-right">{trailing}</span>
+          <span className="text-sm text-[var(--hw-ink-faint)] sm:text-right">{trailing}</span>
         )}
       </div>
     </div>
