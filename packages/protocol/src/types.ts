@@ -554,6 +554,8 @@ export interface SellerHeartbeatBody {
   listingIds: string[];
   mode: 'instant' | 'next-block';
   offline?: boolean;
+  /** Optional per-client session identifier so one client going offline doesn't clear another. */
+  clientId?: string;
   timestampMs: number;
 }
 

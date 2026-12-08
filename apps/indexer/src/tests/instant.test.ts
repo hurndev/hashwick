@@ -5,9 +5,12 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  canonicalHeartbeatBytes,
   INSTANT_OFFER_TIMEOUT_MS,
   INSTANT_REFUND_TIMEOUT_BLOCKS,
+  pqCrypto,
   type PurchaseRequestRecord,
+  type SellerHeartbeatBody,
   type SignedListing,
 } from '@hashwick/protocol';
 import { startIndexerServer, type RunningIndexer } from '../index.js';
@@ -142,6 +145,97 @@ test('instant requests require live presence and enforce their short refund term
     assert.equal(indexer.store.getPurchaseRequest(abandoned.requestId)?.status, 'cancelled');
     assert.equal(indexer.store.getPurchaseRequest(instant.requestId)?.status, 'funded');
     assert.equal(indexer.store.getPurchaseRequest(manual.requestId)?.status, 'requested');
+  } finally {
+    await indexer.close();
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test('per-client presence prevents browser dashboard offline notice from clearing daemon presence', async () => {
+  const workDir = mkdtempSync(join(tmpdir(), 'hashwick-presence-clients-'));
+  const creator = await pqCrypto.generateIdentity();
+  const indexer = await startIndexerServer({
+    dbPath: ':memory:',
+    blobDir: join(workDir, 'blobs'),
+    network: 'chipnet',
+    name: 'Multi-Client Presence Indexer',
+    policy: 'free',
+    feeAddress: null,
+    minFeeSats: 0,
+    approvalRequired: false,
+    adminToken: 'test-admin',
+  });
+
+  const targetListingId = 'multi-client-listing';
+  indexer.store.upsertListing({
+    listingId: targetListingId,
+    creatorId: creator.creator_id,
+    revision: 1,
+    status: 'active',
+    approvalStatus: 'approved',
+    anchorTxId: 'aa'.repeat(32),
+    feePaidSats: 0,
+    listingSha256: 'bb'.repeat(32),
+    signedListing: {
+      body: { listingId: targetListingId, creatorId: creator.creator_id } as SignedListing['body'],
+      creatorPublicKeyHex: creator.public_key_hex,
+      signatureHex: '00',
+    },
+  });
+
+  const postHeartbeat = async (clientId: string, offline: boolean) => {
+    const body: SellerHeartbeatBody = {
+      version: 1,
+      creatorId: creator.creator_id,
+      listingIds: [targetListingId],
+      mode: 'instant',
+      ...(offline ? { offline: true } : {}),
+      clientId,
+      timestampMs: Date.now(),
+    };
+    const { signature_hex } = await pqCrypto.sign(
+      creator.public_key_hex,
+      creator.secret_key_hex,
+      canonicalHeartbeatBytes(body),
+    );
+    const res = await fetch(`${indexer.baseUrl}/api/seller/heartbeat`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        body,
+        creatorPublicKeyHex: creator.public_key_hex,
+        signatureHex: signature_hex,
+      }),
+    });
+    assert.equal(res.status, 200);
+  };
+
+  const fetchLiveMode = async () => {
+    const res = await fetch(`${indexer.baseUrl}/api/listings`);
+    const data = (await res.json()) as {
+      listings: Array<{ listingId: string; sellerOnline: boolean; liveFulfillmentMode: string }>;
+    };
+    return data.listings.find((l) => l.listingId === targetListingId)!;
+  };
+
+  try {
+    await postHeartbeat('daemon-1', false);
+    assert.equal((await fetchLiveMode()).liveFulfillmentMode, 'instant');
+
+    await postHeartbeat('browser-1', false);
+    assert.equal((await fetchLiveMode()).liveFulfillmentMode, 'instant');
+
+    // Browser tab navigates away and sends offline:true -> daemon-1 keeps the listing Instant!
+    await postHeartbeat('browser-1', true);
+    const afterBrowserLeft = await fetchLiveMode();
+    assert.equal(afterBrowserLeft.sellerOnline, true);
+    assert.equal(afterBrowserLeft.liveFulfillmentMode, 'instant');
+
+    // Daemon stops and sends offline:true -> listing immediately flips to Manual.
+    await postHeartbeat('daemon-1', true);
+    const afterDaemonStopped = await fetchLiveMode();
+    assert.equal(afterDaemonStopped.sellerOnline, false);
+    assert.equal(afterDaemonStopped.liveFulfillmentMode, 'manual');
   } finally {
     await indexer.close();
     rmSync(workDir, { recursive: true, force: true });

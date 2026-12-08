@@ -504,6 +504,14 @@ export async function uploadPublicMediaBlob(
   };
 }
 
+let cachedBrowserPresenceClientId: string | null = null;
+function getBrowserPresenceClientId(): string {
+  if (!cachedBrowserPresenceClientId) {
+    cachedBrowserPresenceClientId = `browser-${generateUuid()}`;
+  }
+  return cachedBrowserPresenceClientId;
+}
+
 /** Advertise the same implementation-neutral automatic fulfilment presence as any seller client. */
 export async function sendBrowserSellerHeartbeat(
   vault: SellerVault,
@@ -517,6 +525,7 @@ export async function sendBrowserSellerHeartbeat(
     listingIds,
     mode: 'instant' as const,
     ...(offline ? { offline: true } : {}),
+    clientId: getBrowserPresenceClientId(),
     timestampMs: Date.now(),
   };
   const { signature_hex } = await wasmCrypto.sign(

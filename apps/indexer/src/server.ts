@@ -339,6 +339,7 @@ export async function startIndexerServer(
   const profileLimiter = new FixedWindowRateLimiter(opts.profileRatePerMinute ?? 20, 60_000);
   const reportLimiter = new FixedWindowRateLimiter(opts.reportRatePerMinute ?? 15, 60_000);
   const heartbeatLimiter = new FixedWindowRateLimiter(opts.heartbeatRatePerMinute ?? 60, 60_000);
+  const sellerListingsLimiter = new FixedWindowRateLimiter(60, 60_000);
   const staleRequestTtlMs = opts.staleRequestTtlMs ?? 7 * 24 * 60 * 60 * 1000;
   const maxSsePerIp = opts.maxSsePerIp ?? 10;
   const maxSseTotal = opts.maxSseTotal ?? 500;
@@ -2470,6 +2471,7 @@ export async function startIndexerServer(
           store.clearPresence(
             sigCheck.creator_id,
             hb.body.listingIds.length > 0 ? hb.body.listingIds : undefined,
+            hb.body.clientId,
           );
           sendJson(res, 200, { ok: true, online: false, listingsUpdated: hb.body.listingIds.length });
           return;
@@ -2486,6 +2488,7 @@ export async function startIndexerServer(
           ownedIds,
           hb.body.mode === 'next-block' ? 'next-block' : 'instant',
           seenMs,
+          hb.body.clientId,
         );
         sendJson(res, 200, {
           ok: true,
@@ -2498,7 +2501,7 @@ export async function startIndexerServer(
 
       // 6b. Authenticated Seller Listings Lookup (includes pending moderation for the creator's own dashboard)
       if (req.method === 'POST' && path === '/api/seller/listings') {
-        if (!heartbeatLimiter.consume(clientKey(req, trustProxy)).allowed) {
+        if (!sellerListingsLimiter.consume(clientKey(req, trustProxy)).allowed) {
           sendJson(
             res,
             429,

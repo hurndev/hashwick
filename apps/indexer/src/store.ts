@@ -114,11 +114,15 @@ export class IndexerStore {
       );
 
       -- Live outbound seller heartbeats (drives automatic Instant <-> Manual switching).
+      -- Keyed per (listing_id, client_id) so a browser tab leaving the dashboard does not
+      -- wipe an always-on seller daemon's presence.
       CREATE TABLE IF NOT EXISTS seller_presence (
-        listing_id TEXT PRIMARY KEY,
+        listing_id TEXT NOT NULL,
+        client_id TEXT NOT NULL DEFAULT 'default',
         creator_id TEXT NOT NULL,
         mode TEXT NOT NULL,
-        last_seen_ms INTEGER NOT NULL
+        last_seen_ms INTEGER NOT NULL,
+        PRIMARY KEY (listing_id, client_id)
       );
 
       CREATE TABLE IF NOT EXISTS defect_reports (
@@ -226,6 +230,26 @@ export class IndexerStore {
     }
     if (!requestColumns.some((column) => column.name === 'offer_sats')) {
       this.db.exec(`ALTER TABLE purchase_requests ADD COLUMN offer_sats INTEGER`);
+    }
+
+    const presenceColumns = this.db.prepare(`PRAGMA table_info(seller_presence)`).all() as Array<{
+      name: string;
+    }>;
+    if (!presenceColumns.some((column) => column.name === 'client_id')) {
+      this.db.exec(`
+        CREATE TABLE seller_presence_v2 (
+          listing_id TEXT NOT NULL,
+          client_id TEXT NOT NULL DEFAULT 'default',
+          creator_id TEXT NOT NULL,
+          mode TEXT NOT NULL,
+          last_seen_ms INTEGER NOT NULL,
+          PRIMARY KEY (listing_id, client_id)
+        );
+        INSERT INTO seller_presence_v2 (listing_id, client_id, creator_id, mode, last_seen_ms)
+          SELECT listing_id, 'default', creator_id, mode, last_seen_ms FROM seller_presence;
+        DROP TABLE seller_presence;
+        ALTER TABLE seller_presence_v2 RENAME TO seller_presence;
+      `);
     }
   }
 
@@ -389,41 +413,53 @@ export class IndexerStore {
 
   // --- Live Outbound Seller Presence ---
 
+  private normalizePresenceClientId(clientId?: string): string {
+    const clean = clientId?.trim().slice(0, 64);
+    return clean || 'default';
+  }
+
   recordPresence(
     creatorId: string,
     listingIds: string[],
     mode: 'instant' | 'next-block',
     seenMs: number,
+    clientId?: string,
   ): void {
+    const resolvedClientId = this.normalizePresenceClientId(clientId);
     const stmt = this.db.prepare(
-      `INSERT INTO seller_presence (listing_id, creator_id, mode, last_seen_ms)
-       VALUES (?, ?, ?, ?)
-       ON CONFLICT(listing_id) DO UPDATE SET
+      `INSERT INTO seller_presence (listing_id, client_id, creator_id, mode, last_seen_ms)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(listing_id, client_id) DO UPDATE SET
          creator_id = excluded.creator_id,
          mode = excluded.mode,
          last_seen_ms = excluded.last_seen_ms`,
     );
     for (const listingId of listingIds) {
-      stmt.run(listingId, creatorId, mode, seenMs);
+      stmt.run(listingId, resolvedClientId, creatorId, mode, seenMs);
     }
   }
 
-  clearPresence(creatorId: string, listingIds?: string[]): void {
+  clearPresence(creatorId: string, listingIds?: string[], clientId?: string): void {
+    const resolvedClientId = this.normalizePresenceClientId(clientId);
     if (listingIds && listingIds.length > 0) {
       const stmt = this.db.prepare(
-        `DELETE FROM seller_presence WHERE creator_id = ? AND listing_id = ?`,
+        `DELETE FROM seller_presence WHERE creator_id = ? AND client_id = ? AND listing_id = ?`,
       );
       for (const listingId of listingIds) {
-        stmt.run(creatorId, listingId);
+        stmt.run(creatorId, resolvedClientId, listingId);
       }
     } else {
-      this.db.prepare(`DELETE FROM seller_presence WHERE creator_id = ?`).run(creatorId);
+      this.db
+        .prepare(`DELETE FROM seller_presence WHERE creator_id = ? AND client_id = ?`)
+        .run(creatorId, resolvedClientId);
     }
   }
 
   getPresence(listingId: string): SellerPresenceRow | null {
     const row = this.db
-      .prepare(`SELECT * FROM seller_presence WHERE listing_id = ?`)
+      .prepare(
+        `SELECT * FROM seller_presence WHERE listing_id = ? ORDER BY last_seen_ms DESC LIMIT 1`,
+      )
       .get(listingId) as Record<string, unknown> | undefined;
     if (!row) return null;
     return {

@@ -139,6 +139,7 @@ export class OutboundSellerWorker {
   private catalogSyncTimer: ReturnType<typeof setInterval> | null = null;
   private sseAbort: AbortController | null = null;
   private readonly inFlight = new Set<string>();
+  private readonly presenceClientId = `daemon-${randomUUID()}`;
   /** Listings this worker discovered from the indexer (safe to prune when they disappear). */
   private readonly autoSyncedIds = new Set<string>();
   private catalogSyncInFlight: Promise<{ added: number; updated: number; removed: number }> | null =
@@ -436,6 +437,7 @@ export class OutboundSellerWorker {
       listingIds,
       mode: this.opts.defaultMode ?? 'instant',
       ...(offline ? { offline: true } : {}),
+      clientId: this.presenceClientId,
       timestampMs: Date.now(),
     };
     const { signature_hex } = await pqCrypto.sign(
@@ -452,6 +454,7 @@ export class OutboundSellerWorker {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(signed),
+      signal: AbortSignal.timeout(10_000),
     });
   }
 
