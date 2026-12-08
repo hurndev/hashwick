@@ -645,7 +645,9 @@ export const ListingCheckoutPanel: React.FC<ListingCheckoutPanelProps> = (props)
                     </div>
                     <p className="text-sm text-[var(--hw-ink-muted)] leading-relaxed">
                       {waitingConfirmReason ??
-                        'Payment received. Your file will unlock automatically after the next block (~10 min). Track it anytime in Purchases.'}
+                        (isKaspa
+                          ? 'Payment received. Your file will unlock automatically after confirmation (~10s). Track it anytime in Purchases.'
+                          : 'Payment received. Your file will unlock automatically after the next block (~10 min). Track it anytime in Purchases.')}
                     </p>
                     {liveSwap?.fundTxId && (
                       <div className="rounded-xl bg-[var(--hw-bg)] border border-[var(--hw-border)] px-3.5 py-2.5 space-y-2">
@@ -770,7 +772,11 @@ export const ListingCheckoutPanel: React.FC<ListingCheckoutPanelProps> = (props)
                           type="text"
                           value={refundAddressInput}
                           onChange={(e) => onRefundAddressChange(e.target.value)}
-                          placeholder="bchtest:q... or bitcoincash:q..."
+                          placeholder={
+                            isKaspa
+                              ? 'kaspatest:q... or kaspa:q...'
+                              : 'bchtest:q... or bitcoincash:q...'
+                          }
                           className="w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-3.5 py-2 font-mono-code text-sm text-[var(--hw-ink)]"
                         />
                       </div>

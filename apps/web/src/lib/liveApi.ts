@@ -1121,7 +1121,7 @@ export async function claimRefundLive(params: {
   if (!params.refundAddress?.trim()) {
     if (!WALLET_BRIDGE_URL) {
       throw new Error(
-        'Enter a Default Refund Address in Purchases (or connect your BCH wallet) to broadcast a browser-native refund.',
+        `Enter a Default Refund Address in Purchases (or connect your ${getActiveChain() === 'kaspa' ? 'Kaspa' : 'BCH'} wallet) to broadcast a browser-native refund.`,
       );
     }
     try {
@@ -1148,7 +1148,7 @@ export async function claimRefundLive(params: {
     } catch (err) {
       if (!params.refundAddress?.trim()) {
         throw new Error(
-          'Enter a Default Refund Address in Purchases (or connect your BCH wallet) to broadcast a browser-native refund.',
+          `Enter a Default Refund Address in Purchases (or connect your ${getActiveChain() === 'kaspa' ? 'Kaspa' : 'BCH'} wallet) to broadcast a browser-native refund.`,
         );
       }
       throw err;
@@ -1848,7 +1848,7 @@ export async function publishListingLive(payload: {
 }> {
   if (!WALLET_BRIDGE_URL) {
     throw new Error(
-      'Publishing through the local wallet bridge is disabled here. Connect a BCH wallet to publish instead.',
+      `Publishing through the local wallet bridge is disabled here. Connect a ${getActiveChain() === 'kaspa' ? 'Kaspa' : 'BCH'} wallet to publish instead.`,
     );
   }
   const res = await fetch(`${WALLET_BRIDGE_URL}/api/seller/publish`, {

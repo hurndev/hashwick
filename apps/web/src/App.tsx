@@ -160,7 +160,9 @@ function buildFallbackListingFromSwap(swap: StoredBuyerSwap): Listing {
           ? chain === 'kaspa'
             ? '~10 seconds'
             : '~5 seconds'
-          : '~10 minutes',
+          : chain === 'kaspa'
+            ? '~10 seconds'
+            : '~10 minutes',
       refundAfterLabel: refundLabel,
       refundTimeoutBlocks: swap.refundTimeoutBlocks,
       usesServer: swap.fulfillmentKind !== 'manual',

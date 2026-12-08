@@ -949,7 +949,7 @@ export function exportSellerVaultJson(vault: SellerVault): string {
       schema: 'hashwick.seller-vault.v1',
       exportedAt: new Date().toISOString(),
       warning:
-        'Keep this file private: it contains your ML-DSA-65 creator signing key, listing master keys (K_master), and active swap preimages. No BCH wallet seed is stored here.',
+        'Keep this file private: it contains your ML-DSA-65 creator signing key, listing master keys (K_master), and active swap preimages. No wallet seed is stored here.',
       vault,
     },
     null,
@@ -1147,7 +1147,7 @@ export async function prepareListingFromBrowserVault(params: {
   const isFreeRelease = Boolean(params.isFreeRelease || params.priceSats === 0);
   if (!isFreeRelease && !params.payoutAddress.trim()) {
     throw new Error(
-      'Connect a BCH wallet or enter a payout xpub / address before adding a paid listing.',
+      `Connect a ${getActiveChain() === 'kaspa' ? 'Kaspa' : 'BCH'} wallet or enter a payout xpub / address before adding a paid listing.`,
     );
   }
   const vaultWithKem = await ensureSellerKemKey(params.vault);
@@ -1704,7 +1704,9 @@ export async function approveRequestFromBrowserVault(
   // Existing-owner extra-copy direct invoice: skip pi_wrap & HashLockEscrow!
   if (request.requestKind === 'direct_invoice') {
     if (!offerPayoutAddress) {
-      throw new Error('Set a BCH payout xpub or address in Settings & Backup to issue direct invoices.');
+      throw new Error(
+        `Set a ${isKaspa ? 'Kaspa' : 'BCH'} payout xpub or address in Settings & Backup to issue direct invoices.`,
+      );
     }
     const invoiceId = generateUuid();
     const invoiceBody = {
@@ -2177,7 +2179,9 @@ export async function claimRequestFromBrowserVault(
       ? derivePayoutAddressFromXpub(vault.payoutXpub, vault.nextPayoutIndex ?? 0, bchNetwork)
       : vault.payoutAddress.trim());
   if (!payoutAddress) {
-    throw new Error('Set a BCH payout xpub or address in Settings & Backup before claiming.');
+    throw new Error(
+      `Set a ${getActiveChain() === 'kaspa' ? 'Kaspa' : 'BCH'} payout xpub or address in Settings & Backup before claiming.`,
+    );
   }
   if (!escrowAddress || !buyerPubkeyHex) {
     throw new Error('Request is missing escrow address or buyer pubkey.');

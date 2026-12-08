@@ -20,6 +20,7 @@ import {
 import { buildSignedSellerReportReply, loadSellerVault } from '../lib/sellerVault';
 import { computeItemTag16Hex, wasmCrypto } from '../lib/wasmCrypto';
 import { CopyableHash } from './CopyableHash';
+import { getActiveChain } from '../lib/chainConfig';
 import { RandomSamplesPanel } from './RandomSamplesPanel';
 
 const AUTO_LOAD_PREVIEW_MAX_BYTES = 25 * 1024 * 1024;
@@ -517,7 +518,11 @@ export const ListingAbout: React.FC<{ listing: Listing }> = ({ listing }) => {
                     ).join(' · '),
                     true,
                   ],
-                  ['BCH OP_RETURN Anchor', listing.protocol.anchorTxId, true],
+                  [
+                    getActiveChain() === 'kaspa' ? 'Kaspa Anchor' : 'BCH OP_RETURN Anchor',
+                    listing.protocol.anchorTxId,
+                    true,
+                  ],
                   [
                     'Seller Endpoint',
                     listing.protocol.daemonEndpoint ?? 'Manual fulfillment',

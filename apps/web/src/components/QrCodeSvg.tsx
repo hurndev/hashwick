@@ -1,5 +1,6 @@
 import React, { useMemo } from 'react';
 import QRCode from 'qrcode';
+import { chainName } from '../lib/chainConfig';
 
 interface QrCodeSvgProps {
   value: string;
@@ -52,7 +53,13 @@ export const QrCodeSvg: React.FC<QrCodeSvgProps> = ({ value, size = 172 }) => {
       height={size}
       viewBox={`0 0 ${viewBoxSize} ${viewBoxSize}`}
       role="img"
-      aria-label={`Bitcoin Cash payment QR code for ${value}`}
+      aria-label={`${
+        value.startsWith('kaspa:') || value.startsWith('kaspatest:')
+          ? 'Kaspa'
+          : value.startsWith('bitcoincash:') || value.startsWith('bchtest:')
+            ? 'Bitcoin Cash'
+            : chainName()
+      } payment QR code for ${value}`}
       shapeRendering="crispEdges"
       className="rounded-xl bg-white border border-[var(--hw-border)] shrink-0"
     >

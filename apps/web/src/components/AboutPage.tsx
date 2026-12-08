@@ -6,14 +6,12 @@ import {
   Globe,
   KeyRound,
   Lock,
-  Radio,
   RotateCcw,
   ShieldCheck,
   Shuffle,
   Upload,
-  Zap,
 } from 'lucide-react';
-import { chainName, type HashwickChain } from '../lib/chainConfig';
+import { chainName, chainTicker, type HashwickChain } from '../lib/chainConfig';
 import { BackButton } from './BackButton';
 
 interface AboutPageProps {
@@ -27,6 +25,9 @@ export const AboutPage: React.FC<AboutPageProps> = ({
   onOpenHowItWorks,
   onBack,
 }) => {
+  const isKaspa = chain === 'kaspa';
+  const networkName = chainName(chain);
+  const ticker = chainTicker(chain);
   return (
     <div className="max-w-3xl mx-auto space-y-12">
       {/* Back + Mission Hero */}
@@ -40,8 +41,8 @@ export const AboutPage: React.FC<AboutPageProps> = ({
           <p className="text-base sm:text-lg leading-relaxed text-[var(--hw-ink-muted)]">
             Creators shouldn&apos;t have to hand over 10–30% of every sale or trust a marketplace
             with their files, and buyers shouldn&apos;t have to send crypto and hope the seller
-            delivers. Hashwick replaces custodial middlemen with an open, atomic swap on Bitcoin
-            Cash.
+            delivers. Hashwick replaces custodial middlemen with an open, atomic swap on{' '}
+            {networkName}.
           </p>
         </div>
       </div>
@@ -51,35 +52,36 @@ export const AboutPage: React.FC<AboutPageProps> = ({
         <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-5 space-y-2">
           <Lock className="h-5 w-5 text-[var(--hw-verified)]" />
           <h2 className="text-base font-bold text-[var(--hw-ink)]">Private &amp; Atomic</h2>
-          <p className="text-sm leading-relaxed text-[var(--hw-ink-muted)]">
+          <p className="text-base leading-relaxed text-[var(--hw-ink-muted)]">
             Payment and file decryption happen atomically. Only the buyer gets the key, the seller
             cannot take funds without releasing it, and unclaimed orders refund automatically.
           </p>
         </div>
 
         <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-5 space-y-2">
-          <Zap className="h-5 w-5 text-[var(--hw-accent)]" />
-          <h2 className="text-base font-bold text-[var(--hw-ink)]">0% Sales Cut</h2>
-          <p className="text-sm leading-relaxed text-[var(--hw-ink-muted)]">
-            Payments go straight from the buyer&apos;s escrow to the creator&apos;s wallet.
+          <Shuffle className="h-5 w-5 text-[var(--hw-accent)]" />
+          <h2 className="text-base font-bold text-[var(--hw-ink)]">Verified Previews</h2>
+          <p className="text-base leading-relaxed text-[var(--hw-ink-muted)]">
+            Random samples are selected by the blockchain itself, proving the encrypted
+            file is real before anyone pays without giving the whole file away.
           </p>
         </div>
 
         <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-5 space-y-2">
-          <Radio className="h-5 w-5 text-[var(--hw-accent)]" />
-          <h2 className="text-base font-bold text-[var(--hw-ink)]">Instant or Manual</h2>
-          <p className="text-sm leading-relaxed text-[var(--hw-ink-muted)]">
-            Approve orders manually whenever you open the app, or keep your seller dashboard or a
-            lightweight server online for automatic instant delivery.
+          <ShieldCheck className="h-5 w-5 text-[var(--hw-accent)]" />
+          <h2 className="text-base font-bold text-[var(--hw-ink)]">Zero Custody</h2>
+          <p className="text-base leading-relaxed text-[var(--hw-ink-muted)]">
+            Storefronts never hold funds, plaintext files, or decryption keys. Both buyers and
+            creators transact directly from their own devices and wallets.
           </p>
         </div>
 
         <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-5 space-y-2">
           <Globe className="h-5 w-5 text-[var(--hw-verified)]" />
           <h2 className="text-base font-bold text-[var(--hw-ink)]">Open &amp; Permissionless</h2>
-          <p className="text-sm leading-relaxed text-[var(--hw-ink-muted)]">
-            Built on an open protocol—anyone can sell, buy, or launch their own storefront with no
-            accounts or gatekeepers.
+          <p className="text-base leading-relaxed text-[var(--hw-ink-muted)]">
+            Built on an open protocol, so anyone can sell, buy, or launch their own storefront with
+            no accounts or gatekeepers.
           </p>
         </div>
       </section>
@@ -96,25 +98,25 @@ export const AboutPage: React.FC<AboutPageProps> = ({
               icon: Upload,
               step: '1',
               title: 'Creator encrypts & adds a listing',
-              body: 'The file is encrypted locally on the creator’s device, signed with their post-quantum identity, and anchored on Bitcoin Cash. The decryption key never leaves the creator’s device.',
+              body: `The file is encrypted locally on the creator’s device, signed with their post-quantum identity, and anchored on ${networkName}. The decryption key never leaves the creator’s device.`,
             },
             {
               icon: ShieldCheck,
               step: '2',
-              title: 'Buyer requests a sealed proof (0 BCH locked)',
+              title: `Buyer requests a sealed proof (0 ${ticker} locked)`,
               body: 'Your browser sends a one-time post-quantum key (ML-KEM-768). If any authenticated seller client is online, it seals a zero-knowledge proof to your key within the Instant deadline; otherwise the request waits for the seller’s next Manual response.',
             },
             {
               icon: KeyRound,
               step: '3',
-              title: 'Atomic swap on Bitcoin Cash',
-              body: 'After verifying the proof, you lock BCH into a temporary escrow contract. To collect payment, the seller reveals the secret preimage on-chain—your browser then downloads the encrypted files, verifies their hashes, and decrypts them locally.',
+              title: `Atomic swap on ${networkName}`,
+              body: `After verifying the proof, you lock ${ticker} into a temporary escrow contract. To collect payment, the seller reveals the secret preimage on-chain, and your browser downloads the encrypted files, verifies their hashes, and decrypts them locally.`,
             },
             {
               icon: RotateCcw,
               step: '4',
               title: 'Automatic refund if unclaimed',
-              body: 'If an escrow goes unclaimed, the Bitcoin Cash timelock expires and your browser key reclaims 100% of your BCH without needing seller cooperation.',
+              body: `If an escrow goes unclaimed, the ${networkName} timelock expires and your browser key reclaims 100% of your ${ticker} without needing seller cooperation.`,
             },
           ].map((item) => {
             const Icon = item.icon;
@@ -127,10 +129,10 @@ export const AboutPage: React.FC<AboutPageProps> = ({
                   <Icon className="h-4 w-4" />
                 </div>
                 <div className="space-y-1">
-                  <h3 className="text-sm sm:text-base font-bold text-[var(--hw-ink)]">
+                  <h3 className="text-base font-bold text-[var(--hw-ink)]">
                     {item.step}. {item.title}
                   </h3>
-                  <p className="text-sm leading-relaxed text-[var(--hw-ink-muted)]">{item.body}</p>
+                  <p className="text-base leading-relaxed text-[var(--hw-ink-muted)]">{item.body}</p>
                 </div>
               </div>
             );
@@ -143,13 +145,13 @@ export const AboutPage: React.FC<AboutPageProps> = ({
           <Shuffle className="mt-0.5 h-5 w-5 shrink-0 text-[var(--hw-verified)]" />
           <div className="space-y-1.5">
             <h2 className="text-lg font-bold text-[var(--hw-ink)]">Know what you&apos;re buying before you pay</h2>
-            <p className="text-sm leading-relaxed text-[var(--hw-ink-muted)]">
-              Hashwick can randomly sample the actual files for sale—audio and video clips, masked image bands, book or comic pages, and text excerpts—including across multi-file releases. A confirmed Bitcoin Cash block hash makes the selection, so the seller cannot showcase only the best parts.
+            <p className="text-base leading-relaxed text-[var(--hw-ink-muted)]">
+              Hashwick can randomly sample the actual files for sale (audio and video clips, masked image bands, book or comic pages, and text excerpts), including across multi-file releases. A confirmed {networkName} block hash makes the selection, so the seller cannot showcase only the best parts.
             </p>
           </div>
         </div>
-        <p className="text-sm leading-relaxed text-[var(--hw-ink-muted)]">
-          Your browser verifies that every random sample and free preview belongs to the exact package for sale and displays it inline—never revealing a whole file—so you get a more representative preview with less need to trust the seller.
+        <p className="text-base leading-relaxed text-[var(--hw-ink-muted)]">
+          Your browser verifies that every random sample and free preview belongs to the exact package for sale and displays it inline without ever revealing a whole file, so you get a more representative preview with less need to trust the seller.
         </p>
       </section>
 
@@ -163,7 +165,7 @@ export const AboutPage: React.FC<AboutPageProps> = ({
             {
               question: 'Why use Hashwick instead of sending crypto directly to a creator?',
               answer:
-                'With a direct crypto payment, every buyer has to trust that the seller stays online, won’t ghost them, and hasn’t left an abandoned listing up that swallows funds. Hashwick removes that per-sale delivery trust: a seller cannot claim your BCH without releasing the exact decryption key for the listed file, and unclaimed escrows refund automatically. Because payment and key release happen together on-chain, there is no dispute over whether the key was actually delivered.',
+                `With a direct crypto payment, every buyer has to trust that the seller stays online, won’t ghost them, and hasn’t left an abandoned listing up that swallows funds. Hashwick removes that per-sale delivery trust: a seller cannot claim your ${ticker} without releasing the exact decryption key for the listed file, and unclaimed escrows refund automatically. Because payment and key release happen together on-chain, there is no dispute over whether the key was actually delivered.`,
             },
             {
               question: 'Does Hashwick guarantee the file contains what is advertised?',
@@ -173,7 +175,7 @@ export const AboutPage: React.FC<AboutPageProps> = ({
             {
               question: 'Do I need an account?',
               answer:
-                'No. Your BCH wallet authorizes payments, while your browser vault holds the keys needed for purchases, refunds, or seller fulfilment. There is no Hashwick password or custodial account balance.',
+                `No. Your ${ticker} wallet authorizes payments, while your browser vault holds the keys needed for purchases, refunds, or seller fulfilment. There is no Hashwick password or custodial account balance.`,
             },
             {
               question: 'What am I actually buying?',
@@ -188,12 +190,12 @@ export const AboutPage: React.FC<AboutPageProps> = ({
             {
               question: 'What happens if the seller is offline?',
               answer:
-                'New purchases use Manual delivery until an authenticated seller client comes online. You can wait without funding, or fund a valid offer with the displayed refund timeout. If the seller never claims, your browser can recover the BCH after that timeout.',
+                `New purchases use Manual delivery until an authenticated seller client comes online. You can wait without funding, or fund a valid offer with the displayed refund timeout. If the seller never claims, your browser can recover the ${ticker} after that timeout.`,
             },
             {
               question: 'Who can issue a refund?',
               answer:
-                'You do not need anyone’s approval. After the escrow’s agreed block timeout, the refund key in your buyer vault can sign and broadcast the refund yourself. Before funding, you can simply cancel the request.',
+                'You do not need anyone’s approval. After the escrow’s agreed timeout, the refund key in your buyer vault can sign and broadcast the refund yourself. Before funding, you can simply cancel the request.',
             },
             {
               question: 'What if I refresh or lose my browser data?',
@@ -203,7 +205,7 @@ export const AboutPage: React.FC<AboutPageProps> = ({
             {
               question: 'What fees am I paying?',
               answer:
-                'Buyers pay the listed price plus the normal BCH network fee. Hashwick takes 0% of sales. A storefront may charge sellers a separately disclosed listing submission fee and ordinary network fee when anchoring a new listing.',
+                `Buyers pay the listed price plus the normal ${ticker} network fee. Hashwick takes 0% of sales. A storefront may charge sellers a separately disclosed listing submission fee and ordinary network fee when anchoring a new listing.`,
             },
             {
               question: 'Can a seller swap the file after I pay?',
@@ -211,9 +213,9 @@ export const AboutPage: React.FC<AboutPageProps> = ({
                 'Not undetectably. The signed listing commits to the encrypted archive and master key, and the zero-knowledge proof ties the seller’s eventual on-chain secret to that same key. Your browser verifies these commitments before payment and authenticates every decrypted chunk.',
             },
             {
-              question: 'Does “post-quantum” mean Bitcoin Cash signatures are post-quantum?',
+              question: `Does “post-quantum” mean ${networkName} signatures are post-quantum?`,
               answer:
-                'No. Creator identity, signatures, key exchange, and the proof system use post-quantum cryptography. The final BCH spend still uses Bitcoin Cash’s existing signature rules. That L1 assumption is separate and should not be confused with the application-layer PQ protections.',
+                `No. Creator identity, signatures, key exchange, and the proof system use post-quantum cryptography. The final ${ticker} spend still uses ${networkName}’s existing signature rules. That L1 assumption is separate and should not be confused with the application-layer PQ protections.`,
             },
             {
               question: 'Who keeps the file available, and can a storefront delist it?',
@@ -222,8 +224,9 @@ export const AboutPage: React.FC<AboutPageProps> = ({
             },
             {
               question: 'Is Instant delivery completely risk-free?',
-              answer:
-                'No system should promise that. Instant uses a short 2-block refund timeout and seller-side 0-conf checks, including Double-Spend Proofs and confirmed-parent checks. Higher-value Next Block purchases wait for a confirmation. The escrow and ZK circuit also need independent security review before mainnet use.',
+              answer: isKaspa
+                ? 'No system should promise that. Instant uses a short ~20-minute relative timelock and fast Kaspa confirmations (~10 blocks/second) before claiming. The escrow script and ZK circuit also need independent security review before mainnet use.'
+                : 'No system should promise that. Instant uses a short 2-block refund timeout and seller-side 0-conf checks, including Double-Spend Proofs and confirmed-parent checks. Higher-value Next Block purchases wait for a confirmation. The escrow and ZK circuit also need independent security review before mainnet use.',
             },
           ].map((item, index, items) => (
             <details
@@ -234,7 +237,7 @@ export const AboutPage: React.FC<AboutPageProps> = ({
                 {item.question}
                 <ChevronDown className="h-4 w-4 shrink-0 text-[var(--hw-ink-faint)] transition-transform group-open:rotate-180" />
               </summary>
-              <p className="px-5 pt-2.5 pb-6 pr-12 text-[15px] leading-relaxed text-[var(--hw-ink-muted)]">
+              <p className="px-5 pt-2.5 pb-6 pr-12 text-base leading-relaxed text-[var(--hw-ink-muted)]">
                 {item.answer}
               </p>
             </details>
@@ -245,14 +248,14 @@ export const AboutPage: React.FC<AboutPageProps> = ({
       {/* Link to Deep-Dive Visual Flowchart Page */}
       <section className="rounded-2xl border border-[var(--hw-border-strong)] bg-[var(--hw-surface)] p-6 sm:p-7 flex flex-col sm:flex-row sm:items-center justify-between gap-5">
         <div className="space-y-1.5">
-          <div className="inline-flex items-center gap-2 text-sm font-mono-code uppercase tracking-wider text-[var(--hw-accent)] font-semibold">
+          <div className="inline-flex items-center gap-2 text-base font-mono-code uppercase tracking-wider text-[var(--hw-accent)] font-semibold">
             <GitBranch className="h-3.5 w-3.5" />
             Under the hood
           </div>
           <h2 className="text-lg font-bold text-[var(--hw-ink)]">
             Explore the Protocol Flowchart
           </h2>
-          <p className="text-sm text-[var(--hw-ink-muted)]">
+          <p className="text-base text-[var(--hw-ink-muted)]">
             See how the blind post-quantum mailbox, automatic or manual fulfillment, zero-knowledge
             proof, and {chainName(chain)} escrow work together.
           </p>
@@ -260,7 +263,7 @@ export const AboutPage: React.FC<AboutPageProps> = ({
 
         <button
           onClick={onOpenHowItWorks}
-          className="inline-flex items-center justify-center gap-2 rounded-xl px-5 py-3 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] transition-colors cursor-pointer shrink-0"
+          className="inline-flex items-center justify-center gap-2 rounded-xl px-5 py-3 text-base font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] transition-colors cursor-pointer shrink-0"
         >
           View Flowchart
           <ArrowRight className="h-4 w-4" />

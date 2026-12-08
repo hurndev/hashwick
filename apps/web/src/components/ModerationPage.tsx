@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { BackButton } from './BackButton';
+import { getActiveChain } from '../lib/chainConfig';
 import {
   banCreatorLive,
   fetchAdminBlobObjectUrl,
@@ -69,8 +70,9 @@ const RANDOM_SAMPLING_LABELS: Record<string, string> = {
 
 function listingPriceLabel(body: ListingBody): string {
   if (body.isFreeRelease || body.priceSats === 0) return 'Free';
-  const bch = (body.priceSats / 1e8).toFixed(8).replace(/0+$/, '').replace(/\.$/, '');
-  return `${bch} BCH · ${body.priceSats.toLocaleString()} sats`;
+  const isKaspa = getActiveChain() === 'kaspa';
+  const amount = (body.priceSats / 1e8).toFixed(8).replace(/0+$/, '').replace(/\.$/, '');
+  return `${amount} ${isKaspa ? 'KAS' : 'BCH'} · ${body.priceSats.toLocaleString()} ${isKaspa ? 'sompi' : 'sats'}`;
 }
 
 function safePreviewKind(mimeType: string): 'image' | 'audio' | 'video' | 'pdf' | 'other' {

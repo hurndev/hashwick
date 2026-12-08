@@ -16,6 +16,7 @@ import {
   selectRandomSampleSlicesBrowser,
 } from '../lib/randomSampling';
 import { canonicalJson } from '../lib/sellerVault';
+import { getActiveChain } from '../lib/chainConfig';
 import { bytesToHex, computeItemTag16Hex, wasmCrypto } from '../lib/wasmCrypto';
 import { SamplePreviewList, type RenderableRandomSample } from './SamplePreviewList';
 
@@ -111,7 +112,9 @@ export const RandomSamplesPanel: React.FC<{ listing: Listing }> = ({ listing }) 
         const expected = selected[index];
         const sample = sampleSet.body.samples[index];
         if (sample.artifactId !== expected.artifactId || sample.sliceIndex !== expected.sliceIndex) {
-          throw new Error(`Sample ${index + 1} was not selected by the BCH block hash.`);
+          throw new Error(
+            `Sample ${index + 1} was not selected by the ${getActiveChain() === 'kaspa' ? 'Kaspa' : 'BCH'} block hash.`,
+          );
         }
         const artifact = listing.artifacts?.find((item) => item.id === sample.artifactId);
         if (!artifact) throw new Error(`Sample ${index + 1} is not a committed artifact.`);
