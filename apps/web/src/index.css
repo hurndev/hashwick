@@ -136,6 +136,27 @@ svg {
   box-shadow: 0 0 0 3px var(--hw-accent-soft);
 }
 
+.hw-math-inline .katex {
+  font-size: 1.12em;
+  line-height: 1;
+}
+
+.hw-math-block .katex-display {
+  margin: 0;
+  text-align: left;
+}
+
+.hw-math-block .katex-display > .katex {
+  text-align: left;
+  white-space: normal;
+  font-size: 1.125rem;
+  line-height: 1.5;
+}
+
+.hw-math-block .katex-display > .katex > .katex-html {
+  display: block;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
