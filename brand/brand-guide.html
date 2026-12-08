@@ -1,0 +1,640 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Hashwick Brand & Design Language</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&family=Unbounded:wght@600;700&display=swap" rel="stylesheet" />
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: transparent;
+    color: var(--foreground, #ffffff);
+    font-family: 'Space Grotesk', var(--font-sans, -apple-system, BlinkMacSystemFont, sans-serif);
+    -webkit-font-smoothing: antialiased;
+  }
+  .sheet {
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+    width: 100%;
+  }
+  .section {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .section-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    border-bottom: 1px solid var(--border, rgba(255,255,255,0.12));
+    padding-bottom: 6px;
+  }
+  .section-kicker {
+    font-family: 'JetBrains Mono', var(--font-mono, monospace);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--muted-foreground, #9898b0);
+  }
+  .section-meta {
+    font-family: 'JetBrains Mono', var(--font-mono, monospace);
+    font-size: 11px;
+    color: var(--muted-foreground, #84849e);
+  }
+
+  /* Logo Lockup Grid */
+  .grid-2 {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+  .grid-4 {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .grid-3 {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+  }
+  @media (max-width: 560px) {
+    .grid-2, .grid-3 { grid-template-columns: 1fr; }
+    .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+
+  .logo-tile {
+    border-radius: var(--radius, 14px);
+    padding: 20px 18px 14px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 14px;
+    min-height: 112px;
+  }
+  .logo-tile.dark {
+    background: #09090d;
+    border: 1px solid #272738;
+    color: #ffffff;
+  }
+  .logo-tile.light {
+    background: #f5f2ff;
+    border: 1px solid #d7cdf5;
+    color: #140a33;
+  }
+  .logo-tile.accent {
+    background: linear-gradient(135deg, #6a35ff 0%, #b23cff 100%);
+    border: 1px solid rgba(255,255,255,0.18);
+    color: #ffffff;
+  }
+  .logo-tile.lime {
+    background: #cfff4a;
+    border: 1px solid #b5e630;
+    color: #140a33;
+  }
+  .lockup {
+    display: inline-flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .wordmark {
+    font-family: 'Unbounded', 'Space Grotesk', sans-serif;
+    font-weight: 700;
+    font-size: 24px;
+    line-height: 1;
+    letter-spacing: -0.04em;
+    text-transform: lowercase;
+  }
+  .tile-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 10.5px;
+    opacity: 0.72;
+  }
+
+  .mark-tile {
+    border-radius: var(--radius, 12px);
+    padding: 16px 12px 12px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+  }
+  .mark-tile.dark { background: #12121a; border: 1px solid #272738; color: #b8b8cc; }
+  .mark-tile.light { background: #ffffff; border: 1px solid #e3dcfa; color: #5f5880; }
+  .mark-tile.accent { background: #6a35ff; border: 1px solid #8b5cf6; color: #ede6ff; }
+  .mark-tile.lime { background: #cfff4a; border: 1px solid #b4e230; color: #140a33; }
+  .mark-label {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 10.5px;
+    font-weight: 500;
+    text-align: center;
+  }
+
+  /* Construction diagram */
+  .anatomy-card {
+    border-radius: var(--radius, 14px);
+    background: #12121a;
+    border: 1px solid #272738;
+    padding: 16px;
+    display: grid;
+    grid-template-columns: 124px 1fr;
+    gap: 16px;
+    align-items: center;
+    color: #ffffff;
+  }
+  @media (max-width: 520px) {
+    .anatomy-card { grid-template-columns: 1fr; }
+  }
+  .anatomy-grid {
+    width: 112px;
+    height: 112px;
+    border-radius: 12px;
+    background:
+      linear-gradient(to right, rgba(148,112,255,0.12) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(148,112,255,0.12) 1px, transparent 1px),
+      #09090d;
+    background-size: 14px 14px;
+    border: 1px solid #3c3c54;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    margin: 0 auto;
+  }
+  .anatomy-specs {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px 14px;
+    font-size: 12px;
+    color: #b8b8cc;
+  }
+  .spec-item strong {
+    display: block;
+    color: #ffffff;
+    font-size: 12px;
+    margin-bottom: 2px;
+  }
+  .spec-code {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 11px;
+    color: #cfff4a;
+  }
+
+  /* Color Palettes */
+  .theme-panel {
+    border-radius: var(--radius, 14px);
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .theme-panel.dark {
+    background: #09090d;
+    border: 1px solid #272738;
+    color: #ffffff;
+  }
+  .theme-panel.light {
+    background: #f5f2ff;
+    border: 1px solid #d7cdf5;
+    color: #140a33;
+  }
+  .theme-title {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12.5px;
+    font-weight: 700;
+  }
+  .theme-badge {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 10px;
+    padding: 2px 7px;
+    border-radius: 999px;
+  }
+  .dark .theme-badge { background: #1b1b27; color: #b8b8cc; border: 1px solid #272738; }
+  .light .theme-badge { background: #ece6ff; color: #5f5880; border: 1px solid #e3dcfa; }
+
+  .swatch-list {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .swatch {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 6px 8px;
+    border-radius: 10px;
+  }
+  .dark .swatch { background: #12121a; border: 1px solid #272738; }
+  .light .swatch { background: #ffffff; border: 1px solid #e3dcfa; }
+  .chip {
+    width: 26px;
+    height: 26px;
+    border-radius: 7px;
+    flex-shrink: 0;
+    border: 1px solid rgba(128,128,160,0.28);
+  }
+  .swatch-meta {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+  .swatch-name {
+    font-size: 11.5px;
+    font-weight: 600;
+    line-height: 1.15;
+  }
+  .swatch-hex {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 9.5px;
+    opacity: 0.78;
+    line-height: 1.25;
+  }
+  .swatch-var {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 9px;
+    opacity: 0.55;
+    line-height: 1.2;
+  }
+
+  /* Typography */
+  .type-card {
+    border-radius: var(--radius, 14px);
+    background: #12121a;
+    border: 1px solid #272738;
+    padding: 16px;
+    color: #ffffff;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .type-row {
+    display: grid;
+    grid-template-columns: 148px 1fr;
+    gap: 12px;
+    align-items: baseline;
+    padding-bottom: 10px;
+    border-bottom: 1px solid #272738;
+  }
+  .type-row:last-child { border-bottom: none; padding-bottom: 0; }
+  @media (max-width: 520px) {
+    .type-row { grid-template-columns: 1fr; gap: 4px; }
+  }
+  .type-role {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 10.5px;
+    color: #84849e;
+    line-height: 1.4;
+  }
+  .type-role strong {
+    display: block;
+    color: #b8b8cc;
+    font-size: 11px;
+  }
+  .sample-unbounded {
+    font-family: 'Unbounded', sans-serif;
+    font-weight: 700;
+    font-size: 20px;
+    letter-spacing: -0.03em;
+    line-height: 1.2;
+    color: #ffffff;
+  }
+  .sample-grotesk {
+    font-family: 'Space Grotesk', sans-serif;
+    font-weight: 500;
+    font-size: 15px;
+    line-height: 1.45;
+    color: #e4e4f0;
+  }
+  .sample-mono {
+    font-family: 'JetBrains Mono', monospace;
+    font-weight: 500;
+    font-size: 12.5px;
+    line-height: 1.45;
+    color: #2ee59d;
+  }
+
+  /* UI Elements Specimen */
+  .ui-card {
+    border-radius: var(--radius, 14px);
+    background: #12121a;
+    border: 1px solid #272738;
+    padding: 16px;
+    color: #ffffff;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .ui-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  .btn-primary {
+    background: #8b5cf6;
+    color: #ffffff;
+    font-family: 'Space Grotesk', sans-serif;
+    font-weight: 600;
+    font-size: 12.5px;
+    padding: 8px 14px;
+    border-radius: 10px;
+    border: none;
+  }
+  .btn-lime {
+    background: #cfff4a;
+    color: #09090d;
+    font-family: 'Space Grotesk', sans-serif;
+    font-weight: 700;
+    font-size: 12.5px;
+    padding: 8px 14px;
+    border-radius: 10px;
+    border: none;
+  }
+  .btn-ghost {
+    background: #1b1b27;
+    color: #ffffff;
+    font-family: 'Space Grotesk', sans-serif;
+    font-weight: 600;
+    font-size: 12.5px;
+    padding: 8px 14px;
+    border-radius: 10px;
+    border: 1px solid #3c3c54;
+  }
+  .pill {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 4px 10px;
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .pill-verified { background: #0f2d24; color: #2ee59d; border: 1px solid rgba(46,229,157,0.3); }
+  .pill-accent { background: #21183d; color: #b794ff; border: 1px solid rgba(139,92,246,0.35); }
+  .pill-warning { background: #2d220e; color: #fbbf24; border: 1px solid rgba(251,191,36,0.3); }
+  .dot { width: 6px; height: 6px; border-radius: 999px; background: currentColor; }
+
+  .token-strip {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+    padding-top: 10px;
+    border-top: 1px solid #272738;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 11px;
+    color: #b8b8cc;
+  }
+  .token-strip strong { color: #ffffff; display: block; margin-bottom: 2px; font-family: 'Space Grotesk', sans-serif; font-size: 11.5px; }
+</style>
+</head>
+<body>
+<div class="sheet">
+
+  <!-- 1. PRIMARY LOCKUPS & MARK VARIANTS -->
+  <div class="section">
+    <div class="section-head">
+      <span class="section-kicker">01 / Logo &amp; Mark System</span>
+      <span class="section-meta">Interlocking H · 64×64 grid · lowercase Unbounded</span>
+    </div>
+
+    <div class="grid-2">
+      <div class="logo-tile dark">
+        <div class="lockup">
+          <svg width="40" height="40" viewBox="0 0 64 64" fill="none">
+            <defs>
+              <linearGradient id="g-dark-1" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0" stop-color="#9470FF"/>
+                <stop offset="1" stop-color="#E26BFF"/>
+              </linearGradient>
+            </defs>
+            <polygon points="10,15 24,9 24,22 37,22 37,28.23 24,33.8 24,56 10,56" fill="url(#g-dark-1)"/>
+            <polygon points="54,49 40,55 40,42 27,42 27,35.77 40,30.2 40,8 54,8" fill="#CFFF4A"/>
+          </svg>
+          <span class="wordmark">hashwick</span>
+        </div>
+        <div class="tile-foot">
+          <span>Primary Dark Lockup</span>
+          <span>#9470FF → #E26BFF + #CFFF4A</span>
+        </div>
+      </div>
+
+      <div class="logo-tile light">
+        <div class="lockup">
+          <svg width="40" height="40" viewBox="0 0 64 64" fill="none">
+            <defs>
+              <linearGradient id="g-light-1" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0" stop-color="#6A35FF"/>
+                <stop offset="1" stop-color="#B23CFF"/>
+              </linearGradient>
+            </defs>
+            <polygon points="10,15 24,9 24,22 37,22 37,28.23 24,33.8 24,56 10,56" fill="url(#g-light-1)"/>
+            <polygon points="54,49 40,55 40,42 27,42 27,35.77 40,30.2 40,8 54,8" fill="#140A33"/>
+          </svg>
+          <span class="wordmark">hashwick</span>
+        </div>
+        <div class="tile-foot">
+          <span>Primary Light Lockup</span>
+          <span>#6A35FF → #B23CFF + #140A33</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="grid-4">
+      <div class="mark-tile dark">
+        <svg width="44" height="44" viewBox="0 0 64 64" fill="none">
+          <defs>
+            <linearGradient id="g-m-dark" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0" stop-color="#9470FF"/>
+              <stop offset="1" stop-color="#E26BFF"/>
+            </linearGradient>
+          </defs>
+          <polygon points="10,15 24,9 24,22 37,22 37,28.23 24,33.8 24,56 10,56" fill="url(#g-m-dark)"/>
+          <polygon points="54,49 40,55 40,42 27,42 27,35.77 40,30.2 40,8 54,8" fill="#CFFF4A"/>
+        </svg>
+        <span class="mark-label">Dark Mark</span>
+      </div>
+      <div class="mark-tile light">
+        <svg width="44" height="44" viewBox="0 0 64 64" fill="none">
+          <defs>
+            <linearGradient id="g-m-light" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0" stop-color="#6A35FF"/>
+              <stop offset="1" stop-color="#B23CFF"/>
+            </linearGradient>
+          </defs>
+          <polygon points="10,15 24,9 24,22 37,22 37,28.23 24,33.8 24,56 10,56" fill="url(#g-m-light)"/>
+          <polygon points="54,49 40,55 40,42 27,42 27,35.77 40,30.2 40,8 54,8" fill="#140A33"/>
+        </svg>
+        <span class="mark-label">Light Mark</span>
+      </div>
+      <div class="mark-tile accent">
+        <svg width="44" height="44" viewBox="0 0 64 64" fill="none">
+          <polygon points="10,15 24,9 24,22 37,22 37,28.23 24,33.8 24,56 10,56" fill="#FFFFFF"/>
+          <polygon points="54,49 40,55 40,42 27,42 27,35.77 40,30.2 40,8 54,8" fill="#FFFFFF"/>
+        </svg>
+        <span class="mark-label">Mono White</span>
+      </div>
+      <div class="mark-tile lime">
+        <svg width="44" height="44" viewBox="0 0 64 64" fill="none">
+          <polygon points="10,15 24,9 24,22 37,22 37,28.23 24,33.8 24,56 10,56" fill="#140A33"/>
+          <polygon points="54,49 40,55 40,42 27,42 27,35.77 40,30.2 40,8 54,8" fill="#140A33"/>
+        </svg>
+        <span class="mark-label">Mono Ink</span>
+      </div>
+    </div>
+
+    <div class="anatomy-card">
+      <div class="anatomy-grid">
+        <svg width="82" height="82" viewBox="0 0 64 64" fill="none">
+          <defs>
+            <linearGradient id="g-anat" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0" stop-color="#9470FF"/>
+              <stop offset="1" stop-color="#E26BFF"/>
+            </linearGradient>
+          </defs>
+          <polygon points="10,15 24,9 24,22 37,22 37,28.23 24,33.8 24,56 10,56" fill="url(#g-anat)"/>
+          <polygon points="54,49 40,55 40,42 27,42 27,35.77 40,30.2 40,8 54,8" fill="#CFFF4A"/>
+          <line x1="22" y1="36" x2="42" y2="27.5" stroke="#ffffff" stroke-width="0.9" stroke-dasharray="2 2" opacity="0.7"/>
+        </svg>
+      </div>
+      <div class="anatomy-specs">
+        <div class="spec-item">
+          <strong>Symbol Concept</strong>
+          Two mirrored half-keys forming an interlocking H (atomic key-for-coin swap).
+        </div>
+        <div class="spec-item">
+          <strong>Clearspace &amp; Sizing</strong>
+          Keep ≥ 0.25× mark width around the mark. Use <span class="spec-code">small</span> thicker-stem geometry below 20px.
+        </div>
+        <div class="spec-item">
+          <strong>Wordmark Rule</strong>
+          Always lowercase <span class="spec-code">hashwick</span> in Unbounded Bold, tracking <span class="spec-code">-0.04em</span>.
+        </div>
+        <div class="spec-item">
+          <strong>Favicon Behavior</strong>
+          Auto-switches between dark (lime counter-half) and light (deep ink counter-half) via OS theme.
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 2. COLOR SYSTEM -->
+  <div class="section">
+    <div class="section-head">
+      <span class="section-kicker">02 / Color Palette</span>
+      <span class="section-meta">Dark-first obsidian + violet/lime · Soft-lavender light mode</span>
+    </div>
+
+    <div class="grid-2">
+      <div class="theme-panel dark">
+        <div class="theme-title">
+          <span>Dark Mode (Default)</span>
+          <span class="theme-badge">html.dark</span>
+        </div>
+        <div class="swatch-list">
+          <div class="swatch"><div class="chip" style="background:#09090d"></div><div class="swatch-meta"><span class="swatch-name">Background</span><span class="swatch-hex">#09090D</span><span class="swatch-var">--hw-bg</span></div></div>
+          <div class="swatch"><div class="chip" style="background:#12121a"></div><div class="swatch-meta"><span class="swatch-name">Surface</span><span class="swatch-hex">#12121A</span><span class="swatch-var">--hw-surface</span></div></div>
+          <div class="swatch"><div class="chip" style="background:#1b1b27"></div><div class="swatch-meta"><span class="swatch-name">Subtle</span><span class="swatch-hex">#1B1B27</span><span class="swatch-var">--hw-surface-subtle</span></div></div>
+          <div class="swatch"><div class="chip" style="background:#272738"></div><div class="swatch-meta"><span class="swatch-name">Border</span><span class="swatch-hex">#272738</span><span class="swatch-var">--hw-border</span></div></div>
+          <div class="swatch"><div class="chip" style="background:#8b5cf6"></div><div class="swatch-meta"><span class="swatch-name">Accent Violet</span><span class="swatch-hex">#8B5CF6</span><span class="swatch-var">--hw-accent</span></div></div>
+          <div class="swatch"><div class="chip" style="background:#cfff4a"></div><div class="swatch-meta"><span class="swatch-name">Electric Lime</span><span class="swatch-hex">#CFFF4A</span><span class="swatch-var">--hw-lime</span></div></div>
+          <div class="swatch"><div class="chip" style="background:#e26bff"></div><div class="swatch-meta"><span class="swatch-name">Magenta Glow</span><span class="swatch-hex">#E26BFF</span><span class="swatch-var">--hw-magenta</span></div></div>
+          <div class="swatch"><div class="chip" style="background:#2ee59d"></div><div class="swatch-meta"><span class="swatch-name">Verified Mint</span><span class="swatch-hex">#2EE59D</span><span class="swatch-var">--hw-verified</span></div></div>
+          <div class="swatch"><div class="chip" style="background:#fbbf24"></div><div class="swatch-meta"><span class="swatch-name">Warning Amber</span><span class="swatch-hex">#FBBF24</span><span class="swatch-var">--hw-warning</span></div></div>
+          <div class="swatch"><div class="chip" style="background:#b8b8cc"></div><div class="swatch-meta"><span class="swatch-name">Muted Ink</span><span class="swatch-hex">#B8B8CC</span><span class="swatch-var">--hw-ink-muted</span></div></div>
+        </div>
+      </div>
+
+      <div class="theme-panel light">
+        <div class="theme-title">
+          <span>Light Mode</span>
+          <span class="theme-badge">:root</span>
+        </div>
+        <div class="swatch-list">
+          <div class="swatch"><div class="chip" style="background:#f5f2ff"></div><div class="swatch-meta"><span class="swatch-name">Background</span><span class="swatch-hex">#F5F2FF</span><span class="swatch-var">--hw-bg</span></div></div>
+          <div class="swatch"><div class="chip" style="background:#ffffff"></div><div class="swatch-meta"><span class="swatch-name">Surface</span><span class="swatch-hex">#FFFFFF</span><span class="swatch-var">--hw-surface</span></div></div>
+          <div class="swatch"><div class="chip" style="background:#ece6ff"></div><div class="swatch-meta"><span class="swatch-name">Subtle</span><span class="swatch-hex">#ECE6FF</span><span class="swatch-var">--hw-surface-subtle</span></div></div>
+          <div class="swatch"><div class="chip" style="background:#e3dcfa"></div><div class="swatch-meta"><span class="swatch-name">Border</span><span class="swatch-hex">#E3DCFA</span><span class="swatch-var">--hw-border</span></div></div>
+          <div class="swatch"><div class="chip" style="background:#6a35ff"></div><div class="swatch-meta"><span class="swatch-name">Accent Violet</span><span class="swatch-hex">#6A35FF</span><span class="swatch-var">--hw-accent</span></div></div>
+          <div class="swatch"><div class="chip" style="background:#c4f23a"></div><div class="swatch-meta"><span class="swatch-name">Acid Lime</span><span class="swatch-hex">#C4F23A</span><span class="swatch-var">--hw-lime</span></div></div>
+          <div class="swatch"><div class="chip" style="background:#d63cff"></div><div class="swatch-meta"><span class="swatch-name">Magenta</span><span class="swatch-hex">#D63CFF</span><span class="swatch-var">--hw-magenta</span></div></div>
+          <div class="swatch"><div class="chip" style="background:#0fb57f"></div><div class="swatch-meta"><span class="swatch-name">Verified Emerald</span><span class="swatch-hex">#0FB57F</span><span class="swatch-var">--hw-verified</span></div></div>
+          <div class="swatch"><div class="chip" style="background:#a16207"></div><div class="swatch-meta"><span class="swatch-name">Warning Ochre</span><span class="swatch-hex">#A16207</span><span class="swatch-var">--hw-warning</span></div></div>
+          <div class="swatch"><div class="chip" style="background:#140a33"></div><div class="swatch-meta"><span class="swatch-name">Deep Ink</span><span class="swatch-hex">#140A33</span><span class="swatch-var">--hw-ink</span></div></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 3. TYPOGRAPHY -->
+  <div class="section">
+    <div class="section-head">
+      <span class="section-kicker">03 / Typography</span>
+      <span class="section-meta">3-family technical pairing</span>
+    </div>
+
+    <div class="type-card">
+      <div class="type-row">
+        <div class="type-role">
+          <strong>Unbounded</strong>
+          Wordmark &amp; Display H1/H2<br/>600–700 · tracking -0.025 to -0.04em
+        </div>
+        <div class="sample-unbounded">Sell digital files with math, not middlemen.</div>
+      </div>
+      <div class="type-row">
+        <div class="type-role">
+          <strong>Space Grotesk</strong>
+          Body &amp; UI Controls<br/>400–700 · min 16px body copy
+        </div>
+        <div class="sample-grotesk">Zero custody, zero platform cuts. Buyers verify random samples before paying, and unlock keys atomically on-chain.</div>
+      </div>
+      <div class="type-row">
+        <div class="type-role">
+          <strong>JetBrains Mono</strong>
+          Hashes, Keys, Prices, Badges<br/>400–700 · tabular data &amp; IDs
+        </div>
+        <div class="sample-mono">hwk1q9x7…4f2a · ML-DSA-65 · K_master = e ⊕ SHA256("hashwick:wrap:v1" ∥ t)</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 4. UI LANGUAGE & COMPONENTS -->
+  <div class="section">
+    <div class="section-head">
+      <span class="section-kicker">04 / Surfaces, Controls &amp; Badges</span>
+      <span class="section-meta">Flat crisp borders · 1px hairlines · tactile press (1px Y)</span>
+    </div>
+
+    <div class="ui-card">
+      <div class="ui-row">
+        <span class="btn-primary">Primary Action</span>
+        <span class="btn-lime">Highlight CTA</span>
+        <span class="btn-ghost">Secondary</span>
+        <span class="pill pill-verified"><span class="dot"></span>Instant · Verified</span>
+        <span class="pill pill-accent">ML-KEM-768</span>
+        <span class="pill pill-warning">Paused</span>
+      </div>
+      <div class="token-strip">
+        <div><strong>Corners</strong>16px cards (rounded-2xl)<br/>12px inputs · full pills</div>
+        <div><strong>Elevation</strong>No drop-shadow haze.<br/>Depth via surface + 1px border</div>
+        <div><strong>Motion</strong>150ms ease borders<br/>1px active press · reduced-motion safe</div>
+      </div>
+    </div>
+  </div>
+
+</div>
+</body>
+</html>
