@@ -8,10 +8,12 @@ import {
   computeSuggestedSampleCount,
   estimateSuggestedSampleCount,
   extractSafeReadableBlocks,
+  formatSampleTitleParts,
   guessPreviewMimeType,
   parseImageStripFilename,
   reassembleContainerFromSlices,
   reassembleRandomSampling,
+  resolveSliceSourceFilenames,
   selectRandomSampleSlicesBrowser,
   sliceCbzForRandomSampling,
   sliceEpubForRandomSampling,
@@ -112,8 +114,10 @@ describe('Phase 2.2 client-side ZIP, EPUB/CBZ slicing, reassembly & block-hash s
     });
     expect(sliced.containerFormat).toBe('epub');
     expect(sliced.slices.length).toBeGreaterThanOrEqual(4);
-    expect(sliced.slices[0].label).toContain('ch01');
-    expect(sliced.slices[sliced.slices.length - 1].label).toContain('ch02');
+    expect(sliced.slices[0].label).toBe('hashwick-novel.epub · Page 1');
+    expect(sliced.slices[sliced.slices.length - 1].label).toBe(
+      `hashwick-novel.epub · Page ${sliced.slices.length}`,
+    );
 
     // Safe inline reader extracts clean headings & paragraphs and strips scripts
     const sampleHtml = `${decoder.decode(sliced.slices[0].bytes)}<script>alert("xss")</script>`;
@@ -627,5 +631,78 @@ describe('Phase 2.2 client-side ZIP, EPUB/CBZ slicing, reassembly & block-hash s
       widthFraction: 0.75,
     });
     expect(computeSampleFilePosition(slices, 'missing')).toBeUndefined();
+  });
+
+  it('formats sample title parts cleanly for both new and legacy labels', () => {
+    // New unified format
+    expect(
+      formatSampleTitleParts('Kokoro - Soseki Natsume.epub · Page 66', 'Kokoro - Soseki Natsume.epub'),
+    ).toEqual({
+      primary: 'Kokoro - Soseki Natsume.epub',
+      detail: 'Page 66',
+    });
+
+    // Legacy EPUB title with internal XHTML spine ID
+    expect(
+      formatSampleTitleParts('Page 66 · sose_9781101195819_oeb_c43_r1', 'Kokoro - Soseki Natsume.epub'),
+    ).toEqual({
+      primary: 'Kokoro - Soseki Natsume.epub',
+      detail: 'Page 66',
+    });
+
+    // Legacy EPUB title without fallback filename still drops internal spine ID
+    expect(formatSampleTitleParts('Page 66 · sose_9781101195819_oeb_c43_r1')).toEqual({
+      primary: 'Page 66',
+    });
+
+    // Legacy CBZ title without filename
+    expect(formatSampleTitleParts('Page 12', 'Issue 01.cbz')).toEqual({
+      primary: 'Issue 01.cbz',
+      detail: 'Page 12',
+    });
+
+    // Legacy extensionless PDF / audio / text labels upgraded to full filename + capitalized part
+    expect(formatSampleTitleParts('Guide · pages 12–13', 'Guide.pdf')).toEqual({
+      primary: 'Guide.pdf',
+      detail: 'Pages 12–13',
+    });
+    expect(formatSampleTitleParts('Track 01 · clip 2 (18s)', 'Track 01.mp3')).toEqual({
+      primary: 'Track 01.mp3',
+      detail: 'Clip 2 (18s)',
+    });
+    expect(formatSampleTitleParts('README · excerpt 3', 'README.md')).toEqual({
+      primary: 'README.md',
+      detail: 'Excerpt 3',
+    });
+
+    // Filenames containing the middle dot stay intact
+    expect(
+      formatSampleTitleParts('Part A · Part B.epub · Page 5', 'Part A · Part B.epub'),
+    ).toEqual({
+      primary: 'Part A · Part B.epub',
+      detail: 'Page 5',
+    });
+  });
+
+  it('maps slice IDs back to source filenames from fileStatuses or single-file fallback', () => {
+    const byStatus = resolveSliceSourceFilenames(
+      ['f0-slice-001', 'f0-slice-002', 'f1-page-001'],
+      [
+        { filename: 'Kokoro - Soseki Natsume.epub', sampled: true, sliceCount: 2 },
+        { filename: 'bonus.zip', sampled: false, sliceCount: 0 },
+        { filename: 'Issue 01.cbz', sampled: true, sliceCount: 1 },
+      ],
+    );
+    expect(byStatus.get('f0-slice-001')).toBe('Kokoro - Soseki Natsume.epub');
+    expect(byStatus.get('f0-slice-002')).toBe('Kokoro - Soseki Natsume.epub');
+    expect(byStatus.get('f1-page-001')).toBe('Issue 01.cbz');
+
+    const byFallback = resolveSliceSourceFilenames(
+      ['slice-001', 'slice-002'],
+      undefined,
+      'Kokoro - Soseki Natsume.epub',
+    );
+    expect(byFallback.get('slice-001')).toBe('Kokoro - Soseki Natsume.epub');
+    expect(byFallback.get('slice-002')).toBe('Kokoro - Soseki Natsume.epub');
   });
 });

@@ -3,6 +3,7 @@ import { Download, Film, FileText, Image as ImageIcon, Music } from 'lucide-reac
 import { formatFileSize } from '../lib/format';
 import {
   extractSafeReadableBlocks,
+  formatSampleTitleParts,
   parseImageStripFilename,
   type ImageStripLayout,
   type SampleFilePosition,
@@ -11,6 +12,7 @@ import {
 export interface RenderableRandomSample {
   artifactId: string;
   title: string;
+  sourceFilename?: string;
   mimeType: string;
   filename: string;
   sizeBytes: number;
@@ -145,10 +147,13 @@ const BarredImageCard: React.FC<{ group: GroupedImageBarsItem }> = ({ group }) =
 
   return (
     <article className="rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] p-4 space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2 text-sm font-semibold text-[var(--hw-ink)] min-w-0">
+      <div className="flex items-center justify-between gap-3">
+        <div
+          className="flex items-center gap-2 text-sm font-semibold text-[var(--hw-ink)] min-w-0 flex-1"
+          title={group.displayTitle}
+        >
           <ImageIcon className="h-4 w-4 text-[var(--hw-verified)] shrink-0" />
-          <span className="truncate">{group.displayTitle}</span>
+          <span className="truncate min-w-0">{group.displayTitle}</span>
         </div>
         <SamplePositionBar segments={bandSegments} tooltip={tooltip} />
       </div>
@@ -222,18 +227,32 @@ export const SamplePreviewList: React.FC<{ samples: RenderableRandomSample[] }> 
           sample.plainText && (lowerName.endsWith('.csv') || lowerName.endsWith('.tsv'))
             ? parseSimpleDelimitedTable(sample.plainText, lowerName.endsWith('.tsv') ? '\t' : ',')
             : null;
+        const titleParts = formatSampleTitleParts(sample.title, sample.sourceFilename);
+        const fullHeaderTitle = titleParts.detail
+          ? `${titleParts.primary} · ${titleParts.detail}`
+          : titleParts.primary;
 
         return (
           <article
             key={sample.artifactId}
             className="rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] p-4 space-y-3"
           >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-sm font-semibold text-[var(--hw-ink)] min-w-0">
+            <div className="flex items-center justify-between gap-3">
+              <div
+                className="flex items-center gap-2 text-sm font-semibold text-[var(--hw-ink)] min-w-0 flex-1"
+                title={fullHeaderTitle}
+              >
                 {isAudio && <Music className="h-4 w-4 text-[var(--hw-verified)] shrink-0" />}
                 {isVideo && <Film className="h-4 w-4 text-[var(--hw-verified)] shrink-0" />}
                 {isPdf && <FileText className="h-4 w-4 text-[var(--hw-verified)] shrink-0" />}
-                <span className="truncate">{sample.title}</span>
+                <div className="flex items-baseline gap-1.5 min-w-0">
+                  <span className="truncate min-w-0">{titleParts.primary}</span>
+                  {titleParts.detail && (
+                    <span className="shrink-0 whitespace-nowrap">
+                      · {titleParts.detail}
+                    </span>
+                  )}
+                </div>
               </div>
               <div className="flex items-center gap-2 shrink-0">
                 {sample.position && (
@@ -276,7 +295,7 @@ export const SamplePreviewList: React.FC<{ samples: RenderableRandomSample[] }> 
             {isPdf && sample.objectUrl && (
               <iframe
                 src={sample.objectUrl}
-                title={sample.title}
+                title={fullHeaderTitle}
                 className="w-full h-[28rem] rounded-lg border border-[var(--hw-border)] bg-white"
               />
             )}
@@ -338,7 +357,7 @@ export const SamplePreviewList: React.FC<{ samples: RenderableRandomSample[] }> 
             {isImage && sample.objectUrl && (
               <img
                 src={sample.objectUrl}
-                alt={sample.title}
+                alt={fullHeaderTitle}
                 className="max-h-[36rem] rounded-lg border border-[var(--hw-border)]"
               />
             )}

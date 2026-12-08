@@ -120,6 +120,97 @@ export interface FileSamplingClassification {
 }
 
 /**
+ * Map each slice ID to its source filename using `fileStatuses` (with an optional
+ * single-container fallback filename for legacy listings lacking `fileStatuses`).
+ */
+export function resolveSliceSourceFilenames(
+  sliceIds: string[],
+  fileStatuses?: Array<{ filename: string; sampled: boolean; sliceCount: number }>,
+  fallbackOriginalFilename?: string,
+): Map<string, string> {
+  const map = new Map<string, string>();
+  if (fileStatuses && fileStatuses.length > 0) {
+    const sampled = fileStatuses.filter((f) => f.sampled && f.sliceCount > 0);
+    const totalFromStatuses = sampled.reduce((sum, f) => sum + f.sliceCount, 0);
+    if (totalFromStatuses === sliceIds.length) {
+      let cursor = 0;
+      for (const file of sampled) {
+        for (let i = 0; i < file.sliceCount; i += 1) {
+          map.set(sliceIds[cursor], file.filename);
+          cursor += 1;
+        }
+      }
+      return map;
+    }
+  }
+  const cleanFallback = fallbackOriginalFilename?.trim();
+  if (cleanFallback) {
+    for (const id of sliceIds) {
+      map.set(id, cleanFallback);
+    }
+  }
+  return map;
+}
+
+export interface SampleTitleParts {
+  primary: string;
+  detail?: string;
+}
+
+function capitalizeSamplePartLabel(detail: string): string {
+  return detail.replace(
+    /^(pages?|clip|excerpt|band)\b/i,
+    (match) => match[0].toUpperCase() + match.slice(1).toLowerCase(),
+  );
+}
+
+/**
+ * Split a random-sample title into `{ primary, detail }` (typically `{ filename, 'Page 66' }`)
+ * so headers can ellipsize long filenames while keeping the page/clip/excerpt suffix visible.
+ * Also normalizes legacy EPUB/CBZ titles like `"Page 66 · sose_9781101195819_oeb_c43_r1"`
+ * and extension-stripped legacy labels using `sourceFilename`.
+ */
+export function formatSampleTitleParts(
+  title: string,
+  sourceFilename?: string,
+): SampleTitleParts {
+  const trimmed = title.trim();
+  const cleanSource = sourceFilename?.trim() || undefined;
+
+  if (cleanSource && trimmed.startsWith(`${cleanSource} · `)) {
+    const detail = trimmed.slice(cleanSource.length + 3).trim();
+    return detail
+      ? { primary: cleanSource, detail: capitalizeSamplePartLabel(detail) }
+      : { primary: cleanSource };
+  }
+
+  // Legacy EPUB ("Page 66 · internal_xhtml_id") or CBZ ("Page 12")
+  const legacyPageMatch = /^(page\s+\d+)(?:\s*·\s*.+)?$/i.exec(trimmed);
+  if (legacyPageMatch) {
+    const pageLabel = capitalizeSamplePartLabel(legacyPageMatch[1].replace(/\s+/g, ' '));
+    return cleanSource ? { primary: cleanSource, detail: pageLabel } : { primary: pageLabel };
+  }
+
+  const sepIdx = trimmed.lastIndexOf(' · ');
+  if (sepIdx > 0) {
+    const left = trimmed.slice(0, sepIdx).trim();
+    const right = trimmed.slice(sepIdx + 3).trim();
+    if (right) {
+      const normalizedDetail = capitalizeSamplePartLabel(right);
+      if (cleanSource) {
+        const sourceBase = cleanSource.replace(/\.[^./\\]+$/, '');
+        if (left === cleanSource || left === sourceBase) {
+          return { primary: cleanSource, detail: normalizedDetail };
+        }
+      }
+      return { primary: left, detail: normalizedDetail };
+    }
+  }
+
+  return { primary: trimmed || cleanSource || 'Sample' };
+}
+
+/**
  * Derive deterministic file-group keys matching `@hashwick/protocol::assignSliceFileGroups`.
  */
 export function assignSliceFileGroups(
@@ -1179,11 +1270,6 @@ async function buildEpubSlices(
 
     slicedPaths.add(zipPath);
     const chapterParts = splitHtmlIntoPageSlices(innerHtml, targetSliceBytes);
-    const chapterName =
-      zipPath
-        .split('/')
-        .pop()
-        ?.replace(/\.(xhtml|html|htm)$/i, '') || 'chapter';
     const sliceIds: string[] = [];
 
     for (const part of chapterParts) {
@@ -1191,7 +1277,7 @@ async function buildEpubSlices(
       sliceIds.push(id);
       slices.push({
         id,
-        label: `Page ${pageNumber} · ${chapterName}`,
+        label: `${opts.filename} · Page ${pageNumber}`,
         filename: `${id}.html`,
         mimeType: 'text/html',
         bytes: encoder.encode(part),
@@ -1246,7 +1332,7 @@ async function buildCbzSlices(
     pages.push({ sliceId: id, zipPath });
     slices.push({
       id,
-      label: `Page ${pageNum}`,
+      label: `${opts.filename} · Page ${pageNum}`,
       filename: basename,
       mimeType,
       bytes: entries.get(zipPath)!,
@@ -1478,7 +1564,6 @@ export async function sliceFilesForRandomSampling(
   for (let index = 0; index < inputs.length; index++) {
     const input = inputs[index];
     const entryId = `f${index}`;
-    const baseName = input.filename.replace(/\.[^./\\]+$/, '') || input.filename;
 
     // 0. Seller explicitly marked this whole file as a manual free preview (`provableSamples`).
     if (input.manualPreview) {
@@ -1597,11 +1682,11 @@ export async function sliceFilesForRandomSampling(
           sliceIds.push(id);
           const pageRange =
             p.pageStart === p.pageEnd
-              ? `page ${p.pageStart}`
-              : `pages ${p.pageStart}–${p.pageEnd}`;
+              ? `Page ${p.pageStart}`
+              : `Pages ${p.pageStart}–${p.pageEnd}`;
           slices.push({
             id,
-            label: `${baseName} · ${pageRange}`,
+            label: `${input.filename} · ${pageRange}`,
             filename: `${id}.pdf`,
             mimeType: 'application/pdf',
             bytes: p.bytes,
@@ -1662,7 +1747,7 @@ export async function sliceFilesForRandomSampling(
           });
           slices.push({
             id,
-            label: `${baseName} · clip ${i + 1}${durText ? ` (${durText})` : ''}`,
+            label: `${input.filename} · Clip ${i + 1}${durText ? ` (${durText})` : ''}`,
             filename: `${id}.${mp4Res.extension}`,
             mimeType: mp4Res.mimeType,
             bytes: clip.bytes,
@@ -1708,7 +1793,7 @@ export async function sliceFilesForRandomSampling(
           sliceRefs.push({ sliceId: id, stripPrefixBytes: clip.stripPrefixBytes });
           slices.push({
             id,
-            label: `${baseName} · clip ${i + 1}${durText ? ` (${durText})` : ''}`,
+            label: `${input.filename} · Clip ${i + 1}${durText ? ` (${durText})` : ''}`,
             filename: `${id}.webm`,
             mimeType: 'video/webm',
             bytes: clip.bytes,
@@ -1767,7 +1852,7 @@ export async function sliceFilesForRandomSampling(
           });
           slices.push({
             id,
-            label: `${baseName} · clip ${i + 1}${durText ? ` (${durText})` : ''}`,
+            label: `${input.filename} · Clip ${i + 1}${durText ? ` (${durText})` : ''}`,
             filename: `${id}.${audioRes.extension}`,
             mimeType: audioRes.mimeType,
             bytes: clip.bytes,
@@ -1894,7 +1979,7 @@ export async function sliceFilesForRandomSampling(
         sliceIds.push(id);
         slices.push({
           id,
-          label: `${baseName} · excerpt ${i + 1}`,
+          label: `${input.filename} · Excerpt ${i + 1}`,
           filename: `${id}.${sliceExt}`,
           mimeType: 'text/plain',
           bytes: encoder.encode(part),

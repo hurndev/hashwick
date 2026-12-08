@@ -6,6 +6,7 @@ import {
   computeSampleFilePosition,
   extractSafeReadableBlocks,
   guessPreviewMimeType,
+  resolveSliceSourceFilenames,
   selectRandomSampleSlicesBrowser,
   sliceFilesForRandomSampling,
   suggestSampleCountForPackage,
@@ -90,6 +91,11 @@ export const RandomSamplingGuideAndPreview: React.FC<{
         pkg.slices.map((s) => s.id),
         pkg.fileStatuses,
       );
+      const sourceFilenameBySliceId = resolveSliceSourceFilenames(
+        pkg.slices.map((s) => s.id),
+        pkg.fileStatuses,
+        pkg.containerFormat === 'bundle' ? undefined : pkg.originalFilename,
+      );
       const sliceInputs = pkg.slices.map((s, idx) => ({
         id: s.id,
         plaintextSizeBytes: s.bytes.byteLength,
@@ -147,6 +153,7 @@ export const RandomSamplingGuideAndPreview: React.FC<{
         rendered.push({
           artifactId: slice.id,
           title: slice.label,
+          sourceFilename: sourceFilenameBySliceId.get(slice.id),
           mimeType,
           filename: slice.filename,
           sizeBytes: slice.bytes.byteLength,

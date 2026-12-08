@@ -12,6 +12,7 @@ import {
   computeSampleFilePosition,
   extractSafeReadableBlocks,
   guessPreviewMimeType,
+  resolveSliceSourceFilenames,
   selectRandomSampleSlicesBrowser,
 } from '../lib/randomSampling';
 import { canonicalJson } from '../lib/sellerVault';
@@ -80,6 +81,11 @@ export const RandomSamplesPanel: React.FC<{ listing: Listing }> = ({ listing }) 
       }
 
       const fileGroups = assignSliceFileGroups(spec.sliceArtifactIds, spec.fileStatuses);
+      const sourceFilenameBySliceId = resolveSliceSourceFilenames(
+        spec.sliceArtifactIds,
+        spec.fileStatuses,
+        spec.containerFormat === 'bundle' ? undefined : spec.originalFilename,
+      );
       const sliceInputs = spec.sliceArtifactIds.map((id, idx) => {
         const artifact = listing.artifacts?.find((item) => item.id === id);
         if (!artifact) throw new Error(`Committed slice ${id} is missing.`);
@@ -167,6 +173,7 @@ export const RandomSamplesPanel: React.FC<{ listing: Listing }> = ({ listing }) 
         verified.push({
           artifactId: sample.artifactId,
           title: sample.title,
+          sourceFilename: sourceFilenameBySliceId.get(sample.artifactId),
           mimeType,
           filename: artifact.filename,
           sizeBytes: plainBytes.byteLength,
