@@ -28,6 +28,7 @@ interface CatalogPageProps {
   onOpenHowItWorks: () => void;
   onOpenAbout: () => void;
   onOpenPublish: () => void;
+  onOpenSeller: () => void;
 }
 
 function matchesSearch(listing: Listing, query: string): boolean {
@@ -52,6 +53,7 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
   onOpenHowItWorks,
   onOpenAbout,
   onOpenPublish,
+  onOpenSeller,
 }) => {
   const ticker = chainTicker(chain);
   const [activeCategory, setActiveCategory] = useState<Category>('All');
@@ -381,13 +383,15 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
         </section>
       )}
 
-      {(gridListings.length > 0 || !showSpotlight) && (
+      {(catalog.length > 0 || !showSpotlight) && (
         <section className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-sm font-semibold uppercase tracking-[0.09em] text-[var(--hw-ink-faint)]">
-              {showSpotlight ? 'Recent Listings' : `Matching Listings (${filteredListings.length})`}
-            </h2>
-          </div>
+          {gridListings.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold uppercase tracking-[0.09em] text-[var(--hw-ink-faint)]">
+                {showSpotlight ? 'Recent Listings' : `Matching Listings (${filteredListings.length})`}
+              </h2>
+            </div>
+          )}
 
           {catalog.length === 0 ? (
             <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-10 sm:p-12 text-center space-y-3">
@@ -414,7 +418,7 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
                 </>
               )}
             </div>
-          ) : gridListings.length === 0 ? (
+          ) : filteredListings.length === 0 ? (
             <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-10 sm:p-12 text-center space-y-2">
               <p className="text-sm font-medium text-[var(--hw-ink)]">
                 No listings match those filters.
@@ -437,6 +441,18 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
                   onOpenCreator={onOpenCreator}
                 />
               ))}
+              <button
+                type="button"
+                onClick={onOpenSeller}
+                className="group flex h-full min-h-[18rem] flex-col items-center justify-center gap-4 rounded-2xl border-2 border-dashed border-[var(--hw-accent)]/35 bg-[var(--hw-accent-soft)]/50 p-6 text-center transition-colors cursor-pointer hover:border-[var(--hw-accent)]/70 hover:bg-[var(--hw-accent-soft)]"
+              >
+                <span className="inline-flex h-14 w-14 items-center justify-center rounded-full bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] transition-transform group-hover:scale-105">
+                  <Plus className="h-7 w-7" strokeWidth={2.25} />
+                </span>
+                <span className="text-base font-semibold text-[var(--hw-accent)]">
+                  List your own
+                </span>
+              </button>
             </div>
           )}
         </section>

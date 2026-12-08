@@ -851,6 +851,7 @@ export const App: React.FC = () => {
             onOpenCreator={(creatorId) => navigate({ page: 'creator', creatorId })}
             onOpenHowItWorks={() => navigate({ page: 'how-it-works' })}
             onOpenAbout={() => navigate({ page: 'about' })}
+            onOpenSeller={() => navigate({ page: 'seller' })}
             onOpenPublish={() => {
               if (!loadSellerVault() && !walletStatus) {
                 setPromptSellerIdentity(true);

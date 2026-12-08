@@ -58,7 +58,7 @@ function listing(overrides: Partial<Listing>): Listing {
 
 const noop = vi.fn();
 
-function renderCatalog(catalog: Listing[]) {
+function renderCatalog(catalog: Listing[], onOpenSeller = vi.fn()) {
   return render(
     <CatalogPage
       catalog={catalog}
@@ -69,6 +69,7 @@ function renderCatalog(catalog: Listing[]) {
       onOpenHowItWorks={noop}
       onOpenAbout={noop}
       onOpenPublish={noop}
+      onOpenSeller={onOpenSeller}
     />,
   );
 }
@@ -121,5 +122,17 @@ describe('CatalogPage', () => {
     renderCatalog([]);
     expect(screen.getByText('No listings yet')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Add listing/ })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /List your own/ })).not.toBeInTheDocument();
+  });
+
+  it('adds a List your own card that opens the seller page', () => {
+    const onOpenSeller = vi.fn();
+    renderCatalog([listing({ title: 'First Listing', featured: true })], onOpenSeller);
+
+    const card = screen.getByRole('button', { name: /List your own/ });
+    expect(card).toBeVisible();
+
+    fireEvent.click(card);
+    expect(onOpenSeller).toHaveBeenCalledTimes(1);
   });
 });
