@@ -10,6 +10,8 @@ import { LISTING_CATEGORIES, STOREFRONT_INFO, type Category } from '../data/cata
 import {
   chainName,
   chainTicker,
+  getActiveChain,
+  getActiveNetwork,
   hoursToRefundBlocks,
   isValidChainAddress,
   refundBlocksToHours,
@@ -92,6 +94,10 @@ const PUBLISH_CATEGORIES = LISTING_CATEGORIES;
 
 const PUBLISH_DRAFT_STORAGE_KEY = 'hashwick.publish-draft.v1';
 
+function publishDraftStorageKey(): string {
+  return `${PUBLISH_DRAFT_STORAGE_KEY}:${getActiveChain()}:${getActiveNetwork()}`;
+}
+
 /**
  * In-memory checkpoint of a fully encrypted/uploaded/signed listing. Kept when anchoring fails
  * (for example an underfunded wallet) so retrying only needs a new anchor, not a re-encryption.
@@ -124,7 +130,7 @@ interface PublishDraft {
 
 function loadPublishDraft(): PublishDraft | null {
   try {
-    const raw = window.localStorage.getItem(PUBLISH_DRAFT_STORAGE_KEY);
+    const raw = window.localStorage.getItem(publishDraftStorageKey());
     if (!raw) return null;
     const draft = JSON.parse(raw) as Partial<PublishDraft>;
     if (!PUBLISH_CATEGORIES.includes(draft.category as Exclude<Category, 'All'>)) return null;
@@ -147,7 +153,7 @@ function loadPublishDraft(): PublishDraft | null {
 
 function clearPublishDraft(): void {
   try {
-    window.localStorage.removeItem(PUBLISH_DRAFT_STORAGE_KEY);
+    window.localStorage.removeItem(publishDraftStorageKey());
   } catch {
     // Storage may be unavailable in private browsing; in-memory state still works.
   }
@@ -429,7 +435,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
       ...(selectedFile ? { fileName: selectedFile.name } : {}),
     };
     try {
-      window.localStorage.setItem(PUBLISH_DRAFT_STORAGE_KEY, JSON.stringify(draft));
+      window.localStorage.setItem(publishDraftStorageKey(), JSON.stringify(draft));
     } catch {
       // Storage may be unavailable in private browsing; in-memory state still works.
     }

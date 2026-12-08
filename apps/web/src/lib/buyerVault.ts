@@ -7,8 +7,61 @@ import {
   generateBip39Mnemonic,
 } from '@bitauth/libauth';
 import type { LiveSignedDirectInvoice, LiveSignedWrappedOffer } from './checkoutTypes';
+import {
+  getActiveChain,
+  getActiveNetwork,
+  type HashwickChain,
+  type HashwickNetwork,
+} from './chainConfig';
 
-const VAULT_STORAGE_KEY = 'hashwick.buyer.vault.v1';
+const LEGACY_VAULT_STORAGE_KEY = 'hashwick.buyer.vault.v1';
+
+/** Chain+network-scoped localStorage key so BCH and Kaspa buyer vaults can never collide. */
+export function buyerVaultStorageKey(
+  chain: HashwickChain = getActiveChain(),
+  network: HashwickNetwork = getActiveNetwork(),
+): string {
+  return `${LEGACY_VAULT_STORAGE_KEY}:${chain}:${network}`;
+}
+
+function isKaspaAddr(value: string | undefined | null): boolean {
+  const trimmed = value?.trim().toLowerCase() ?? '';
+  return (
+    trimmed.startsWith('kaspa:') ||
+    trimmed.startsWith('kaspatest:') ||
+    trimmed.startsWith('kaspasim:') ||
+    trimmed.startsWith('kaspadev:')
+  );
+}
+
+function isBchAddr(value: string | undefined | null): boolean {
+  const trimmed = value?.trim().toLowerCase() ?? '';
+  return (
+    trimmed.startsWith('bitcoincash:') ||
+    trimmed.startsWith('bchtest:') ||
+    trimmed.startsWith('bchreg:')
+  );
+}
+
+function isLegacyBuyerVaultCompatibleWithChain(
+  parsed: Partial<BuyerVault>,
+  chain: HashwickChain,
+): boolean {
+  const checkIncompatible = chain === 'bch' ? isKaspaAddr : isBchAddr;
+  if (checkIncompatible(parsed.defaultRefundAddress)) {
+    return false;
+  }
+  const swaps = Array.isArray(parsed.swaps) ? parsed.swaps : [];
+  if (swaps.length > 0) {
+    const checkCompatible = chain === 'bch' ? isBchAddr : isKaspaAddr;
+    const hasIncompatibleSwap = swaps.some((swap) => checkIncompatible(swap.escrowAddress));
+    const hasCompatibleSwap = swaps.some((swap) => checkCompatible(swap.escrowAddress));
+    if (hasIncompatibleSwap && !hasCompatibleSwap) {
+      return false;
+    }
+  }
+  return true;
+}
 
 // secp256k1 domain parameters
 const SECP_P = 0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2fn;
@@ -224,13 +277,28 @@ function generateRandomSeedHex(): string {
   return bytesToHex(bytes);
 }
 
-export function loadBuyerVault(): BuyerVault {
+export function loadBuyerVault(
+  chain: HashwickChain = getActiveChain(),
+  network: HashwickNetwork = getActiveNetwork(),
+): BuyerVault {
   try {
-    const raw = window.localStorage.getItem(VAULT_STORAGE_KEY);
+    const scopedKey = buyerVaultStorageKey(chain, network);
+    let raw = window.localStorage.getItem(scopedKey);
+    let migratedFromLegacy = false;
+    if (!raw) {
+      const legacyRaw = window.localStorage.getItem(LEGACY_VAULT_STORAGE_KEY);
+      if (legacyRaw) {
+        const legacyParsed = JSON.parse(legacyRaw) as Partial<BuyerVault>;
+        if (isLegacyBuyerVaultCompatibleWithChain(legacyParsed, chain)) {
+          raw = legacyRaw;
+          migratedFromLegacy = true;
+        }
+      }
+    }
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<BuyerVault>;
       if (parsed.version === 1 && typeof parsed.seedHex === 'string' && parsed.seedHex.length === 64) {
-        return {
+        const normalized: BuyerVault = {
           version: 1,
           seedHex: parsed.seedHex,
           ...(typeof parsed.mnemonic === 'string' && parsed.mnemonic.trim()
@@ -239,6 +307,10 @@ export function loadBuyerVault(): BuyerVault {
           defaultRefundAddress: parsed.defaultRefundAddress ?? '',
           swaps: Array.isArray(parsed.swaps) ? parsed.swaps : [],
         };
+        if (migratedFromLegacy) {
+          saveBuyerVault(normalized, chain, network);
+        }
+        return normalized;
       }
     }
   } catch {
@@ -250,13 +322,17 @@ export function loadBuyerVault(): BuyerVault {
     defaultRefundAddress: '',
     swaps: [],
   };
-  saveBuyerVault(fresh);
+  saveBuyerVault(fresh, chain, network);
   return fresh;
 }
 
-export function saveBuyerVault(vault: BuyerVault): void {
+export function saveBuyerVault(
+  vault: BuyerVault,
+  chain: HashwickChain = getActiveChain(),
+  network: HashwickNetwork = getActiveNetwork(),
+): void {
   try {
-    window.localStorage.setItem(VAULT_STORAGE_KEY, JSON.stringify(vault));
+    window.localStorage.setItem(buyerVaultStorageKey(chain, network), JSON.stringify(vault));
   } catch {
     // ignore quota errors
   }

@@ -234,6 +234,7 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     setActiveChain(activeChain, activeNetwork);
+    setBuyerVault(loadBuyerVault(activeChain, activeNetwork));
     const networkName = activeChain === 'kaspa' ? 'Kaspa' : 'Bitcoin Cash';
     const ticker = activeChain === 'kaspa' ? 'KAS' : 'BCH';
     const title = `Hashwick - Direct Digital Goods on ${networkName}`;

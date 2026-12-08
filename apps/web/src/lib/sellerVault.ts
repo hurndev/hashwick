@@ -31,6 +31,7 @@ import {
   getInstantRefundTimeoutBlocks,
   hoursToRefundBlocks,
   type HashwickChain,
+  type HashwickNetwork,
 } from './chainConfig';
 import type { RandomSamplingFileStatus } from '../data/catalog';
 import {
@@ -52,7 +53,49 @@ import {
   type RemoteSignedListingRow,
 } from './liveApi';
 
-const SELLER_VAULT_STORAGE_KEY = 'hashwick.seller.vault.v1';
+const LEGACY_SELLER_VAULT_STORAGE_KEY = 'hashwick.seller.vault.v1';
+
+/** Chain+network-scoped localStorage key so BCH and Kaspa seller vaults can never collide. */
+export function sellerVaultStorageKey(
+  chain: HashwickChain = getActiveChain(),
+  network: HashwickNetwork = getActiveNetwork(),
+): string {
+  return `${LEGACY_SELLER_VAULT_STORAGE_KEY}:${chain}:${network}`;
+}
+
+function isKaspaAddressOrXpub(value: string | undefined | null): boolean {
+  const trimmed = value?.trim().toLowerCase() ?? '';
+  if (!trimmed) return false;
+  return (
+    trimmed.startsWith('kaspa:') ||
+    trimmed.startsWith('kaspatest:') ||
+    trimmed.startsWith('kaspasim:') ||
+    trimmed.startsWith('kaspadev:') ||
+    trimmed.startsWith('kpub') ||
+    trimmed.startsWith('ktpub')
+  );
+}
+
+function isBchAddressOrXpub(value: string | undefined | null): boolean {
+  const trimmed = value?.trim().toLowerCase() ?? '';
+  if (!trimmed) return false;
+  return (
+    trimmed.startsWith('bitcoincash:') ||
+    trimmed.startsWith('bchtest:') ||
+    trimmed.startsWith('bchreg:')
+  );
+}
+
+function isLegacySellerVaultCompatibleWithChain(
+  parsed: Partial<SellerVault>,
+  chain: HashwickChain,
+): boolean {
+  const values = [parsed.payoutAddress, parsed.payoutXpub, parsed.tipAddress];
+  if (chain === 'bch') {
+    return !values.some(isKaspaAddressOrXpub);
+  }
+  return !values.some(isBchAddressOrXpub);
+}
 
 export interface SellerCatalogEntry {
   listingId: string;
@@ -187,6 +230,14 @@ export interface SellerOfferSession {
   /** Per-offer derived cold payout address (omitted on legacy pre-1.1 sessions). */
   payoutAddress?: string;
   payoutIndex?: number;
+  /** Claim transaction id recorded locally after a successful browser claim. */
+  claimTxId?: string;
+  /** Net payout in sats/sompi recorded locally after a successful browser claim. */
+  payoutSats?: number;
+  /** Timestamp of the successful browser claim (used for sales history). */
+  claimedAt?: string;
+  /** Chain the escrow was claimed on (restored vaults may contain both BCH and Kaspa sessions). */
+  claimChain?: 'bch' | 'kaspa';
   createdAt: string;
 }
 
@@ -632,9 +683,25 @@ function generateUuid(): string {
 }
 
 /** Load existing browser seller vault from localStorage, or null if not initialized yet. */
-export function loadSellerVault(): SellerVault | null {
+export function loadSellerVault(
+  chain: HashwickChain = getActiveChain(),
+  network: HashwickNetwork = getActiveNetwork(),
+): SellerVault | null {
   try {
-    const raw = window.localStorage.getItem(SELLER_VAULT_STORAGE_KEY);
+    const scopedKey = sellerVaultStorageKey(chain, network);
+    let raw = window.localStorage.getItem(scopedKey);
+    let migratedFromLegacy = false;
+    if (!raw) {
+      const legacyRaw = window.localStorage.getItem(LEGACY_SELLER_VAULT_STORAGE_KEY);
+      if (legacyRaw) {
+        const legacyParsed = JSON.parse(legacyRaw) as Partial<SellerVault>;
+        if (!isLegacySellerVaultCompatibleWithChain(legacyParsed, chain)) {
+          return null;
+        }
+        raw = legacyRaw;
+        migratedFromLegacy = true;
+      }
+    }
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<SellerVault>;
     if (
@@ -645,7 +712,7 @@ export function loadSellerVault(): SellerVault | null {
       parsed.escrowClaimKey?.privateKeyHex &&
       parsed.escrowClaimKey?.publicKeyHex
     ) {
-      return {
+      const normalized: SellerVault = {
         version: 1,
         creatorName: parsed.creatorName ?? 'Independent Creator',
         verifiedDomain: parsed.verifiedDomain ?? '',
@@ -689,6 +756,14 @@ export function loadSellerVault(): SellerVault | null {
         createdAt: parsed.createdAt ?? new Date().toISOString(),
         updatedAt: parsed.updatedAt ?? new Date().toISOString(),
       };
+      if (migratedFromLegacy) {
+        try {
+          window.localStorage.setItem(scopedKey, JSON.stringify(normalized));
+        } catch {
+          // ignore storage quota errors during lazy migration
+        }
+      }
+      return normalized;
     }
   } catch {
     // ignore storage errors
@@ -696,12 +771,16 @@ export function loadSellerVault(): SellerVault | null {
   return null;
 }
 
-export function saveSellerVault(vault: SellerVault): SellerVault {
+export function saveSellerVault(
+  vault: SellerVault,
+  chain: HashwickChain = getActiveChain(),
+  network: HashwickNetwork = getActiveNetwork(),
+): SellerVault {
   const next: SellerVault = {
     ...vault,
     updatedAt: new Date().toISOString(),
   };
-  window.localStorage.setItem(SELLER_VAULT_STORAGE_KEY, JSON.stringify(next));
+  window.localStorage.setItem(sellerVaultStorageKey(chain, network), JSON.stringify(next));
   return next;
 }
 
@@ -1958,6 +2037,49 @@ function toXOnlyHex(pubkeyHex: string | null | undefined): string {
   return /^[0-9a-f]{66}$/i.test(trimmed) ? trimmed.slice(2) : trimmed;
 }
 
+/**
+ * Persist a successful claim back onto the local offer session so the seller immediately has the
+ * claim txid and net payout even for blind orders the indexer cannot see.
+ */
+function persistClaimedSession(
+  vault: SellerVault,
+  request: LivePurchaseRequest,
+  session: SellerOfferSession,
+  result: { claimTxId: string; payoutSats: number },
+  chain: 'bch' | 'kaspa',
+): void {
+  const latest = loadSellerVault() ?? vault;
+  let key = request.requestId;
+  if (!latest.sessions[key]) {
+    const match = Object.entries(latest.sessions).find(
+      ([, candidate]) =>
+        candidate.offerId === session.offerId ||
+        ((session.hashLockHex?.length ?? 0) > 0 &&
+          candidate.hashLockHex === session.hashLockHex),
+    );
+    if (match) key = match[0];
+  }
+  const base = latest.sessions[key] ?? session;
+  const updated: SellerOfferSession = {
+    ...base,
+    requestId: base.requestId || request.requestId,
+    claimTxId: result.claimTxId,
+    payoutSats: result.payoutSats,
+    claimedAt: new Date().toISOString(),
+    claimChain: chain,
+  };
+  const sessions: Record<string, SellerOfferSession> = {
+    ...latest.sessions,
+    [key]: updated,
+  };
+  // Always make the canonical requestId key resolvable, even for legacy sessions stored under
+  // an offer id or hash lock from an older backup.
+  if (key !== request.requestId) {
+    sessions[request.requestId] = { ...updated, requestId: request.requestId };
+  }
+  saveSellerVault({ ...latest, sessions });
+}
+
 /** Claim a funded Kaspa HashLockEscrow in-browser (confirmed UTXO only). */
 async function claimKaspaRequestFromBrowserVault(
   vault: SellerVault,
@@ -2134,6 +2256,17 @@ async function claimKaspaRequestFromBrowserVault(
     throw new Error(bcastData.error ?? `Kaspa claim broadcast failed (${bcastRes.status})`);
   }
 
+  // Record the successful claim locally before notifying the buyer so a mailbox hiccup can never
+  // hide the payout/txid from the seller's own sales history.
+  const payoutSats = Number(signed.outputSompi);
+  persistClaimedSession(
+    vault,
+    request,
+    session,
+    { claimTxId: bcastData.txid, payoutSats },
+    'kaspa',
+  );
+
   const claimTxHex = JSON.stringify(kaspaTxToRestModel(signed.transaction));
   if (request.sealedFundingEnvelope) {
     const claimNotice = {
@@ -2182,7 +2315,7 @@ async function claimKaspaRequestFromBrowserVault(
     });
   }
 
-  return { claimTxId: bcastData.txid, payoutSats: Number(signed.outputSompi) };
+  return { claimTxId: bcastData.txid, payoutSats };
 }
 
 export async function claimRequestFromBrowserVault(
@@ -2313,6 +2446,16 @@ export async function claimRequestFromBrowserVault(
     throw new Error(bcastData.error ?? `BCH claim broadcast failed (${bcastRes.status})`);
   }
 
+  // Record the successful claim locally before notifying the buyer.
+  const payoutSats = signed.payoutSats;
+  persistClaimedSession(
+    vault,
+    request,
+    session,
+    { claimTxId: bcastData.txid, payoutSats },
+    'bch',
+  );
+
   // Notify mailbox: in private mode, ML-KEM-768 seal the claim tx to the buyer so storefront never sees it!
   if (isPrivateFunding) {
     const claimNotice = {
@@ -2358,5 +2501,5 @@ export async function claimRequestFromBrowserVault(
     });
   }
 
-  return { claimTxId: bcastData.txid, payoutSats: signed.payoutSats };
+  return { claimTxId: bcastData.txid, payoutSats };
 }

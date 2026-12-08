@@ -4,8 +4,8 @@ import {
   AlertTriangle,
   Archive,
   CheckCircle2,
+  Filter,
   Hourglass,
-  KeyRound,
   Loader2,
   Pause,
   Pencil,
@@ -21,10 +21,15 @@ import {
 import type { BrowserBchNetwork } from '@hashwick/contracts/browser';
 import { isValidHdXpub } from '@hashwick/contracts/browser';
 import { chainTicker, type HashwickChain, type HashwickNetwork } from '../lib/chainConfig';
-import { formatInactivityDuration, REFUND_TIMEOUT_OPTIONS } from '../lib/format';
+import {
+  formatInactivityDuration,
+  REFUND_TIMEOUT_OPTIONS,
+} from '../lib/format';
 import {
   fetchCreatorDomainVerificationLive,
   fetchCreatorProfileLive,
+  fetchFiatRatesLive,
+  getCachedUsdPerCoin,
   INDEXER_URL,
   publishCreatorProfileLive,
   toggleOutboundDaemonLive,
@@ -62,14 +67,23 @@ import {
   isRequestAwaitingClaim,
   isRequestAwaitingOffer,
   isRequestAwaitingPayment,
-  isRequestClaimed,
 } from '../lib/requestStatus';
+import {
+  aggregateSellerSales,
+  findSellerSession,
+  formatSatsAmount,
+  resolveSaleAmount,
+  useSellerFundingNotices,
+  type SellerListingDescriptor,
+} from '../lib/sellerSales';
 import { useSellerPresence } from '../lib/useSellerPresence';
 import { useSellerRandomSampleReveals } from '../lib/useSellerRandomSampleReveals';
 import { bchWalletConnector, type ConnectedWalletState } from '../lib/walletConnector';
 import { downloadJsonFile } from '../lib/download';
 import { BackButton } from './BackButton';
 import { CopyableHash } from './CopyableHash';
+import { SellerOrderCard } from './SellerOrderCard';
+import { SellerSalesSummary } from './SellerSalesSummary';
 import { SellerVaultCard } from './SellerVaultCard';
 
 interface SellerDashboardPageProps {
@@ -146,10 +160,18 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [revisionBusyId, setRevisionBusyId] = useState<string | null>(null);
+  const [salesFilter, setSalesFilter] = useState<string | null>(null);
+  const [usdPerCoin, setUsdPerCoin] = useState<number | undefined>(() =>
+    getCachedUsdPerCoin(chain),
+  );
 
   const refreshBrowserVault = useCallback(() => {
-    setBrowserVault(loadSellerVault());
-  }, []);
+    setBrowserVault(loadSellerVault(chain, network));
+  }, [chain, network]);
+
+  useEffect(() => {
+    setBrowserVault(loadSellerVault(chain, network));
+  }, [chain, network]);
 
   // Hydrate hours-based profile timeouts from the published Creator Profile when this browser's
   // vault does not have them cached yet (fresh restore/device). A non-fatal failure leaves drafts
@@ -210,6 +232,95 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
     () => relevantRequests.filter(isNonCancelledRequest),
     [relevantRequests],
   );
+
+  // Human listing descriptors come from the seller's live rows first, then the private catalog,
+  // then any other visible row, so order rows never fall back to a raw listing id when a title exists.
+  const sellerListingDescriptors = useMemo<SellerListingDescriptor[]>(() => {
+    const byId = new Map<string, SellerListingDescriptor>();
+    for (const row of myListingRows) {
+      byId.set(row.listingId, {
+        listingId: row.listingId,
+        title: row.signedListing.body.title,
+        priceSats: row.signedListing.body.priceSats,
+      });
+    }
+    for (const row of listingRows) {
+      if (!byId.has(row.listingId)) {
+        byId.set(row.listingId, {
+          listingId: row.listingId,
+          title: row.signedListing.body.title,
+          priceSats: row.signedListing.body.priceSats,
+        });
+      }
+    }
+    for (const entry of Object.values(browserVault?.catalog ?? {})) {
+      if (!byId.has(entry.listingId)) {
+        byId.set(entry.listingId, {
+          listingId: entry.listingId,
+          title: entry.title,
+          priceSats: entry.priceSats,
+        });
+      }
+    }
+    return [...byId.values()];
+  }, [browserVault?.catalog, listingRows, myListingRows]);
+
+  const listingInfoById = useMemo(() => {
+    const map = new Map<string, SellerListingDescriptor>();
+    for (const listing of sellerListingDescriptors) map.set(listing.listingId, listing);
+    return map;
+  }, [sellerListingDescriptors]);
+
+  const fundingNoticeState = useSellerFundingNotices(relevantRequests, browserVault);
+
+  const salesAggregate = useMemo(
+    () =>
+      aggregateSellerSales({
+        requests: relevantRequests,
+        listings: sellerListingDescriptors,
+        vault: browserVault,
+        fundingNotices: fundingNoticeState.notices,
+      }),
+    [browserVault, fundingNoticeState.notices, relevantRequests, sellerListingDescriptors],
+  );
+
+  const listingTitleFor = (listingId: string): string | null =>
+    listingInfoById.get(listingId)?.title ?? null;
+
+  const saleAmountFor = (request: LivePurchaseRequest) => {
+    const listing = listingInfoById.get(request.listingId);
+    return resolveSaleAmount({
+      request,
+      notice: fundingNoticeState.notices[request.requestId] ?? null,
+      session: findSellerSession(browserVault, request),
+      unitPriceSats: listing?.priceSats ?? null,
+    });
+  };
+
+  useEffect(() => {
+    let active = true;
+    setUsdPerCoin(getCachedUsdPerCoin(chain));
+    void fetchFiatRatesLive()
+      .then((rates) => {
+        if (!active) return;
+        const usd = rates.bchPerCurrency?.USD;
+        if (
+          typeof usd === 'number' &&
+          Number.isFinite(usd) &&
+          usd > 0 &&
+          rates.source !== 'unavailable' &&
+          rates.source !== 'fallback-reference'
+        ) {
+          setUsdPerCoin(usd);
+        }
+      })
+      .catch(() => {
+        // No live rate: the summary omits the fiat estimate rather than inventing one.
+      });
+    return () => {
+      active = false;
+    };
+  }, [chain]);
 
   const bchNetwork: BrowserBchNetwork = network === 'mainnet' ? 'mainnet' : 'chipnet';
   const ticker = chainTicker(chain);
@@ -291,7 +402,11 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
         refreshTimer = window.setTimeout(() => void onRefresh(), 200);
       };
       stream.addEventListener('request_created', refresh);
+      stream.addEventListener('request_updated', refresh);
       stream.addEventListener('request_funded', refresh);
+      stream.addEventListener('request_cancelled', refresh);
+      stream.addEventListener('request_claimed', refresh);
+      stream.addEventListener('request_refunded', refresh);
       stream.addEventListener('listing_updated', refresh);
       return stream;
     });
@@ -353,7 +468,15 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
   const pendingOfferRequests = actionableRequests.filter(isRequestAwaitingOffer);
   const waitingBuyerPayRequests = actionableRequests.filter(isRequestAwaitingPayment);
   const pendingFundedRequests = actionableRequests.filter(isRequestAwaitingClaim);
-  const claimedRequests = actionableRequests.filter(isRequestClaimed);
+
+  const fulfilledSales = salesAggregate.fulfilled;
+  const filteredFulfilledSales = salesFilter
+    ? fulfilledSales.filter((sale) => sale.listingId === salesFilter)
+    : fulfilledSales;
+  const filteredListingTitle = salesFilter ? listingTitleFor(salesFilter) : null;
+  const listingsWithSales = Object.values(salesAggregate.perListing).filter(
+    (stats) => stats.sales > 0,
+  );
 
   const fulfilmentEntryFor = (
     requestId: string,
@@ -783,6 +906,14 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
         </div>
       )}
 
+      {(browserVault || walletStatus) && (
+        <SellerSalesSummary
+          aggregate={salesAggregate}
+          ticker={ticker}
+          usdPerCoin={usdPerCoin}
+        />
+      )}
+
       <SellerVaultCard
         browserVault={browserVault}
         highlightIdentitySetup={identityPromptActive}
@@ -1097,6 +1228,8 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                 const busy = revisionBusyId === row.listingId;
                 const isPendingApproval = row.approvalStatus === 'pending';
                 const randomSampleState = randomSampleStates[row.listingId];
+                const stats = salesAggregate.perListing[row.listingId];
+                const hasSales = Boolean(stats && stats.sales > 0);
                 const listingSummary = (
                   <>
                     <div className="flex flex-wrap items-center gap-2">
@@ -1207,6 +1340,36 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                         </button>
                       </div>
                     </div>
+                    <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
+                      <span className={hasSales ? 'font-semibold text-[var(--hw-verified)]' : 'text-[var(--hw-ink-faint)]'}>
+                        {hasSales && stats
+                          ? `${stats.sales} sale${stats.sales === 1 ? '' : 's'} · ${stats.copies} ${
+                              stats.copies === 1 ? 'copy' : 'copies'
+                            } · ${formatSatsAmount(stats.earnedSats, ticker)}`
+                          : 'No sales yet'}
+                      </span>
+                      {stats && stats.pending > 0 && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-[var(--hw-warning-soft)] px-2.5 py-0.5 font-mono-code text-xs font-semibold text-[var(--hw-warning)]">
+                          <span className="h-1.5 w-1.5 rounded-full bg-current animate-pulse" />
+                          {stats.pending} pending
+                        </span>
+                      )}
+                      {hasSales && (
+                        <button
+                          type="button"
+                          onClick={() => setSalesFilter(row.listingId)}
+                          aria-pressed={salesFilter === row.listingId}
+                          className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 font-semibold transition-colors cursor-pointer ${
+                            salesFilter === row.listingId
+                              ? 'border-[var(--hw-accent)] bg-[var(--hw-accent-soft)] text-[var(--hw-accent)]'
+                              : 'border-[var(--hw-border-strong)] text-[var(--hw-ink-muted)] hover:border-[var(--hw-accent)] hover:text-[var(--hw-ink)]'
+                          }`}
+                        >
+                          <Filter className="h-3 w-3" />
+                          View orders
+                        </button>
+                      )}
+                    </div>
                   </div>
                 );
               })}
@@ -1220,9 +1383,14 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
         <div className="space-y-8">
             {/* Step 1: Incoming Offer Requests */}
             <section className="space-y-3">
-              <h2 className="text-sm font-semibold uppercase tracking-[0.09em] text-[var(--hw-ink-faint)]">
-                Incoming requests ({pendingOfferRequests.length})
-              </h2>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold uppercase tracking-[0.09em] text-[var(--hw-ink-faint)]">
+                  Incoming requests ({pendingOfferRequests.length})
+                </h2>
+                <span className="text-xs text-[var(--hw-ink-faint)]">
+                  Free releases and direct tips settle without escrow
+                </span>
+              </div>
 
               {pendingOfferRequests.length === 0 ? (
                 <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] px-5 py-4 text-sm text-[var(--hw-ink-muted)]">
@@ -1235,19 +1403,25 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                     const needsAttention =
                       entry?.phase === 'error' || entry?.phase === 'blocked';
                     return (
-                      <div
+                      <SellerOrderCard
                         key={req.requestId}
-                        className="rounded-2xl border border-[var(--hw-border-strong)] bg-[var(--hw-surface)] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
-                      >
-                        <div className="space-y-1.5 min-w-0">
-                          <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-[var(--hw-ink)]">
-                            <Hourglass className="h-4 w-4 text-[var(--hw-warning)] shrink-0" />
-                            <span className="truncate">{req.listingId}</span>
-                            <span className="rounded-full bg-[var(--hw-surface-subtle)] px-2.5 py-0.5 text-sm font-semibold text-[var(--hw-ink-muted)]">
-                              {req.purchaseMode === 'instant' ? 'Instant · 2-block refund' : 'Manual'}
+                        request={req}
+                        variant="incoming"
+                        ticker={ticker}
+                        listingTitle={listingTitleFor(req.listingId)}
+                        unitPriceSats={listingInfoById.get(req.listingId)?.priceSats ?? null}
+                        amount={saleAmountFor(req)}
+                        occurredAt={req.createdAt}
+                        onOpenListing={() => onOpenListing(req.listingId)}
+                        statusBadge={
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="rounded-full bg-[var(--hw-surface-subtle)] px-2.5 py-0.5 text-xs font-semibold text-[var(--hw-ink-muted)]">
+                              {req.purchaseMode === 'instant'
+                                ? 'Instant · 2-block refund'
+                                : 'Manual'}
                             </span>
                             <span
-                              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono-code text-sm font-semibold shrink-0 ${
+                              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono-code text-xs font-semibold shrink-0 ${
                                 needsAttention
                                   ? 'bg-[var(--hw-warning-soft)] text-[var(--hw-warning)]'
                                   : 'bg-[var(--hw-accent-soft)] text-[var(--hw-accent)]'
@@ -1271,20 +1445,13 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                               )}
                             </span>
                           </div>
-                          <CopyableHash
-                            label="Buyer ML-KEM-768 key:"
-                            value={req.buyerKemPubkeyHex}
-                            head={14}
-                            tail={8}
-                          />
-                        </div>
-
-                        <span className="text-sm text-[var(--hw-ink-faint)] shrink-0">
-                          {entry?.phase === 'working'
+                        }
+                        trailing={
+                          entry?.phase === 'working'
                             ? 'No action needed'
-                            : 'Fulfils in the background'}
-                        </span>
-                      </div>
+                            : 'Fulfils in the background'
+                        }
+                      />
                     );
                   })}
                 </div>
@@ -1301,7 +1468,9 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                 <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] px-5 py-4 text-sm text-[var(--hw-ink-muted)]">
                   No funded escrows.
                   {waitingBuyerPayRequests.length > 0 &&
-                    ` ${waitingBuyerPayRequests.length} offer${waitingBuyerPayRequests.length === 1 ? '' : 's'} awaiting payment.`}
+                    ` ${waitingBuyerPayRequests.length} offer${
+                      waitingBuyerPayRequests.length === 1 ? '' : 's'
+                    } awaiting payment.`}
                 </div>
               ) : (
                 <div className="space-y-3">
@@ -1309,56 +1478,53 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                     const entry = fulfilmentEntryFor(req.requestId, 'claim-escrow');
                     const needsAttention =
                       entry?.phase === 'error' || entry?.phase === 'blocked';
+                    const notice = fundingNoticeState.notices[req.requestId];
                     return (
-                      <div
+                      <SellerOrderCard
                         key={req.requestId}
-                        className="rounded-2xl border border-[var(--hw-border-strong)] bg-[var(--hw-surface)] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
-                      >
-                        <div className="space-y-1.5 min-w-0">
-                          <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-[var(--hw-ink)]">
-                            <KeyRound className="h-4 w-4 text-[var(--hw-verified)] shrink-0" />
-                            <span className="truncate">{req.listingId}</span>
-                            {req.amountSats != null && (
-                              <span className="rounded-full px-2.5 py-0.5 font-mono-code text-sm font-bold bg-[var(--hw-lime)] text-[var(--hw-lime-fg)] shrink-0">
-                                {(req.amountSats / 1e8).toFixed(6)} {ticker}
-                              </span>
+                        request={req}
+                        variant="funded"
+                        ticker={ticker}
+                        listingTitle={listingTitleFor(req.listingId)}
+                        unitPriceSats={listingInfoById.get(req.listingId)?.priceSats ?? null}
+                        amount={saleAmountFor(req)}
+                        escrowTxId={notice?.escrowTxId ?? req.escrowTxId}
+                        occurredAt={req.updatedAt}
+                        onOpenListing={() => onOpenListing(req.listingId)}
+                        statusBadge={
+                          <span
+                            className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono-code text-xs font-semibold shrink-0 ${
+                              needsAttention
+                                ? 'bg-[var(--hw-warning-soft)] text-[var(--hw-warning)]'
+                                : 'bg-[var(--hw-verified-soft)] text-[var(--hw-verified)]'
+                            }`}
+                          >
+                            {entry?.phase === 'working' ? (
+                              <>
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                                Claiming…
+                              </>
+                            ) : needsAttention ? (
+                              <>
+                                <AlertTriangle className="h-3 w-3" />
+                                Needs attention
+                              </>
+                            ) : (
+                              <>
+                                <Zap className="h-3 w-3" />
+                                Auto-claiming
+                              </>
                             )}
-                            <span
-                              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono-code text-sm font-semibold shrink-0 ${
-                                needsAttention
-                                  ? 'bg-[var(--hw-warning-soft)] text-[var(--hw-warning)]'
-                                  : 'bg-[var(--hw-verified-soft)] text-[var(--hw-verified)]'
-                              }`}
-                            >
-                              {entry?.phase === 'working' ? (
-                                <>
-                                  <Loader2 className="h-3 w-3 animate-spin" />
-                                  Claiming…
-                                </>
-                              ) : needsAttention ? (
-                                <>
-                                  <AlertTriangle className="h-3 w-3" />
-                                  Needs attention
-                                </>
-                              ) : (
-                                <>
-                                  <Zap className="h-3 w-3" />
-                                  Auto-claiming
-                                </>
-                              )}
-                            </span>
-                          </div>
-                          {req.escrowTxId && (
-                            <CopyableHash label="Escrow tx:" value={req.escrowTxId} />
-                          )}
-                        </div>
-
-                        <span className="text-sm text-[var(--hw-ink-faint)] shrink-0">
-                          {entry?.phase === 'working'
-                            ? 'Signing & broadcasting'
-                            : 'Fulfils in the background'}
-                        </span>
-                      </div>
+                          </span>
+                        }
+                        trailing={
+                          fundingNoticeState.loading[req.requestId]
+                            ? 'Decrypting private funding notice…'
+                            : entry?.phase === 'working'
+                              ? 'Signing & broadcasting'
+                              : 'Fulfils in the background'
+                        }
+                      />
                     );
                   })}
                 </div>
@@ -1366,34 +1532,98 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
             </section>
 
             {/* Step 3: Fulfilled Orders */}
-            {claimedRequests.length > 0 && (
+            {fulfilledSales.length > 0 && (
               <section className="space-y-3">
-                <h2 className="text-sm font-semibold uppercase tracking-[0.09em] text-[var(--hw-ink-faint)]">
-                  Fulfilled Orders ({claimedRequests.length})
-                </h2>
-                <div className="space-y-2">
-                  {claimedRequests.map((req) => (
-                    <div
-                      key={req.requestId}
-                      className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] px-5 py-3.5 flex items-center justify-between gap-4 text-sm"
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="text-sm font-semibold uppercase tracking-[0.09em] text-[var(--hw-ink-faint)]">
+                    Fulfilled Orders ({filteredFulfilledSales.length}
+                    {salesFilter ? ` of ${fulfilledSales.length}` : ''})
+                  </h2>
+                  {salesFilter && (
+                    <button
+                      type="button"
+                      onClick={() => setSalesFilter(null)}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-[var(--hw-accent)] bg-[var(--hw-accent-soft)] px-2.5 py-1 text-xs font-semibold text-[var(--hw-accent)] hover:bg-[var(--hw-surface-subtle)] cursor-pointer"
                     >
-                      <div className="min-w-0 space-y-1">
-                        <div className="flex items-center gap-2 font-semibold text-sm text-[var(--hw-ink)]">
-                          <CheckCircle2 className="h-4 w-4 text-[var(--hw-verified)] shrink-0" />
-                          <span className="truncate">{req.listingId}</span>
-                        </div>
-                        {req.claimTxId && <CopyableHash label="Claim tx:" value={req.claimTxId} />}
-                      </div>
-                      {req.amountSats != null && (
-                        <span className="font-mono-code text-sm font-semibold text-[var(--hw-verified)] shrink-0">
-                          +{(req.amountSats / 1e8).toFixed(6)} {ticker}
-                        </span>
-                      )}
-                    </div>
-                  ))}
+                      <X className="h-3 w-3" />
+                      {filteredListingTitle ?? salesFilter}
+                    </button>
+                  )}
                 </div>
+
+                {listingsWithSales.length > 1 && (
+                  <div
+                    className="flex flex-wrap items-center gap-1.5"
+                    role="group"
+                    aria-label="Filter fulfilled orders by listing"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setSalesFilter(null)}
+                      aria-pressed={!salesFilter}
+                      className={`rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors cursor-pointer ${
+                        !salesFilter
+                          ? 'border-[var(--hw-accent)] bg-[var(--hw-accent-soft)] text-[var(--hw-accent)]'
+                          : 'border-[var(--hw-border-strong)] text-[var(--hw-ink-muted)] hover:border-[var(--hw-accent)] hover:text-[var(--hw-ink)]'
+                      }`}
+                    >
+                      All listings
+                    </button>
+                    {listingsWithSales.map((stats) => (
+                      <button
+                        key={stats.listingId}
+                        type="button"
+                        onClick={() => setSalesFilter(stats.listingId)}
+                        aria-pressed={salesFilter === stats.listingId}
+                        className={`max-w-[14rem] truncate rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors cursor-pointer ${
+                          salesFilter === stats.listingId
+                            ? 'border-[var(--hw-accent)] bg-[var(--hw-accent-soft)] text-[var(--hw-accent)]'
+                            : 'border-[var(--hw-border-strong)] text-[var(--hw-ink-muted)] hover:border-[var(--hw-accent)] hover:text-[var(--hw-ink)]'
+                        }`}
+                        title={stats.title ?? stats.listingId}
+                      >
+                        {stats.title ?? stats.listingId}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {filteredFulfilledSales.length === 0 ? (
+                  <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] px-5 py-4 text-sm text-[var(--hw-ink-muted)]">
+                    No fulfilled orders for this listing yet.
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {filteredFulfilledSales.map((sale) => (
+                      <SellerOrderCard
+                        key={sale.request.requestId}
+                        request={sale.request}
+                        variant="fulfilled"
+                        ticker={ticker}
+                        listingTitle={sale.listingTitle}
+                        unitPriceSats={sale.unitPriceSats}
+                        amount={{
+                          amountSats: sale.amountSats,
+                          source: sale.amountSource,
+                          verified: sale.amountVerified,
+                        }}
+                        escrowTxId={sale.escrowTxId}
+                        claimTxId={sale.claimTxId}
+                        occurredAt={sale.occurredAt}
+                        onOpenListing={() => onOpenListing(sale.listingId)}
+                      />
+                    ))}
+                  </div>
+                )}
+
+                <p className="text-xs text-[var(--hw-ink-faint)] leading-relaxed">
+                  Amounts marked verified come from the buyer's encrypted funding notice or your
+                  local claim record. Free releases and direct on-chain tips or extra-copy invoices
+                  settle directly without escrow, so they have no escrow transaction.
+                </p>
               </section>
             )}
+
           </div>
         )}
 
