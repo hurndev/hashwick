@@ -7,6 +7,7 @@ import type {
   MailboxOfferSubmissionBody,
   RandomSampleSetBody,
   SellerHeartbeatBody,
+  SellerListingsRequestBody,
   SellerReportReplyBody,
   WrappedOfferBody,
 } from './types.js';
@@ -40,6 +41,10 @@ export function canonicalDirectInvoiceBytes(body: DirectPaymentInvoiceBody): Uin
 
 export function canonicalHeartbeatBytes(body: SellerHeartbeatBody): Uint8Array {
   return new TextEncoder().encode(`hashwick:heartbeat:v1\n${canonicalJson(body)}`);
+}
+
+export function canonicalSellerListingsRequestBytes(body: SellerListingsRequestBody): Uint8Array {
+  return new TextEncoder().encode(`hashwick:seller-listings:v1\n${canonicalJson(body)}`);
 }
 
 export function canonicalMailboxOfferSubmissionBytes(

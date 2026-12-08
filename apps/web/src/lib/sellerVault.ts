@@ -47,6 +47,7 @@ import {
   uploadBlobWithRetry,
   type LivePurchaseRequest,
   type LiveBlobUploadRetry,
+  type RemoteSignedListingRow,
 } from './liveApi';
 
 const SELLER_VAULT_STORAGE_KEY = 'hashwick.seller.vault.v1';
@@ -540,6 +541,44 @@ export async function sendBrowserSellerHeartbeat(
   };
   if (!res.ok) throw new Error(data.error ?? `Seller presence update failed (${res.status})`);
   return { listingsUpdated: data.listingsUpdated ?? 0, ttlMs: data.ttlMs };
+}
+
+function canonicalSellerListingsRequestBytesBrowser(body: {
+  creatorId: string;
+  timestampMs: number;
+}): Uint8Array {
+  return new TextEncoder().encode(`hashwick:seller-listings:v1\n${canonicalJson(body)}`);
+}
+
+/**
+ * Fetch all active listings owned by this browser seller vault, including listings awaiting
+ * storefront moderation approval, using an ML-DSA-65 signed request.
+ */
+export async function fetchBrowserSellerListings(
+  vault: SellerVault,
+): Promise<RemoteSignedListingRow[] | null> {
+  const body = {
+    creatorId: vault.identity.creator_id,
+    timestampMs: Date.now(),
+  };
+  const { signature_hex } = await wasmCrypto.sign(
+    vault.identity.public_key_hex,
+    vault.identity.secret_key_hex,
+    canonicalSellerListingsRequestBytesBrowser(body),
+  );
+  const res = await fetch(`${INDEXER_URL}/api/seller/listings`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      body,
+      creatorPublicKeyHex: vault.identity.public_key_hex,
+      signatureHex: signature_hex,
+    }),
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!res.ok) return null;
+  const data = (await res.json()) as { listings?: RemoteSignedListingRow[] };
+  return Array.isArray(data.listings) ? data.listings : null;
 }
 
 function generateRandomHex32(): string {

@@ -563,6 +563,18 @@ export interface SignedSellerHeartbeat {
   signatureHex: string;
 }
 
+/** Signed seller request to list their own active listings (including pending moderation). */
+export interface SellerListingsRequestBody {
+  creatorId: string;
+  timestampMs: number;
+}
+
+export interface SignedSellerListingsRequest {
+  body: SellerListingsRequestBody;
+  creatorPublicKeyHex: string;
+  signatureHex: string;
+}
+
 /** Signed creator attestation binding a blind ML-KEM-768 sealed envelope to a purchase request. */
 export interface MailboxOfferSubmissionBody {
   version: 1;

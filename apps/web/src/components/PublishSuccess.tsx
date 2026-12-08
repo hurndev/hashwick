@@ -122,6 +122,7 @@ export const PublishSuccess: React.FC<PublishSuccessProps> = ({
           <Clock className="h-5 w-5 shrink-0 text-[var(--hw-accent)] mt-0.5" />
           <p className="text-[var(--hw-ink-muted)]">
             This listing is pending storefront review and will appear in the catalog once approved.
+            You can track or edit it in your Seller Dashboard.
           </p>
         </div>
       )}
@@ -212,7 +213,7 @@ export const PublishSuccess: React.FC<PublishSuccessProps> = ({
       </div>
 
       <div className="flex flex-wrap items-center gap-3 pt-1">
-        {livePublish?.listingId && onOpenListing && (
+        {livePublish?.listingId && onOpenListing && !approvalRequired && (
           <button
             onClick={() => onOpenListing(livePublish.listingId!)}
             className="inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-bold bg-[var(--hw-verified)] text-[#09090d] hover:opacity-90 cursor-pointer"

@@ -12,6 +12,7 @@ import {
   canonicalOfferBytes,
   canonicalRandomSampleSetBytes,
   canonicalReportReplyBytes,
+  canonicalSellerListingsRequestBytes,
   computeItemTag16Hex,
   getInstantRefundTimeoutBlocks,
   INSTANT_OFFER_TIMEOUT_MS,
@@ -36,6 +37,7 @@ import {
   type SignedMailboxOfferSubmission,
   type SignedRandomSampleSet,
   type SignedSellerHeartbeat,
+  type SignedSellerListingsRequest,
   type SignedSellerReportReply,
 } from '@hashwick/protocol';
 import {
@@ -2491,6 +2493,52 @@ export async function startIndexerServer(
           listingsUpdated: ownedIds.length,
           ttlMs: presenceTtlMs,
         });
+        return;
+      }
+
+      // 6b. Authenticated Seller Listings Lookup (includes pending moderation for the creator's own dashboard)
+      if (req.method === 'POST' && path === '/api/seller/listings') {
+        if (!heartbeatLimiter.consume(clientKey(req, trustProxy)).allowed) {
+          sendJson(
+            res,
+            429,
+            { error: 'Seller listings rate limit exceeded; retry in a minute' },
+            { 'retry-after': '60' },
+          );
+          return;
+        }
+        const raw = await readBody(req, 64 * 1024);
+        const reqBody = JSON.parse(raw.toString('utf8')) as SignedSellerListingsRequest;
+        if (
+          !reqBody?.body?.creatorId ||
+          !reqBody.creatorPublicKeyHex ||
+          !reqBody.signatureHex
+        ) {
+          sendJson(res, 400, { error: 'Missing signed seller listings request fields' });
+          return;
+        }
+        if (Math.abs(Date.now() - Number(reqBody.body.timestampMs)) > 120_000) {
+          sendJson(res, 400, { error: 'Stale seller listings request timestamp' });
+          return;
+        }
+        const sigCheck = await pqCrypto.verifySignature(
+          reqBody.creatorPublicKeyHex,
+          canonicalSellerListingsRequestBytes(reqBody.body),
+          reqBody.signatureHex,
+        );
+        if (!sigCheck.valid || sigCheck.creator_id !== reqBody.body.creatorId) {
+          sendJson(res, 403, { error: 'Invalid ML-DSA-65 seller listings signature' });
+          return;
+        }
+        const rows = store
+          .listListings({
+            creatorId: sigCheck.creator_id,
+            includePending: true,
+            includeDelisted: false,
+          })
+          .filter((row) => row.approvalStatus !== 'rejected')
+          .map(enrichListing);
+        sendJson(res, 200, { listings: rows });
         return;
       }
 

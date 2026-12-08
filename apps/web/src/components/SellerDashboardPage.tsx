@@ -239,6 +239,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
       };
       stream.addEventListener('request_created', refresh);
       stream.addEventListener('request_funded', refresh);
+      stream.addEventListener('listing_updated', refresh);
       return stream;
     });
     return () => {
@@ -246,6 +247,11 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
       streams.forEach((stream) => stream.close());
     };
   }, [creatorKey, onRefresh, walletCreatorId]);
+
+  useEffect(() => {
+    if (!creatorKey) return;
+    void onRefresh();
+  }, [creatorKey, onRefresh]);
 
   const pendingOfferRequests = actionableRequests.filter(isRequestAwaitingOffer);
   const waitingBuyerPayRequests = actionableRequests.filter(isRequestAwaitingPayment);
@@ -965,65 +971,92 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
               {myListingRows.map((row) => {
                 const b = row.signedListing.body;
                 const busy = revisionBusyId === row.listingId;
+                const isPendingApproval = row.approvalStatus === 'pending';
                 const randomSampleState = randomSampleStates[row.listingId];
+                const listingSummary = (
+                  <>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span
+                        className={`truncate text-sm font-bold text-[var(--hw-ink)] ${
+                          isPendingApproval ? '' : 'hover:text-[var(--hw-accent)]'
+                        }`}
+                      >
+                        {b.title}
+                      </span>
+                      {isPendingApproval && (
+                        <span className="inline-flex items-center gap-1 rounded-full border border-[var(--hw-warning)]/35 bg-[var(--hw-warning-soft)] px-2 py-0.5 text-xs font-semibold text-[var(--hw-warning)] shrink-0">
+                          <Hourglass className="h-3 w-3" />
+                          Pending approval
+                        </span>
+                      )}
+                    </div>
+                    <div className="truncate text-sm text-[var(--hw-ink-muted)]">
+                      rev {row.revision} ·{' '}
+                      {(b.priceSats / 1e8).toFixed(8).replace(/0+$/, '').replace(/\.$/, '')} {ticker}
+                      {' · '}
+                      {chain === 'kaspa'
+                        ? '~10s finality'
+                        : b.fulfillment.mode === 'next-block'
+                          ? '1-conf'
+                          : '0-conf'}
+                    </div>
+                    {isPendingApproval && (
+                      <div className="text-xs text-[var(--hw-ink-faint)]">
+                        Hidden from the marketplace catalog until storefront review approves it.
+                      </div>
+                    )}
+                    {b.randomSampling && (
+                      <div
+                        className={`inline-flex items-center gap-1.5 text-sm font-medium ${
+                          row.randomSamplingStatus === 'ready' || randomSampleState?.phase === 'ready'
+                            ? 'text-[var(--hw-verified)]'
+                            : randomSampleState?.phase === 'error'
+                              ? 'text-[var(--hw-warning)]'
+                              : 'text-[var(--hw-ink-muted)]'
+                        }`}
+                      >
+                        {row.randomSamplingStatus === 'ready' || randomSampleState?.phase === 'ready' ? (
+                          <>
+                            <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                            {row.randomSampleRevealedCount ?? b.randomSampling.sampleCount} random samples live
+                          </>
+                        ) : randomSampleState?.phase === 'working' ? (
+                          <>
+                            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--hw-verified)]" />
+                            Waiting to publish random samples…
+                          </>
+                        ) : randomSampleState?.phase === 'error' ? (
+                          <>
+                            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                            {randomSampleState.message}
+                          </>
+                        ) : (
+                          <>
+                            <Hourglass className="h-3.5 w-3.5 shrink-0 text-[var(--hw-accent)]" />
+                            Random samples pending next block
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </>
+                );
                 return (
                   <div
                     key={row.listingId}
                     className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-bg)] p-4 sm:p-5"
                   >
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                      <button
-                        type="button"
-                        onClick={() => onOpenListing(row.listingId)}
-                        className="min-w-0 text-left space-y-1 cursor-pointer"
-                      >
-                        <div className="truncate text-sm font-bold text-[var(--hw-ink)] hover:text-[var(--hw-accent)]">
-                          {b.title}
-                        </div>
-                        <div className="truncate text-sm text-[var(--hw-ink-muted)]">
-                          rev {row.revision} ·{' '}
-                          {(b.priceSats / 1e8).toFixed(8).replace(/0+$/, '').replace(/\.$/, '')} {ticker}
-                          {' · '}
-                          {chain === 'kaspa'
-                            ? '~10s finality'
-                            : b.fulfillment.mode === 'next-block'
-                              ? '1-conf'
-                              : '0-conf'}
-                        </div>
-                        {b.randomSampling && (
-                          <div
-                            className={`inline-flex items-center gap-1.5 text-sm font-medium ${
-                              row.randomSamplingStatus === 'ready' || randomSampleState?.phase === 'ready'
-                                ? 'text-[var(--hw-verified)]'
-                                : randomSampleState?.phase === 'error'
-                                  ? 'text-[var(--hw-warning)]'
-                                  : 'text-[var(--hw-ink-muted)]'
-                            }`}
-                          >
-                            {row.randomSamplingStatus === 'ready' || randomSampleState?.phase === 'ready' ? (
-                              <>
-                                <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                                {row.randomSampleRevealedCount ?? b.randomSampling.sampleCount} random samples live
-                              </>
-                            ) : randomSampleState?.phase === 'working' ? (
-                              <>
-                                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--hw-verified)]" />
-                                Waiting to publish random samples…
-                              </>
-                            ) : randomSampleState?.phase === 'error' ? (
-                              <>
-                                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                                {randomSampleState.message}
-                              </>
-                            ) : (
-                              <>
-                                <Hourglass className="h-3.5 w-3.5 shrink-0 text-[var(--hw-accent)]" />
-                                Random samples pending next block
-                              </>
-                            )}
-                          </div>
-                        )}
-                      </button>
+                      {isPendingApproval ? (
+                        <div className="min-w-0 text-left space-y-1">{listingSummary}</div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => onOpenListing(row.listingId)}
+                          className="min-w-0 text-left space-y-1 cursor-pointer"
+                        >
+                          {listingSummary}
+                        </button>
+                      )}
                       <div className="flex flex-wrap items-center gap-2 shrink-0">
                         <button
                           type="button"

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   canonicalCreatorProfileBytes,
+  canonicalSellerListingsRequestBytes,
   pqCrypto,
   type CreatorProfileBody,
   type SignedCreatorProfile,
@@ -450,6 +451,136 @@ test('moderation emits listing_updated so seller daemons reconcile immediately',
     await reader.cancel().catch(() => {});
   } finally {
     abort.abort();
+    await indexer.close();
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test('POST /api/seller/listings returns creator pending and approved active listings only to the signed creator', async () => {
+  const workDir = mkdtempSync(join(tmpdir(), 'hashwick-seller-listings-'));
+  const creator = await pqCrypto.generateIdentity();
+  const other = await pqCrypto.generateIdentity();
+  const indexer = await startIndexerServer({
+    dbPath: ':memory:',
+    blobDir: join(workDir, 'blobs'),
+    network: 'chipnet',
+    name: 'Seller Listings Indexer',
+    policy: 'free',
+    feeAddress: null,
+    minFeeSats: 0,
+    approvalRequired: true,
+    adminToken: 'admin',
+  });
+
+  try {
+    indexer.store.upsertListing({
+      listingId: 'my-pending',
+      creatorId: creator.creator_id,
+      revision: 1,
+      status: 'active',
+      approvalStatus: 'pending',
+      anchorTxId: '11'.repeat(32),
+      feePaidSats: 0,
+      listingSha256: '12'.repeat(32),
+      signedListing: stubListing(creator.creator_id, creator.public_key_hex, 'my-pending'),
+    });
+    indexer.store.upsertListing({
+      listingId: 'my-approved',
+      creatorId: creator.creator_id,
+      revision: 1,
+      status: 'active',
+      approvalStatus: 'approved',
+      anchorTxId: '22'.repeat(32),
+      feePaidSats: 0,
+      listingSha256: '23'.repeat(32),
+      signedListing: stubListing(creator.creator_id, creator.public_key_hex, 'my-approved'),
+    });
+    indexer.store.upsertListing({
+      listingId: 'my-rejected',
+      creatorId: creator.creator_id,
+      revision: 1,
+      status: 'active',
+      approvalStatus: 'rejected',
+      anchorTxId: '33'.repeat(32),
+      feePaidSats: 0,
+      listingSha256: '34'.repeat(32),
+      signedListing: stubListing(creator.creator_id, creator.public_key_hex, 'my-rejected'),
+    });
+    indexer.store.upsertListing({
+      listingId: 'my-delisted',
+      creatorId: creator.creator_id,
+      revision: 2,
+      status: 'delisted',
+      approvalStatus: 'approved',
+      anchorTxId: '44'.repeat(32),
+      feePaidSats: 0,
+      listingSha256: '45'.repeat(32),
+      signedListing: stubListing(creator.creator_id, creator.public_key_hex, 'my-delisted'),
+    });
+    indexer.store.upsertListing({
+      listingId: 'other-pending',
+      creatorId: other.creator_id,
+      revision: 1,
+      status: 'active',
+      approvalStatus: 'pending',
+      anchorTxId: '55'.repeat(32),
+      feePaidSats: 0,
+      listingSha256: '56'.repeat(32),
+      signedListing: stubListing(other.creator_id, other.public_key_hex, 'other-pending'),
+    });
+
+    // Public catalog hides pending listings
+    const pubRes = await fetch(`${indexer.baseUrl}/api/listings`);
+    assert.equal(pubRes.status, 200);
+    const pubData = (await pubRes.json()) as { listings: Array<{ listingId: string }> };
+    assert.deepEqual(
+      pubData.listings.map((l) => l.listingId),
+      ['my-approved'],
+    );
+
+    // Authenticated creator gets both approved and pending active listings (never rejected/delisted/other)
+    const body = { creatorId: creator.creator_id, timestampMs: Date.now() };
+    const { signature_hex } = await pqCrypto.sign(
+      creator.public_key_hex,
+      creator.secret_key_hex,
+      canonicalSellerListingsRequestBytes(body),
+    );
+    const sellerRes = await fetch(`${indexer.baseUrl}/api/seller/listings`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        body,
+        creatorPublicKeyHex: creator.public_key_hex,
+        signatureHex: signature_hex,
+      }),
+    });
+    assert.equal(sellerRes.status, 200);
+    const sellerData = (await sellerRes.json()) as {
+      listings: Array<{ listingId: string; approvalStatus: string }>;
+    };
+    const byId = new Map(sellerData.listings.map((l) => [l.listingId, l.approvalStatus]));
+    assert.deepEqual([...byId.keys()].sort(), ['my-approved', 'my-pending']);
+    assert.equal(byId.get('my-pending'), 'pending');
+    assert.equal(byId.get('my-approved'), 'approved');
+
+    // Another creator cannot request this creator's pending listings
+    const spoofBody = { creatorId: creator.creator_id, timestampMs: Date.now() };
+    const spoofSig = await pqCrypto.sign(
+      other.public_key_hex,
+      other.secret_key_hex,
+      canonicalSellerListingsRequestBytes(spoofBody),
+    );
+    const spoofRes = await fetch(`${indexer.baseUrl}/api/seller/listings`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        body: spoofBody,
+        creatorPublicKeyHex: other.public_key_hex,
+        signatureHex: spoofSig.signature_hex,
+      }),
+    });
+    assert.equal(spoofRes.status, 403);
+  } finally {
     await indexer.close();
     rmSync(workDir, { recursive: true, force: true });
   }

@@ -226,6 +226,7 @@ export interface RemoteSignedListingRow {
   anchorTxId: string;
   feePaidSats: number;
   listingSha256: string;
+  updatedAt?: string;
   sellerOnline?: boolean;
   liveFulfillmentMode?: 'instant' | 'next-block' | 'manual';
   lastHeartbeatAt?: string | null;

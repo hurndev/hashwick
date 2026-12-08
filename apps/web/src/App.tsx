@@ -15,7 +15,7 @@ import { LISTING_CATEGORIES, Listing, STOREFRONT_INFO } from './data/catalog';
 import { computeLiveUsdEstimate, formatRefundWindow } from './lib/format';
 import { isOpenBuyerSwap, isSellerPendingRequest } from './lib/requestStatus';
 import { loadBuyerVault, type StoredBuyerSwap } from './lib/buyerVault';
-import { loadSellerVault } from './lib/sellerVault';
+import { fetchBrowserSellerListings, loadSellerVault } from './lib/sellerVault';
 import {
   fetchChainStatus,
   fetchFiatRatesLive,
@@ -212,6 +212,7 @@ export const App: React.FC = () => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [liveListings, setLiveListings] = useState<Listing[] | null>(null);
   const [liveListingRows, setLiveListingRows] = useState<RemoteSignedListingRow[]>([]);
+  const [sellerListingRows, setSellerListingRows] = useState<RemoteSignedListingRow[]>([]);
   const [liveRequests, setLiveRequests] = useState<LivePurchaseRequest[]>([]);
   const [initialLoading, setInitialLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -275,13 +276,15 @@ export const App: React.FC = () => {
   const refreshLiveState = useCallback(async (showActivity = true) => {
     if (showActivity) setRefreshing(true);
     try {
-      const [status, chain, info, rows, requests] = await Promise.all([
+      const sellerVault = loadSellerVault();
+      const [status, chain, info, rows, requests, , sellerRows] = await Promise.all([
         fetchLiveWalletStatus(),
         fetchChainStatus(),
         fetchIndexerInfoLive(),
         fetchLiveListings(),
         fetchLiveRequests(),
         fetchFiatRatesLive(),
+        sellerVault ? fetchBrowserSellerListings(sellerVault).catch(() => null) : Promise.resolve(null),
       ]);
       setWalletStatus((current) =>
         JSON.stringify(current) === JSON.stringify(status) ? current : status,
@@ -299,6 +302,13 @@ export const App: React.FC = () => {
         );
         setLiveListings((current) =>
           JSON.stringify(current) === JSON.stringify(nextListings) ? current : nextListings,
+        );
+      }
+      if (!sellerVault) {
+        setSellerListingRows((current) => (current.length === 0 ? current : []));
+      } else if (sellerRows) {
+        setSellerListingRows((current) =>
+          JSON.stringify(current) === JSON.stringify(sellerRows) ? current : sellerRows,
         );
       }
       setLiveRequests((current) =>
@@ -339,6 +349,14 @@ export const App: React.FC = () => {
   }, [darkMode]);
 
   const catalog = useMemo(() => liveListings ?? [], [liveListings]);
+  const mergedSellerListingRows = useMemo(() => {
+    const byId = new Map<string, RemoteSignedListingRow>();
+    for (const row of liveListingRows) byId.set(row.listingId, row);
+    for (const row of sellerListingRows) byId.set(row.listingId, row);
+    const ts = (row: RemoteSignedListingRow) =>
+      new Date(row.updatedAt ?? row.signedListing.body.publishedAt).getTime() || 0;
+    return [...byId.values()].sort((a, b) => ts(b) - ts(a));
+  }, [liveListingRows, sellerListingRows]);
   const activeBlockHeight = chainStatus?.blockHeight ?? walletStatus?.blockHeight ?? null;
   const isLiveBackend = Boolean((chainStatus || indexerInfo || walletStatus) && liveListings !== null);
   const hasDevWallet = Boolean(walletStatus);
@@ -708,7 +726,7 @@ export const App: React.FC = () => {
             chain={activeChain}
             network={activeNetwork}
             requests={liveRequests}
-            listingRows={liveListingRows}
+            listingRows={mergedSellerListingRows}
             onOpenListing={(listingId) => navigate({ page: 'listing', listingId })}
             onEditListing={(listingId) => navigate({ page: 'edit-listing', listingId })}
             onOpenWalletConnect={() => setWalletModalOpen(true)}
@@ -719,7 +737,8 @@ export const App: React.FC = () => {
         )}
 
         {route.page === 'edit-listing' && (() => {
-          const editingRow = liveListingRows.find((r) => r.listingId === route.listingId) ?? null;
+          const editingRow =
+            mergedSellerListingRows.find((r) => r.listingId === route.listingId) ?? null;
           return editingRow ? (
             <PublishPage
               key={`edit:${editingRow.listingId}:${editingRow.revision}`}
