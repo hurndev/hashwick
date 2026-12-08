@@ -11,12 +11,8 @@ path = "src/main.rs"
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 dirs = "7"
-eframe = { version = "0.38", default-features = false, features = [
-    "default_fonts",
-    "glow",
-    "wayland",
-    "x11",
-] }
+gdk-pixbuf = "0.20"
+gtk4 = { version = "0.9", features = ["v4_10"] }
 hashwick-client = { path = "../hashwick-client" }
 hashwick-crypto = { path = "../hashwick-crypto" }
 hashwick-protocol = { path = "../hashwick-protocol" }

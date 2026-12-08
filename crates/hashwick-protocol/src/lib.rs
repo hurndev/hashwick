@@ -7,6 +7,7 @@ pub mod bch;
 pub mod canonical;
 pub mod error;
 pub mod kaspa;
+pub mod sampling;
 pub mod types;
 
 mod util;
@@ -22,8 +23,9 @@ pub use bch::{
 };
 pub use canonical::{
     canonical_creator_profile_bytes, canonical_direct_invoice_bytes, canonical_json,
-    canonical_listing_bytes, canonical_offer_bytes, CREATOR_PROFILE_SIGNING_DOMAIN,
-    DIRECT_INVOICE_SIGNING_DOMAIN, LISTING_SIGNING_DOMAIN, OFFER_SIGNING_DOMAIN,
+    canonical_listing_bytes, canonical_offer_bytes, canonical_random_samples_bytes,
+    CREATOR_PROFILE_SIGNING_DOMAIN, DIRECT_INVOICE_SIGNING_DOMAIN, LISTING_SIGNING_DOMAIN,
+    OFFER_SIGNING_DOMAIN, RANDOM_SAMPLES_SIGNING_DOMAIN,
 };
 pub use error::ProtocolError;
 pub use kaspa::{
@@ -40,4 +42,5 @@ pub use kaspa::{
     SIG_HASH_ALL, SIG_HASH_ANYONECANPAY, SIG_HASH_NONE, SIG_HASH_SINGLE,
     SUBNETWORK_ID_NATIVE_HEX,
 };
+pub use sampling::*;
 pub use types::*;

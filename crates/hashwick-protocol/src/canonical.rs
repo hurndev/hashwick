@@ -11,6 +11,7 @@ pub const LISTING_SIGNING_DOMAIN: &[u8] = b"hashwick:listing:v1\n";
 pub const CREATOR_PROFILE_SIGNING_DOMAIN: &[u8] = b"hashwick:creator-profile:v1\n";
 pub const OFFER_SIGNING_DOMAIN: &[u8] = b"hashwick:offer:v1\n";
 pub const DIRECT_INVOICE_SIGNING_DOMAIN: &[u8] = b"hashwick:direct-invoice:v1\n";
+pub const RANDOM_SAMPLES_SIGNING_DOMAIN: &[u8] = b"hashwick:random-samples:v1\n";
 
 /// Stable deterministic JSON serialization (recursively sorted object keys).
 ///
@@ -65,7 +66,7 @@ pub fn canonical_json(value: &Value) -> String {
     }
 }
 
-fn domain_bytes(domain: &[u8], body: &Value) -> Vec<u8> {
+pub(crate) fn domain_bytes(domain: &[u8], body: &Value) -> Vec<u8> {
     let mut out = Vec::with_capacity(domain.len() + 128);
     out.extend_from_slice(domain);
     out.extend_from_slice(canonical_json(body).as_bytes());
@@ -86,4 +87,8 @@ pub fn canonical_offer_bytes(body: &Value) -> Vec<u8> {
 
 pub fn canonical_direct_invoice_bytes(body: &Value) -> Vec<u8> {
     domain_bytes(DIRECT_INVOICE_SIGNING_DOMAIN, body)
+}
+
+pub fn canonical_random_samples_bytes(body: &Value) -> Vec<u8> {
+    domain_bytes(RANDOM_SAMPLES_SIGNING_DOMAIN, body)
 }

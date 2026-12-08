@@ -5,6 +5,7 @@
 //! safe to drive from CLI processes or GUI background worker threads.
 
 pub mod error;
+pub mod samples;
 pub mod storefront;
 pub mod vault;
 pub mod workflow;
@@ -19,6 +20,8 @@ pub use storefront::{
     CreatePurchaseRequest, CreatePurchaseResponse, EscrowChainStatus, ListListingsQuery,
     ListingSort, StorefrontClient, SubmitFundingPayload, VerifiedListing, VerifiedListingsPage,
 };
+pub use samples::{verify_random_samples, RandomSamplesResponse, VerifiedRandomSample,
+    VerifiedRandomSamples};
 pub use vault::{BuyerVault, BuyerVaultData, PinCheckResult, PinnedCreator};
 pub use workflow::{
     download_and_decrypt_listing, execute_refund, start_purchase, sync_swap, DecryptedOutput,

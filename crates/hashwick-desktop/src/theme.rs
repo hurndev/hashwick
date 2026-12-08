@@ -1,180 +1,117 @@
-//! Hashwick's desktop visual language: dark graphite panels, warm amber accents, emerald
-//! verification marks, and crisp monospace rendering for hashes, addresses and txids.
+//! Hashwick desktop visual language: light native GTK chrome with a restrained accent
+//! palette taken from `apps/web/src/index.css`, crisp 1px borders, compact desktop density,
+//! and monospace rendering for hashes, addresses and amounts.
+//!
+//! Light mode is forced: `gtk-application-prefer-dark-theme` is explicitly set to false.
 
-use eframe::egui::{
-    self, Color32, CornerRadius, FontFamily, FontId, Margin, Response, RichText, Stroke, Ui,
-};
+use gtk4::gdk;
+use gtk4::prelude::*;
 use hashwick_protocol::{HashwickChain, HashwickNetwork};
 
-/// Deep graphite application background.
-pub const BG: Color32 = Color32::from_rgb(0x0F, 0x11, 0x15);
-/// Slightly lifted panel background used for the top bar and inspectors.
-pub const PANEL: Color32 = Color32::from_rgb(0x16, 0x1A, 0x22);
-/// Alternate row / inset surface.
-pub const PANEL_ALT: Color32 = Color32::from_rgb(0x1B, 0x20, 0x2B);
-/// Hairline borders between dense table cells and panels.
-pub const BORDER: Color32 = Color32::from_rgb(0x2A, 0x31, 0x40);
-/// Primary body text.
-pub const TEXT: Color32 = Color32::from_rgb(0xE7, 0xEA, 0xF0);
-/// Secondary / hint text.
-pub const MUTED: Color32 = Color32::from_rgb(0x8B, 0x93, 0xA6);
-/// Hashwick warm amber accent.
-pub const AMBER: Color32 = Color32::from_rgb(0xE5, 0xA0, 0x32);
-/// Verified / success emerald.
-pub const EMERALD: Color32 = Color32::from_rgb(0x34, 0xD3, 0x99);
-/// Signature failure / destructive red.
-pub const RED: Color32 = Color32::from_rgb(0xF8, 0x71, 0x71);
+/// Hashwick accent (web `--hw-accent`).
+pub const ACCENT: &str = "#6A35FF";
+/// Accent hover (web `--hw-accent-hover`).
+pub const ACCENT_HOVER: &str = "#5724E6";
+/// Subtle accent selection (web `--hw-accent-soft`).
+pub const ACCENT_SOFT: &str = "#EDE6FF";
+/// Verified green (web `--hw-verified`).
+pub const VERIFIED: &str = "#0FB57F";
+/// Soft verified background (web `--hw-verified-soft`).
+pub const VERIFIED_SOFT: &str = "#DFF8EF";
+/// Warning amber (web `--hw-warning`).
+pub const WARNING: &str = "#A16207";
+/// Soft warning background (web `--hw-warning-soft`).
+pub const WARNING_SOFT: &str = "#FEF3C7";
 
 /// Atomic units in one BCH (sats).
 pub const SATS_PER_BCH: u64 = 100_000_000;
 /// Atomic units in one KAS (sompi).
 pub const SOMPI_PER_KAS: u64 = 100_000_000;
 
-/// Install the Hashwick dark theme and dense spacing on a context.
-pub fn apply(ctx: &egui::Context) {
-    ctx.set_theme(egui::ThemePreference::Dark);
-    let mut visuals = egui::Visuals::dark();
-    visuals.panel_fill = BG;
-    visuals.window_fill = PANEL;
-    visuals.extreme_bg_color = Color32::from_rgb(0x0B, 0x0D, 0x11);
-    visuals.faint_bg_color = PANEL_ALT;
-    visuals.override_text_color = Some(TEXT);
-    visuals.hyperlink_color = AMBER;
-    visuals.warn_fg_color = AMBER;
-    visuals.error_fg_color = RED;
-    visuals.window_stroke = Stroke::new(1.0, BORDER);
-    visuals.window_corner_radius = CornerRadius::same(8);
-    visuals.menu_corner_radius = CornerRadius::same(8);
-    visuals.selection.bg_fill = AMBER.gamma_multiply(0.28);
-    visuals.selection.stroke = Stroke::new(1.0, AMBER);
-
-    visuals.widgets.noninteractive.bg_fill = PANEL;
-    visuals.widgets.noninteractive.weak_bg_fill = PANEL;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, BORDER);
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, TEXT);
-
-    visuals.widgets.inactive.bg_fill = PANEL_ALT;
-    visuals.widgets.inactive.weak_bg_fill = PANEL_ALT;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, BORDER);
-    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, TEXT);
-
-    visuals.widgets.hovered.bg_fill = Color32::from_rgb(0x24, 0x2C, 0x3A);
-    visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(0x24, 0x2C, 0x3A);
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, AMBER);
-    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, Color32::WHITE);
-
-    visuals.widgets.active.bg_fill = AMBER;
-    visuals.widgets.active.weak_bg_fill = AMBER;
-    visuals.widgets.active.bg_stroke = Stroke::new(1.0, AMBER);
-    visuals.widgets.active.fg_stroke = Stroke::new(1.0, Color32::from_rgb(0x14, 0x10, 0x08));
-
-    visuals.widgets.open.bg_fill = PANEL_ALT;
-    visuals.widgets.open.weak_bg_fill = PANEL_ALT;
-    visuals.widgets.open.bg_stroke = Stroke::new(1.0, AMBER);
-    visuals.widgets.open.fg_stroke = Stroke::new(1.0, TEXT);
-
-    visuals.image_loading_spinners = false;
-    ctx.set_visuals(visuals);
-
-    let mut style = (*ctx.global_style()).clone();
-    style.spacing.item_spacing = egui::vec2(8.0, 6.0);
-    style.spacing.button_padding = egui::vec2(10.0, 4.0);
-    style.spacing.interact_size.y = 24.0;
-    style.text_styles.insert(
-        egui::TextStyle::Body,
-        FontId::new(13.5, FontFamily::Proportional),
-    );
-    style.text_styles.insert(
-        egui::TextStyle::Button,
-        FontId::new(13.0, FontFamily::Proportional),
-    );
-    style.text_styles.insert(
-        egui::TextStyle::Small,
-        FontId::new(11.5, FontFamily::Proportional),
-    );
-    style.text_styles.insert(
-        egui::TextStyle::Heading,
-        FontId::new(19.0, FontFamily::Proportional),
-    );
-    style.text_styles.insert(
-        egui::TextStyle::Monospace,
-        FontId::new(12.5, FontFamily::Monospace),
-    );
-    ctx.set_global_style(style);
-}
-
-fn pill(ui: &mut Ui, text: &str, fg: Color32, frame_color: Color32) -> Response {
-    egui::Frame::NONE
-        .fill(frame_color.gamma_multiply(0.16))
-        .stroke(Stroke::new(1.0, frame_color.gamma_multiply(0.55)))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::symmetric(8, 3))
-        .show(ui, |ui| {
-            ui.label(RichText::new(text).color(fg).size(11.5).strong())
-        })
-        .inner
-}
-
-/// Green check when the listing's ML-DSA-65 signature verifies, red cross otherwise.
-pub fn verified_badge(ui: &mut Ui, verified: bool) -> Response {
-    if verified {
-        pill(ui, "✓ verified", EMERALD, EMERALD)
-    } else {
-        pill(ui, "✗ bad signature", RED, RED)
-    }
-}
-
-/// One local verification checklist line: green tick when done, hollow circle while pending.
-pub fn checklist_item(ui: &mut Ui, label: &str, done: bool) {
-    ui.horizontal(|ui| {
-        let (mark, color) = if done {
-            ("✓", EMERALD)
-        } else {
-            ("○", MUTED)
-        };
-        ui.label(RichText::new(mark).color(color).strong().size(12.5));
-        ui.label(
-            RichText::new(label)
-                .color(if done { TEXT } else { MUTED })
-                .size(12.0),
-        );
-    });
-}
-
-/// Neutral pill with a colored status dot followed by `text`.
-pub fn status_pill(ui: &mut Ui, text: &str, color: Color32) -> Response {
-    egui::Frame::NONE
-        .fill(PANEL_ALT)
-        .stroke(Stroke::new(1.0, BORDER))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::symmetric(8, 3))
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.x = 5.0;
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("●").color(color).size(9.0));
-                ui.label(RichText::new(text).color(TEXT).size(11.5))
-            })
-            .inner
-        })
-        .inner
-}
-
-/// Render an atomic amount as a human decimal plus its exact atomic value.
-pub fn format_coins(chain: HashwickChain, atomic: u64) -> String {
-    format_coins_with(chain, atomic, atomic_units_per_coin(chain))
-}
-
-/// Like [`format_coins`] but with the storefront-advertised `atomic_units_per_coin`.
-pub fn format_coins_with(chain: HashwickChain, atomic: u64, per_coin: u64) -> String {
+/// Restrained light-mode stylesheet built from the Hashwick brand palette.
+fn css() -> String {
     format!(
-        "{} {} · {} {}",
-        atomic_to_decimal(atomic, per_coin),
-        coin_label(chain),
-        group_thousands(atomic),
-        minor_label(chain)
+        "
+@define-color hw_accent {ACCENT};
+@define-color hw_accent_hover {ACCENT_HOVER};
+@define-color hw_accent_soft {ACCENT_SOFT};
+@define-color hw_verified {VERIFIED};
+@define-color hw_verified_soft {VERIFIED_SOFT};
+@define-color hw_warning {WARNING};
+@define-color hw_warning_soft {WARNING_SOFT};
+@define-color hw_danger #B42318;
+@define-color hw_danger_soft #FDE8E8;
+@define-color hw_muted #6E6A85;
+
+/* Classic flat toolbar strip. */
+.hw-toolbar {{
+    background-color: #F7F6FB;
+    border-bottom: 1px solid #D8D4E8;
+    padding: 4px 8px;
+}}
+.hw-brand {{
+    color: @hw_accent;
+    font-weight: 700;
+    letter-spacing: 1px;
+}}
+
+/* Compact native status bar strip. */
+.hw-statusbar {{
+    background-color: #F7F6FB;
+    border-top: 1px solid #D8D4E8;
+    padding: 2px 8px;
+}}
+.hw-status-label {{ color: @hw_muted; }}
+
+/* Group-box section headers inside frames. */
+frame > label {{
+    font-weight: 700;
+    color: @hw_accent_hover;
+    font-size: 1.0em;
+}}
+
+/* Crisp 1px flat frames. */
+frame {{ border-radius: 0; }}
+
+/* Dense key/value rows. */
+.hw-kv-key {{ color: @hw_muted; }}
+.hw-hint {{ color: @hw_muted; font-size: 1.0em; }}
+
+/* Status text colors. */
+.hw-ok {{ color: #0B7A57; }}
+.hw-bad {{ color: @hw_danger; }}
+.hw-warn {{ color: @hw_warning; }}
+.hw-strong {{ font-weight: 700; }}
+
+/* Restrained status pills. */
+.hw-pill-ok {{ background-color: @hw_verified_soft; color: #0B7A57; border-radius: 3px; padding: 0 6px; }}
+.hw-pill-warn {{ background-color: @hw_warning_soft; color: @hw_warning; border-radius: 3px; padding: 0 6px; }}
+.hw-pill-bad {{ background-color: @hw_danger_soft; color: @hw_danger; border-radius: 3px; padding: 0 6px; }}
+.hw-pill-info {{ background-color: @hw_accent_soft; color: @hw_accent_hover; border-radius: 3px; padding: 0 6px; }}
+
+/* Subtle Hashwick selection tint. */
+listview row:selected, columnview row:selected {{ background-color: @hw_accent_soft; }}
+"
     )
 }
 
+/// Force light mode and install the Hashwick accent stylesheet for a display.
+pub fn apply(display: &gdk::Display) {
+    if let Some(settings) = gtk4::Settings::default() {
+        // Light mode only: never follow a dark system preference.
+        settings.set_property("gtk-application-prefer-dark-theme", false);
+    }
+    let provider = gtk4::CssProvider::new();
+    let stylesheet = css();
+    provider.load_from_data(&stylesheet);
+    gtk4::style_context_add_provider_for_display(
+        display,
+        &provider,
+        gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
+    );
+}
+
+/// Atomic units in one coin for a chain (used when a storefront advertises none).
 pub fn atomic_units_per_coin(chain: HashwickChain) -> u64 {
     match chain {
         HashwickChain::Bch => SATS_PER_BCH,
@@ -200,7 +137,7 @@ pub fn chain_label(chain: Option<HashwickChain>) -> &'static str {
     match chain {
         Some(HashwickChain::Bch) => "BCH",
         Some(HashwickChain::Kaspa) => "KAS",
-        None => "Chain?",
+        None => "Unknown chain",
     }
 }
 
@@ -212,17 +149,33 @@ pub fn network_label(network: HashwickNetwork) -> &'static str {
     }
 }
 
-/// e.g. `BCH · chipnet`, `KAS · testnet-10`.
+/// e.g. `BCH mainnet`, `KAS testnet-10`.
 pub fn chain_network_label(chain: Option<HashwickChain>, network: HashwickNetwork) -> String {
-    format!("{} · {}", chain_label(chain), network_label(network))
+    format!("{} {}", chain_label(chain), network_label(network))
 }
 
 /// Timeout unit for refund timers: BCH blocks, Kaspa DAA scores.
 pub fn timeout_unit_label(chain: HashwickChain) -> &'static str {
     match chain {
         HashwickChain::Bch => "blocks",
-        HashwickChain::Kaspa => "DAA",
+        HashwickChain::Kaspa => "DAA scores",
     }
+}
+
+/// Render an atomic amount as a human decimal plus its exact atomic value.
+pub fn format_coins(chain: HashwickChain, atomic: u64) -> String {
+    format_coins_with(chain, atomic, atomic_units_per_coin(chain))
+}
+
+/// Like [`format_coins`] but with the storefront-advertised `atomic_units_per_coin`.
+pub fn format_coins_with(chain: HashwickChain, atomic: u64, per_coin: u64) -> String {
+    format!(
+        "{} {} ({} {})",
+        atomic_to_decimal(atomic, per_coin),
+        coin_label(chain),
+        group_thousands(atomic),
+        minor_label(chain)
+    )
 }
 
 /// Render an atomic quantity as an exact decimal string (trailing zeros trimmed).
@@ -264,24 +217,24 @@ mod tests {
     fn formats_bch_sats_as_decimal_and_exact_sats() {
         assert_eq!(
             format_coins(HashwickChain::Bch, 123_456_789),
-            "1.23456789 BCH · 123,456,789 sats"
+            "1.23456789 BCH (123,456,789 sats)"
         );
         assert_eq!(
             format_coins(HashwickChain::Bch, 100_000_000),
-            "1 BCH · 100,000,000 sats"
+            "1 BCH (100,000,000 sats)"
         );
-        assert_eq!(format_coins(HashwickChain::Bch, 0), "0 BCH · 0 sats");
+        assert_eq!(format_coins(HashwickChain::Bch, 0), "0 BCH (0 sats)");
     }
 
     #[test]
     fn formats_kaspa_sompi_as_decimal_and_exact_sompi() {
         assert_eq!(
             format_coins(HashwickChain::Kaspa, 250_000_000),
-            "2.5 KAS · 250,000,000 sompi"
+            "2.5 KAS (250,000,000 sompi)"
         );
         assert_eq!(
             format_coins(HashwickChain::Kaspa, 1),
-            "0.00000001 KAS · 1 sompi"
+            "0.00000001 KAS (1 sompi)"
         );
     }
 
@@ -289,7 +242,7 @@ mod tests {
     fn honours_storefront_atomic_units_per_coin() {
         assert_eq!(
             format_coins_with(HashwickChain::Bch, 1_500, 1_000),
-            "1.5 BCH · 1,500 sats"
+            "1.5 BCH (1,500 sats)"
         );
     }
 
@@ -307,13 +260,31 @@ mod tests {
     fn labels_match_chain_names() {
         assert_eq!(
             chain_network_label(Some(HashwickChain::Bch), HashwickNetwork::Chipnet),
-            "BCH · chipnet"
+            "BCH chipnet"
         );
         assert_eq!(
             chain_network_label(Some(HashwickChain::Kaspa), HashwickNetwork::Testnet10),
-            "KAS · testnet-10"
+            "KAS testnet-10"
         );
-        assert_eq!(timeout_unit_label(HashwickChain::Bch), "blocks");
-        assert_eq!(timeout_unit_label(HashwickChain::Kaspa), "DAA");
+        assert_eq!(chain_label(None), "Unknown chain");
+        assert_eq!(
+            timeout_unit_label(HashwickChain::Bch),
+            "blocks"
+        );
+        assert_eq!(
+            timeout_unit_label(HashwickChain::Kaspa),
+            "DAA scores"
+        );
+    }
+
+    #[test]
+    fn brand_palette_matches_web_index_css() {
+        assert_eq!(ACCENT, "#6A35FF");
+        assert_eq!(ACCENT_HOVER, "#5724E6");
+        assert_eq!(ACCENT_SOFT, "#EDE6FF");
+        assert_eq!(VERIFIED, "#0FB57F");
+        assert_eq!(VERIFIED_SOFT, "#DFF8EF");
+        assert_eq!(WARNING, "#A16207");
+        assert_eq!(WARNING_SOFT, "#FEF3C7");
     }
 }

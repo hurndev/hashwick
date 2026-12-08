@@ -679,7 +679,7 @@ impl StorefrontClient {
         }
     }
 
-    fn get_json<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T, ClientError> {
+    pub(crate) fn get_json<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T, ClientError> {
         let response = self.send(Method::GET, path, None)?;
         Ok(response.json()?)
     }
@@ -907,7 +907,8 @@ fn sha256_bytes(bytes: &[u8]) -> [u8; 32] {
     hasher.finalize().into()
 }
 
-fn percent_encode(value: &str) -> String {
+/// Percent-encode a path segment (also used by the samples module).
+pub fn percent_encode(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for byte in value.bytes() {
         let is_unreserved =

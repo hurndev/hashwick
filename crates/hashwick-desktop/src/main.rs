@@ -1,22 +1,26 @@
-//! `hashwick-desktop`: native, WebView-free Hashwick buyer GUI (eframe + egui/glow).
+//! `hashwick-desktop`: native GTK4 Hashwick buyer client (Bitcoin-Qt / Electrum style).
 //!
 //! All storefront I/O, cryptographic verification, and disk writes run on background worker
-//! threads; this binary only owns the window, the vault handle, and the event loop.
+//! threads; the GTK main loop only owns the window, the vault handle, and the UI state.
 
 #![forbid(unsafe_code)]
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod app;
+mod model;
 mod qr;
+mod rows;
 mod theme;
+mod ui;
 mod worker;
 
 use std::path::PathBuf;
 
+use gtk4::glib;
+use gtk4::prelude::*;
 use hashwick_client::BuyerVault;
 
 const USAGE: &str = "\
-Hashwick Buyer — native desktop client for verified, post-quantum digital goods
+Hashwick Buyer - native desktop client for verified, post-quantum digital goods
 
 USAGE:
     hashwick-desktop [--vault <PATH>] [--storefront <URL>]
@@ -68,7 +72,7 @@ fn parse_args() -> Result<Args, String> {
     Ok(parsed)
 }
 
-fn main() -> eframe::Result<()> {
+fn main() -> glib::ExitCode {
     let args = match parse_args() {
         Ok(args) => args,
         Err(error) => {
@@ -89,25 +93,11 @@ fn main() -> eframe::Result<()> {
         }
     };
 
-    let options = eframe::NativeOptions {
-        viewport: eframe::egui::ViewportBuilder::default()
-            .with_title("Hashwick Buyer")
-            .with_inner_size([1280.0, 840.0])
-            .with_min_inner_size([1000.0, 640.0]),
-        renderer: eframe::Renderer::Glow,
-        ..Default::default()
-    };
+    let app = ui::HashwickDesktop::application();
+    app.connect_activate(move |app| {
+        ui::HashwickDesktop::build(app, vault.clone(), args.storefront.clone());
+    });
 
-    let initial_storefront = args.storefront;
-    eframe::run_native(
-        "Hashwick Buyer",
-        options,
-        Box::new(move |cc| {
-            Ok(Box::new(app::HashwickDesktopApp::new(
-                cc,
-                vault,
-                initial_storefront,
-            )))
-        }),
-    )
+    // GTK must not see Hashwick's own CLI flags; run with a clean argument vector.
+    app.run_with_args(&["hashwick-desktop"])
 }
