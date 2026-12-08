@@ -9,6 +9,7 @@ import {
 } from '../lib/liveApi';
 import {
   assignSliceFileGroups,
+  computeSampleFilePosition,
   extractSafeReadableBlocks,
   guessPreviewMimeType,
   selectRandomSampleSlicesBrowser,
@@ -79,18 +80,19 @@ export const RandomSamplesPanel: React.FC<{ listing: Listing }> = ({ listing }) 
       }
 
       const fileGroups = assignSliceFileGroups(spec.sliceArtifactIds, spec.fileStatuses);
+      const sliceInputs = spec.sliceArtifactIds.map((id, idx) => {
+        const artifact = listing.artifacts?.find((item) => item.id === id);
+        if (!artifact) throw new Error(`Committed slice ${id} is missing.`);
+        return {
+          id,
+          plaintextSizeBytes: artifact.plaintextSizeBytes,
+          fileGroup: fileGroups[idx],
+        };
+      });
       const selected = selectRandomSampleSlicesBrowser({
         anchorBlockHash: anchorBlock.anchorBlockHash,
         listingId: listing.id,
-        slices: spec.sliceArtifactIds.map((id, idx) => {
-          const artifact = listing.artifacts?.find((item) => item.id === id);
-          if (!artifact) throw new Error(`Committed slice ${id} is missing.`);
-          return {
-            id,
-            plaintextSizeBytes: artifact.plaintextSizeBytes,
-            fileGroup: fileGroups[idx],
-          };
-        }),
+        slices: sliceInputs,
         sampleCount: spec.sampleCount,
         selectionMode: spec.selectionMode,
       });
@@ -168,6 +170,7 @@ export const RandomSamplesPanel: React.FC<{ listing: Listing }> = ({ listing }) 
           mimeType,
           filename: artifact.filename,
           sizeBytes: plainBytes.byteLength,
+          position: computeSampleFilePosition(sliceInputs, sample.artifactId),
           text,
           plainText,
           objectUrl,

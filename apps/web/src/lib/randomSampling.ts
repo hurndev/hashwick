@@ -60,6 +60,57 @@ export interface BrowserSelectedRandomSlice {
   plaintextSizeBytes: number;
 }
 
+export interface SampleFilePosition {
+  /** 0-based index of this slice within its source file. */
+  sliceIndexInFile: number;
+  /** Total number of slices in this source file. */
+  totalSlicesInFile: number;
+  /** Byte-weighted start offset within the source file (0..1). */
+  startFraction: number;
+  /** Byte-weighted share of the source file covered by this slice (0..1). */
+  widthFraction: number;
+}
+
+/**
+ * Compute where a revealed sample slice sits within its own source file (0..1),
+ * weighted by plaintext slice byte size so the UI can draw an accurate file-coverage bar.
+ */
+export function computeSampleFilePosition(
+  slices: BrowserRandomSampleSliceInput[],
+  targetArtifactId: string,
+): SampleFilePosition | undefined {
+  const targetIdx = slices.findIndex((s) => s.id === targetArtifactId);
+  if (targetIdx < 0) return undefined;
+  const targetGroup = slices[targetIdx].fileGroup ?? 'file-0';
+  const groupSlices = slices.filter((s) => (s.fileGroup ?? 'file-0') === targetGroup);
+  const indexInFile = groupSlices.findIndex((s) => s.id === targetArtifactId);
+  if (indexInFile < 0 || groupSlices.length === 0) return undefined;
+
+  const totalBytes = groupSlices.reduce(
+    (sum, s) => sum + Math.max(0, s.plaintextSizeBytes),
+    0,
+  );
+  if (totalBytes <= 0) {
+    return {
+      sliceIndexInFile: indexInFile,
+      totalSlicesInFile: groupSlices.length,
+      startFraction: indexInFile / groupSlices.length,
+      widthFraction: 1 / groupSlices.length,
+    };
+  }
+  let offsetBytes = 0;
+  for (let i = 0; i < indexInFile; i += 1) {
+    offsetBytes += Math.max(0, groupSlices[i].plaintextSizeBytes);
+  }
+  const sliceBytes = Math.max(0, groupSlices[indexInFile].plaintextSizeBytes);
+  return {
+    sliceIndexInFile: indexInFile,
+    totalSlicesInFile: groupSlices.length,
+    startFraction: offsetBytes / totalBytes,
+    widthFraction: sliceBytes / totalBytes,
+  };
+}
+
 export interface FileSamplingClassification {
   compatible: boolean;
   kind: RandomSampleKind;

@@ -1324,9 +1324,13 @@ export async function prepareListingFromBrowserVault(params: {
     ? params.randomSampling.containerFormat === 'bundle'
       ? (() => {
           const count = params.sourceFiles?.length ?? 0;
-          return `${count} file${count === 1 ? '' : 's'} · ${params.randomSampling.sliceArtifactIds.length} verifiable slices`;
+          if (count === 1) {
+            const only = params.sourceFiles![0];
+            return only.filename.split('.').pop()?.toUpperCase() || '1 file';
+          }
+          return `${count} file${count === 1 ? '' : 's'}`;
         })()
-      : `${params.randomSampling.containerFormat.toUpperCase()} · ${params.randomSampling.sliceArtifactIds.length} verifiable slices`
+      : params.randomSampling.containerFormat.toUpperCase()
     : artifacts.length === 1
       ? primaryArtifact.filename.split('.').pop()?.toUpperCase() || primaryArtifact.label
       : artifacts.map((a) => a.label).join(' · ');

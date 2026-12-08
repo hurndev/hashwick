@@ -5,6 +5,7 @@ import {
   extractSafeReadableBlocks,
   parseImageStripFilename,
   type ImageStripLayout,
+  type SampleFilePosition,
 } from '../lib/randomSampling';
 
 export interface RenderableRandomSample {
@@ -13,6 +14,7 @@ export interface RenderableRandomSample {
   mimeType: string;
   filename: string;
   sizeBytes: number;
+  position?: SampleFilePosition;
   text?: ReturnType<typeof extractSafeReadableBlocks>;
   plainText?: string;
   objectUrl?: string;
@@ -87,13 +89,39 @@ function parseSimpleDelimitedTable(text: string, delimiter: ',' | '\t'): string[
   return rows;
 }
 
-function formatMediaBadge(mimeType: string, filename: string): string {
-  const ext = filename.split('.').pop()?.toUpperCase();
-  if (mimeType.startsWith('audio/')) return `${ext || 'AUDIO'} clip`;
-  if (mimeType.startsWith('video/')) return `${ext || 'VIDEO'} clip`;
-  if (mimeType === 'application/pdf') return 'PDF page';
-  return ext || 'Sample';
+interface HighlightSegment {
+  startFraction: number;
+  widthFraction: number;
 }
+
+const SamplePositionBar: React.FC<{
+  segments: HighlightSegment[];
+  tooltip: string;
+}> = ({ segments, tooltip }) => (
+  <div
+    className="relative h-2 w-20 sm:w-24 shrink-0 overflow-hidden rounded-full border border-[var(--hw-border-strong)]/70 bg-[var(--hw-surface)]"
+    title={tooltip}
+    role="img"
+    aria-label={tooltip}
+  >
+    {segments.map((seg, idx) => {
+      const clampedStart = Math.max(0, Math.min(1, seg.startFraction));
+      const rawWidthPct = Math.max(0, Math.min(1, seg.widthFraction)) * 100;
+      const widthPct = Math.min(100, Math.max(6, rawWidthPct));
+      const leftPct = Math.min(100 - widthPct, clampedStart * 100);
+      return (
+        <span
+          key={idx}
+          className="absolute top-0 bottom-0 rounded-full bg-[var(--hw-verified)]"
+          style={{
+            left: `${leftPct}%`,
+            width: `${widthPct}%`,
+          }}
+        />
+      );
+    })}
+  </div>
+);
 
 const BarredImageCard: React.FC<{ group: GroupedImageBarsItem }> = ({ group }) => {
   const revealedBands = group.strips.flatMap(({ sample, layout }) =>
@@ -107,7 +135,13 @@ const BarredImageCard: React.FC<{ group: GroupedImageBarsItem }> = ({ group }) =
       sliceHeight: layout.sliceHeight,
     })),
   );
-  const revealedCount = new Set(revealedBands.map((b) => b.bandIndex)).size;
+  const revealedIndices = [...new Set(revealedBands.map((b) => b.bandIndex))].sort((a, b) => a - b);
+  const revealedCount = revealedIndices.length;
+  const bandSegments: HighlightSegment[] = revealedIndices.map((bandIndex) => ({
+    startFraction: bandIndex / Math.max(1, group.totalBands),
+    widthFraction: 1 / Math.max(1, group.totalBands),
+  }));
+  const tooltip = `${revealedCount} of ${group.totalBands} bands · ${group.width} × ${group.height}`;
 
   return (
     <article className="rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] p-4 space-y-3">
@@ -116,9 +150,7 @@ const BarredImageCard: React.FC<{ group: GroupedImageBarsItem }> = ({ group }) =
           <ImageIcon className="h-4 w-4 text-[var(--hw-verified)] shrink-0" />
           <span className="truncate">{group.displayTitle}</span>
         </div>
-        <span className="text-xs font-mono-code text-[var(--hw-ink-faint)]">
-          {revealedCount} of {group.totalBands} bands · {group.width} × {group.height}
-        </span>
+        <SamplePositionBar segments={bandSegments} tooltip={tooltip} />
       </div>
 
       <div className="flex justify-center">
@@ -204,10 +236,16 @@ export const SamplePreviewList: React.FC<{ samples: RenderableRandomSample[] }> 
                 <span className="truncate">{sample.title}</span>
               </div>
               <div className="flex items-center gap-2 shrink-0">
-                {(isAudio || isVideo || isPdf) && (
-                  <span className="rounded-full border border-[var(--hw-border)] bg-[var(--hw-surface)] px-2 py-0.5 text-xs font-medium text-[var(--hw-ink-muted)]">
-                    {formatMediaBadge(sample.mimeType, sample.filename)} · {formatFileSize(sample.sizeBytes)}
-                  </span>
+                {sample.position && (
+                  <SamplePositionBar
+                    segments={[
+                      {
+                        startFraction: sample.position.startFraction,
+                        widthFraction: sample.position.widthFraction,
+                      },
+                    ]}
+                    tooltip={`Part ${sample.position.sliceIndexInFile + 1} of ${sample.position.totalSlicesInFile} (${Math.max(1, Math.round(sample.position.widthFraction * 100))}% of file · ${formatFileSize(sample.sizeBytes)})`}
+                  />
                 )}
               </div>
             </div>

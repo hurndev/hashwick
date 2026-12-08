@@ -3,6 +3,7 @@ import { AlertCircle, Dices, Loader2, Shuffle } from 'lucide-react';
 import {
   assignSliceFileGroups,
   clampSampleCountForPackage,
+  computeSampleFilePosition,
   extractSafeReadableBlocks,
   guessPreviewMimeType,
   selectRandomSampleSlicesBrowser,
@@ -149,6 +150,7 @@ export const RandomSamplingGuideAndPreview: React.FC<{
           mimeType,
           filename: slice.filename,
           sizeBytes: slice.bytes.byteLength,
+          position: computeSampleFilePosition(sliceInputs, slice.id),
           text,
           plainText,
           objectUrl,

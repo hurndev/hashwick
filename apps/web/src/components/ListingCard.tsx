@@ -2,6 +2,7 @@ import React from 'react';
 import { AlertTriangle, ArrowUpRight, Globe } from 'lucide-react';
 import type { Listing } from '../data/catalog';
 import { chainTicker, type HashwickChain } from '../lib/chainConfig';
+import { cleanCardFormatSummary } from '../lib/format';
 import { formatFiatCents } from '../lib/liveApi';
 import { CoverArt } from './CoverArt';
 import { FulfillmentBadge } from './FulfillmentBadge';
@@ -105,7 +106,10 @@ export const ListingCard: React.FC<ListingCardProps> = ({
 
         <div className="space-y-3">
           <div className="font-mono-code text-sm text-[var(--hw-ink-faint)] truncate">
-            {listing.fileSize} · {listing.formatSummary}
+            {listing.fileSize}
+            {cleanCardFormatSummary(listing.formatSummary)
+              ? ` · ${cleanCardFormatSummary(listing.formatSummary)}`
+              : ''}
           </div>
 
           <div className="pt-3 border-t border-[var(--hw-border)] flex items-center justify-between gap-2">

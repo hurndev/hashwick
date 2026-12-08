@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { CATEGORIES, type Category, type Listing } from '../data/catalog';
 import { chainTicker, type HashwickChain } from '../lib/chainConfig';
+import { cleanCardFormatSummary } from '../lib/format';
 import { CoverArt } from './CoverArt';
 import { FulfillmentBadge } from './FulfillmentBadge';
 import { ListingCard } from './ListingCard';
@@ -352,7 +353,10 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
 
               <div className="space-y-3">
                 <div className="font-mono-code text-sm text-[var(--hw-ink-faint)]">
-                  {featuredListing.fileSize} · {featuredListing.formatSummary}
+                  {featuredListing.fileSize}
+                  {cleanCardFormatSummary(featuredListing.formatSummary)
+                    ? ` · ${cleanCardFormatSummary(featuredListing.formatSummary)}`
+                    : ''}
                 </div>
                 <div className="pt-4 border-t border-[var(--hw-border)] flex flex-wrap items-center justify-between gap-4">
                   <div className="flex items-center gap-2.5">

@@ -4,6 +4,7 @@ import {
   assignSliceFileGroups,
   clampSampleCountForPackage,
   classifyFileForRandomSampling,
+  computeSampleFilePosition,
   computeSuggestedSampleCount,
   estimateSuggestedSampleCount,
   extractSafeReadableBlocks,
@@ -602,5 +603,29 @@ describe('Phase 2.2 client-side ZIP, EPUB/CBZ slicing, reassembly & block-hash s
     const minifiedSlices = splitTextIntoSlices(minified);
     expect(minifiedSlices.length).toBeGreaterThanOrEqual(4);
     expect(minifiedSlices.join('')).toBe(minified);
+  });
+
+  it('computes accurate per-file byte-weighted sample positions for the progress bar', () => {
+    const slices = [
+      { id: 'f0-a', plaintextSizeBytes: 100, fileGroup: 'file-0' },
+      { id: 'f0-b', plaintextSizeBytes: 300, fileGroup: 'file-0' },
+      { id: 'f0-c', plaintextSizeBytes: 600, fileGroup: 'file-0' },
+      { id: 'f1-a', plaintextSizeBytes: 250, fileGroup: 'file-1' },
+      { id: 'f1-b', plaintextSizeBytes: 750, fileGroup: 'file-1' },
+    ];
+
+    expect(computeSampleFilePosition(slices, 'f0-b')).toEqual({
+      sliceIndexInFile: 1,
+      totalSlicesInFile: 3,
+      startFraction: 0.1,
+      widthFraction: 0.3,
+    });
+    expect(computeSampleFilePosition(slices, 'f1-b')).toEqual({
+      sliceIndexInFile: 1,
+      totalSlicesInFile: 2,
+      startFraction: 0.25,
+      widthFraction: 0.75,
+    });
+    expect(computeSampleFilePosition(slices, 'missing')).toBeUndefined();
   });
 });

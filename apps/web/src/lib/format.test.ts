@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  cleanCardFormatSummary,
   estimateUsdFromBch,
   formatBlocksRemaining,
   formatFileSize,
@@ -59,5 +60,14 @@ describe('formatFileSize', () => {
 describe('estimateUsdFromBch', () => {
   it('returns a display-only fixed estimate', () => {
     expect(estimateUsdFromBch(0.022)).toBe(8.8);
+  });
+});
+
+describe('cleanCardFormatSummary', () => {
+  it('strips legacy verifiable slice counts while preserving file/format summaries', () => {
+    expect(cleanCardFormatSummary('1 file · 12 verifiable slices')).toBe('1 file');
+    expect(cleanCardFormatSummary('PDF · 20 verifiable slices')).toBe('PDF');
+    expect(cleanCardFormatSummary('3 files · 1 verifiable slice')).toBe('3 files');
+    expect(cleanCardFormatSummary('FLAC')).toBe('FLAC');
   });
 });

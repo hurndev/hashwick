@@ -92,6 +92,11 @@ export function formatFileSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+/** Strip legacy "· N verifiable slices" suffix from listing format summaries on cards. */
+export function cleanCardFormatSummary(summary: string): string {
+  return summary.replace(/\s*·\s*\d+\s+verifiable\s+slices?\b/i, '').trim();
+}
+
 /**
  * Compute a display-only USD estimate strictly from a live spot rate.
  * Returns `0` (so the UI hides the USD estimate) whenever no live rate is available — never
