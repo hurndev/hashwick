@@ -342,20 +342,18 @@ impl StorefrontClient {
         for value in listings_value {
             verified.push(verify_enriched_listing(value.clone())?);
         }
-        let count = verified.len() as u64;
-        let total = raw.get("total").and_then(Value::as_u64).unwrap_or(count);
-        let offset = raw
-            .get("offset")
-            .and_then(Value::as_u64)
-            .unwrap_or_else(|| query.offset.unwrap_or(0) as u64);
-        let limit = raw
-            .get("limit")
-            .and_then(Value::as_u64)
-            .unwrap_or_else(|| query.limit.map(u64::from).unwrap_or(count));
+        let total = require_page_field(&raw, "total")?;
+        let offset = require_page_field(&raw, "offset")?;
+        let limit = require_page_field(&raw, "limit")?;
         let has_more = raw
             .get("hasMore")
             .and_then(Value::as_bool)
-            .unwrap_or(false);
+            .ok_or_else(|| {
+                ClientError::InvalidInput(
+                    "storefront response is missing required pagination field 'hasMore'"
+                        .to_string(),
+                )
+            })?;
         Ok(VerifiedListingsPage {
             listings: verified,
             total,
@@ -905,6 +903,19 @@ fn sha256_bytes(bytes: &[u8]) -> [u8; 32] {
     let mut hasher = sha2::Sha256::new();
     hasher.update(bytes);
     hasher.finalize().into()
+}
+
+fn require_page_field(raw: &Value, field: &str) -> Result<u64, ClientError> {
+    match raw.get(field) {
+        Some(value) => value.as_u64().ok_or_else(|| {
+            ClientError::InvalidInput(format!(
+                "storefront response field '{field}' is not an unsigned integer"
+            ))
+        }),
+        None => Err(ClientError::InvalidInput(format!(
+            "storefront response is missing required pagination field '{field}'"
+        ))),
+    }
 }
 
 /// Percent-encode a path segment (also used by the samples module).

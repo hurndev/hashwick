@@ -150,6 +150,7 @@ pub fn start_purchase(
     let chain = info.chain.ok_or_else(|| {
         ClientError::InvalidInput("storefront did not advertise its chain".to_string())
     })?;
+    require_chain_helper(info)?;
     let mode = opts.purchase_mode.unwrap_or(FulfillmentMode::Manual);
 
     let kem_keypair = hashwick_crypto::KemKeypair::generate()?;
@@ -261,6 +262,23 @@ pub fn start_purchase(
     Ok(backup)
 }
 
+/// Storefronts without a chain helper cannot detect escrow funding, so the desktop and SDK
+/// refuse to start or advance a swap against them.
+fn require_chain_helper(info: &IndexerInfo) -> Result<(), ClientError> {
+    let ready = info
+        .capabilities
+        .as_ref()
+        .map(|capabilities| capabilities.chain_helper)
+        .unwrap_or(false);
+    if ready {
+        return Ok(());
+    }
+    Err(ClientError::InvalidInput(
+        "storefront does not advertise the chain helper required to detect escrow funding"
+            .to_string(),
+    ))
+}
+
 /// Poll/advance one swap: unseal and verify offers, detect funding, extract claim preimages,
 /// unwrap `K_master`, and query escrow maturity.
 pub fn sync_swap(
@@ -277,11 +295,7 @@ pub fn sync_swap(
     let mut offer_verified = swap.signed_offer.is_some();
     let mut funding_submitted = false;
     let mut claim_processed = false;
-    let chain_helper = info
-        .capabilities
-        .as_ref()
-        .map(|capabilities| capabilities.chain_helper)
-        .unwrap_or(false);
+    require_chain_helper(info)?;
 
     // 1. Unseal + verify the seller's per-buyer offer (ML-DSA-65 + KKW pi_wrap).
     if swap.signed_offer.is_none() {
@@ -331,10 +345,7 @@ pub fn sync_swap(
     }
 
     // 2. Detect on-chain funding and seal the funding notice to the seller.
-    if swap.escrow_tx_id.is_none()
-        && request.status == PurchaseRequestStatus::Offered
-        && chain_helper
-    {
+    if swap.escrow_tx_id.is_none() && request.status == PurchaseRequestStatus::Offered {
         if let (Some(escrow_address), Some(offer)) =
             (swap.escrow_address.clone(), swap.signed_offer.clone())
         {
@@ -454,8 +465,7 @@ pub fn sync_swap(
     }
 
     // 4. Optional maturity data for the refund timer.
-    let escrow_status = if chain_helper
-        && swap.escrow_tx_id.is_some()
+    let escrow_status = if swap.escrow_tx_id.is_some()
         && matches!(
             request.status,
             PurchaseRequestStatus::Funded | PurchaseRequestStatus::WaitingConfirm
