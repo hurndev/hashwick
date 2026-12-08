@@ -1168,3 +1168,142 @@ test('defect reports reject an escrowTxId that does not exist on-chain when a pr
     rmSync(workDir, { recursive: true, force: true });
   }
 });
+
+test('BCH broadcast treats already-known tx as success, find-anchor locates on-chain HWK1 tx, and POST /api/listings accepts anchorTxId', async () => {
+  const workDir = mkdtempSync(join(tmpdir(), 'hashwick-anchor-recovery-'));
+  const seller = await pqCrypto.generateIdentity();
+  const sellerBch = generateBchKeypair('chipnet');
+  const provider = new MockNetworkProvider();
+  provider.addUtxo(sellerBch.p2pkhAddress, {
+    txid: '11'.repeat(32),
+    vout: 0,
+    satoshis: 100_000n,
+  });
+
+  const body: ListingBody = {
+    version: 1,
+    listingId: 'recovered-anchor-listing',
+    revision: 1,
+    status: 'active',
+    creatorId: seller.creator_id,
+    creatorName: 'Recovered Seller',
+    verifiedDomain: null,
+    sellerBchPubkeyHex: sellerBch.publicKeyHex,
+    payoutAddress: sellerBch.p2pkhAddress,
+    title: 'Recovered Revision',
+    subtitle: 'Anchor recovery test',
+    description: 'Verifies already-known broadcast and on-chain anchor fallback',
+    category: 'Software',
+    formatSummary: 'ZIP',
+    contents: ['release.zip'],
+    priceSats: 2_000,
+    fulfillment: {
+      mode: 'instant',
+      typicalWaitLabel: '~5 seconds',
+      refundTimeoutBlocks: 2,
+      daemonEndpoint: null,
+    },
+    masterKeyCommitment: 'aa'.repeat(32),
+    archive: {
+      sha256: 'bb'.repeat(32),
+      sizeBytes: 128,
+      mimeType: 'application/octet-stream',
+      mirrors: [],
+    },
+    cover: null,
+    previews: [],
+    publishedAt: new Date().toISOString(),
+  };
+  const { signature_hex } = await pqCrypto.sign(
+    seller.public_key_hex,
+    seller.secret_key_hex,
+    canonicalListingBytes(body),
+  );
+  const signedListing: SignedListing = {
+    body,
+    creatorPublicKeyHex: seller.public_key_hex,
+    signatureHex: signature_hex,
+  };
+  const listingSha256 = sha256Hex(canonicalJson(signedListing));
+
+  const anchorTx = await buildAnchorTx({
+    provider,
+    sellerPrivateKey: sellerBch.privateKey,
+    sellerUtxos: await provider.getUtxos(sellerBch.p2pkhAddress),
+    changeAddress: sellerBch.p2pkhAddress,
+    anchor: {
+      creatorIdPrefixHex: seller.creator_id_prefix_hex,
+      listingSha256Hex: listingSha256,
+    },
+  }).send();
+  const broadcastTxid = anchorTx.txid;
+
+  // Wrap provider so a duplicate sendRawTransaction throws txn-already-known like Fulcrum/bitcoind
+  const dupProvider = Object.assign(Object.create(Object.getPrototypeOf(provider)), provider, {
+    sendRawTransaction: async (_txHex: string) => {
+      throw new Error('sendrawtransaction RPC error: {"code":-27,"message":"txn-already-known"}');
+    },
+  }) as MockNetworkProvider;
+
+  const indexer = await startIndexerServer({
+    dbPath: ':memory:',
+    blobDir: join(workDir, 'blobs'),
+    network: 'chipnet',
+    name: 'Anchor Recovery Indexer',
+    policy: 'free',
+    feeAddress: null,
+    minFeeSats: 0,
+    approvalRequired: false,
+    adminToken: 'test-admin',
+    provider: dupProvider,
+  });
+
+  try {
+    // 1. Duplicate broadcast returns 200 with alreadyBroadcast:true instead of 500
+    const dupRes = await fetch(`${indexer.baseUrl}/api/chain/broadcast`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ rawTxHex: anchorTx.hex }),
+    });
+    assert.equal(dupRes.status, 200);
+    const dupJson = (await dupRes.json()) as { txid: string; alreadyBroadcast?: boolean };
+    assert.equal(dupJson.txid, broadcastTxid);
+    assert.equal(dupJson.alreadyBroadcast, true);
+
+    // 2. /api/chain/find-anchor locates the broadcast HWK1 anchor via the change UTXO
+    const findRes = await fetch(`${indexer.baseUrl}/api/chain/find-anchor`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        addresses: [sellerBch.p2pkhAddress],
+        listingSha256Hex: listingSha256,
+        excludeTxids: ['11'.repeat(32)],
+      }),
+    });
+    assert.equal(findRes.status, 200);
+    const findJson = (await findRes.json()) as {
+      found: boolean;
+      txid?: string;
+      rawTxHex?: string;
+    };
+    assert.equal(findJson.found, true);
+    assert.equal(findJson.txid, broadcastTxid);
+    assert.equal(findJson.rawTxHex, anchorTx.hex);
+
+    // 3. POST /api/listings succeeds with anchorTxId alone (resolving raw tx via provider)
+    const submitRes = await fetch(`${indexer.baseUrl}/api/listings`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ signedListing, anchorTxId: broadcastTxid }),
+    });
+    assert.equal(submitRes.status, 201);
+    const submitJson = (await submitRes.json()) as {
+      listing: { listingId: string; anchorTxId: string };
+    };
+    assert.equal(submitJson.listing.listingId, 'recovered-anchor-listing');
+    assert.equal(submitJson.listing.anchorTxId, broadcastTxid);
+  } finally {
+    await indexer.close();
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});

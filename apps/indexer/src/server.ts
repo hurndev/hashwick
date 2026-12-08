@@ -1230,8 +1230,89 @@ export async function startIndexerServer(
           sendJson(res, 400, { error: 'rawTxHex required' });
           return;
         }
-        const txid = await opts.provider.sendRawTransaction(parsed.rawTxHex);
-        sendJson(res, 200, { txid });
+        const cleanRawHex = parsed.rawTxHex.trim();
+        const computedTxid = createHash('sha256')
+          .update(createHash('sha256').update(Buffer.from(cleanRawHex, 'hex')).digest())
+          .digest()
+          .reverse()
+          .toString('hex');
+        try {
+          const txid = await opts.provider.sendRawTransaction(cleanRawHex);
+          sendJson(res, 200, { txid });
+          return;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (/already (known|broadcast|have|in block chain)|txn-already-known/i.test(msg)) {
+            sendJson(res, 200, { txid: computedTxid, alreadyBroadcast: true });
+            return;
+          }
+          try {
+            const existingRaw = await opts.provider.getRawTransaction(computedTxid);
+            if (existingRaw) {
+              sendJson(res, 200, { txid: computedTxid, alreadyBroadcast: true });
+              return;
+            }
+          } catch {
+            // Transaction is not known on-chain; fall through to return the original error.
+          }
+          throw err;
+        }
+      }
+
+      if (req.method === 'POST' && path === '/api/chain/find-anchor') {
+        if (chain === 'kaspa' || !opts.provider) {
+          sendJson(res, 503, { error: 'BCH chain provider not configured on this indexer' });
+          return;
+        }
+        const raw = await readBody(req, 64 * 1024);
+        const parsed = JSON.parse(raw.toString('utf8')) as {
+          addresses?: string[];
+          listingSha256Hex?: string;
+          excludeTxids?: string[];
+        };
+        const expectedSha256 = parsed.listingSha256Hex?.trim().toLowerCase() ?? '';
+        const addresses = Array.isArray(parsed.addresses)
+          ? [...new Set(parsed.addresses.map((a) => a.trim()).filter(Boolean))].slice(0, 4)
+          : [];
+        if (!/^[0-9a-f]{64}$/.test(expectedSha256) || addresses.length === 0) {
+          sendJson(res, 400, { error: 'addresses[] and 64-char hex listingSha256Hex required' });
+          return;
+        }
+        const excluded = new Set(
+          (Array.isArray(parsed.excludeTxids) ? parsed.excludeTxids : [])
+            .map((t) => String(t).trim().toLowerCase())
+            .filter((t) => /^[0-9a-f]{64}$/.test(t)),
+        );
+        const candidateTxids: string[] = [];
+        const seen = new Set<string>();
+        for (const addr of addresses) {
+          try {
+            const utxos = await opts.provider.getUtxos(addr);
+            for (const u of utxos) {
+              const id = u.txid.trim().toLowerCase();
+              if (!excluded.has(id) && !seen.has(id)) {
+                seen.add(id);
+                candidateTxids.push(id);
+              }
+            }
+          } catch {
+            // Skip unreadable address and continue checking others
+          }
+        }
+        for (const candidateTxid of candidateTxids.slice(0, 12)) {
+          try {
+            const rawTxHex = await opts.provider.getRawTransaction(candidateTxid);
+            if (!rawTxHex) continue;
+            const decoded = parseAnchorTxHex(rawTxHex, bchNetwork);
+            if (decoded.anchors.some((a) => a.listingSha256Hex === expectedSha256)) {
+              sendJson(res, 200, { found: true, txid: candidateTxid, rawTxHex });
+              return;
+            }
+          } catch {
+            // Ignore non-anchor or unparseable transactions
+          }
+        }
+        sendJson(res, 200, { found: false });
         return;
       }
 
@@ -1760,13 +1841,23 @@ export async function startIndexerServer(
             txid = `kaspa-free-${listingSha256.slice(0, 32)}`;
           }
         } else {
-          if (!anchorTxHex) {
+          let resolvedAnchorTxHex = typeof anchorTxHex === 'string' ? anchorTxHex.trim() : '';
+          const suppliedAnchorTxId =
+            typeof body.anchorTxId === 'string' ? body.anchorTxId.trim().toLowerCase() : '';
+          if (!resolvedAnchorTxHex && /^[0-9a-f]{64}$/.test(suppliedAnchorTxId) && opts.provider) {
+            try {
+              resolvedAnchorTxHex = (await opts.provider.getRawTransaction(suppliedAnchorTxId)) ?? '';
+            } catch {
+              resolvedAnchorTxHex = '';
+            }
+          }
+          if (!resolvedAnchorTxHex) {
             sendJson(res, 400, { error: 'anchorTxHex is required' });
             return;
           }
           let parsedAnchor: ReturnType<typeof parseAnchorTxHex>;
           try {
-            parsedAnchor = parseAnchorTxHex(anchorTxHex, bchNetwork);
+            parsedAnchor = parseAnchorTxHex(resolvedAnchorTxHex, bchNetwork);
           } catch (err) {
             sendJson(res, 400, {
               error: `Invalid anchorTxHex: ${err instanceof Error ? err.message : String(err)}`,
@@ -1786,7 +1877,7 @@ export async function startIndexerServer(
           txid =
             body.anchorTxId ??
             createHash('sha256')
-              .update(createHash('sha256').update(Buffer.from(anchorTxHex, 'hex')).digest())
+              .update(createHash('sha256').update(Buffer.from(resolvedAnchorTxHex, 'hex')).digest())
               .digest()
               .reverse()
               .toString('hex');
@@ -1803,7 +1894,7 @@ export async function startIndexerServer(
             }
             if (!anchorVerified) {
               try {
-                await opts.provider.sendRawTransaction(anchorTxHex);
+                await opts.provider.sendRawTransaction(resolvedAnchorTxHex);
                 anchorVerified = true;
               } catch {
                 anchorVerified = false;

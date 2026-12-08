@@ -68,6 +68,12 @@ export interface PreparedWalletTransaction {
   inputPaths: [number, PathName, number][];
   unsignedTxHash: string;
   review: WalletTransactionReview;
+  /** Optional on-chain anchor fallback if the wallet broadcasts but the relay WebSocket drops. */
+  anchorWatch?: {
+    addresses: string[];
+    listingSha256Hex: string;
+    excludeTxids: string[];
+  };
 }
 
 /** Wallet signed successfully, but the signed transaction still needs a network retry. */
@@ -128,6 +134,50 @@ async function broadcastRawTx(rawTxHex: string): Promise<string> {
     throw new Error(data.error ?? `Transaction broadcast failed (${res.status})`);
   }
   return data.txid;
+}
+
+async function findBroadcastAnchor(watch: {
+  addresses: string[];
+  listingSha256Hex: string;
+  excludeTxids: string[];
+}): Promise<{ txid: string; rawTxHex: string } | null> {
+  try {
+    const res = await fetch(`${INDEXER_URL}/api/chain/find-anchor`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(watch),
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      found?: boolean;
+      txid?: string;
+      rawTxHex?: string;
+    };
+    if (data.found && data.txid && data.rawTxHex) {
+      return { txid: data.txid, rawTxHex: data.rawTxHex };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function isAlreadyBroadcastError(err: unknown): boolean {
+  const raw = err instanceof Error ? err.message : String(err);
+  return /already (known|broadcast|have|in block chain)|txn-already-known/i.test(raw);
+}
+
+function isUserRejectionError(err: unknown): boolean {
+  const message = (err instanceof Error ? err.message : String(err)).toLowerCase();
+  return (
+    message.includes('you rejected') ||
+    message.includes('cancelled') ||
+    message.includes('canceled') ||
+    message.includes('user rejected') ||
+    message.includes('user disapproved') ||
+    message.includes('rejected the request')
+  );
 }
 
 function friendlyWalletError(err: unknown, action: string): Error {
@@ -198,6 +248,56 @@ class BchWalletConnector {
   // WalletConnect v2 live session
   private wcClient: SignClientType | null = null;
   private wcSessionTopic: string | null = null;
+  private wcVisibilityCleanup: (() => void) | null = null;
+
+  /**
+   * Re-open the WalletConnect v2 relay WebSocket if the browser closed it while backgrounded
+   * (e.g., switching to Cashonize on mobile or another window).
+   */
+  private async ensureWcRelayerConnected(): Promise<void> {
+    const relayer = (
+      this.wcClient as unknown as {
+        core?: {
+          relayer?: {
+            connected?: boolean;
+            transportOpen?: () => Promise<void>;
+            restartTransport?: () => Promise<void>;
+          };
+        };
+      } | null
+    )?.core?.relayer;
+    if (!relayer || relayer.connected) return;
+    try {
+      if (typeof relayer.transportOpen === 'function') {
+        await relayer.transportOpen();
+        return;
+      }
+    } catch {
+      // Fall through to full transport restart
+    }
+    try {
+      if (typeof relayer.restartTransport === 'function') {
+        await relayer.restartTransport();
+      }
+    } catch {
+      // Best-effort; let the subsequent wallet request surface any real failure.
+    }
+  }
+
+  private attachWcVisibilityReconnect(): void {
+    this.wcVisibilityCleanup?.();
+    this.wcVisibilityCleanup = null;
+    if (typeof document === 'undefined') return;
+    const onVisible = () => {
+      if (document.visibilityState === 'visible' && this.wcClient && this.wcSessionTopic) {
+        void this.ensureWcRelayerConnected();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    this.wcVisibilityCleanup = () => {
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }
 
   getState(): ConnectedWalletState | null {
     return this.state;
@@ -443,16 +543,21 @@ class BchWalletConnector {
           await this.disconnectInternal();
           this.wcClient = client;
           this.wcSessionTopic = session.topic;
+          this.attachWcVisibilityReconnect();
 
           client.on('session_delete', () => {
             if (this.wcSessionTopic === session.topic) {
               this.wcSessionTopic = null;
+              this.wcVisibilityCleanup?.();
+              this.wcVisibilityCleanup = null;
               this.setState(null);
             }
           });
           client.on('session_expire', () => {
             if (this.wcSessionTopic === session.topic) {
               this.wcSessionTopic = null;
+              this.wcVisibilityCleanup?.();
+              this.wcVisibilityCleanup = null;
               this.setState(null);
             }
           });
@@ -505,6 +610,8 @@ class BchWalletConnector {
       relay?.cleanup();
     }
 
+    this.wcVisibilityCleanup?.();
+    this.wcVisibilityCleanup = null;
     if (this.wcClient && this.wcSessionTopic) {
       const client = this.wcClient;
       const topic = this.wcSessionTopic;
@@ -619,17 +726,20 @@ class BchWalletConnector {
       }
       const txid = computeTxId(hexToBin(resp.signedTransaction));
       onSigned?.();
-      // Ensure broadcast even if wallet left broadcast to dApp. A network failure is
-      // recoverable because the signed transaction is returned to the checkout UI.
+      // Ensure broadcast even if wallet left broadcast to dApp. If the wallet already
+      // broadcast it (broadcast: true), treat "already known" responses as success.
       try {
         await broadcastRawTx(resp.signedTransaction);
       } catch (err) {
-        throw walletBroadcastFailure(err, resp.signedTransaction, txid);
+        if (!isAlreadyBroadcastError(err)) {
+          throw walletBroadcastFailure(err, resp.signedTransaction, txid);
+        }
       }
       return { signedTransaction: resp.signedTransaction, txid };
     }
 
     if (this.state.protocol === 'wc2' && this.wcClient && this.wcSessionTopic) {
+      await this.ensureWcRelayerConnected();
       const chainId = this.state.network === 'mainnet' ? 'bch:bitcoincash' : 'bch:bchtest';
       const serializedParams = JSON.parse(libauthStringify(wcTx));
       let resp: {
@@ -654,12 +764,14 @@ class BchWalletConnector {
       }
       const txid = resp.signedTransactionHash || computeTxId(hexToBin(resp.signedTransaction));
       onSigned?.();
-      // WalletConnect wallets commonly return only the signed hex. Broadcast it through
-      // the stateless indexer; checkout can retry from the retained signed transaction.
+      // WalletConnect wallets with broadcast:true (like Cashonize) broadcast directly; if our
+      // fallback broadcast sees "already known / in block chain", treat it as success.
       try {
         await broadcastRawTx(resp.signedTransaction);
       } catch (err) {
-        throw walletBroadcastFailure(err, resp.signedTransaction, txid);
+        if (!isAlreadyBroadcastError(err)) {
+          throw walletBroadcastFailure(err, resp.signedTransaction, txid);
+        }
       }
       return { signedTransaction: resp.signedTransaction, txid };
     }
@@ -774,7 +886,64 @@ class BchWalletConnector {
         'Unsigned transaction changed after review and was blocked before signing. Please review again.',
       );
     }
-    return this.signAndBroadcastWcTx(prepared.wcTx, prepared.inputPaths, onSigned);
+    const anchorWatch = prepared.anchorWatch;
+    if (!anchorWatch) {
+      return this.signAndBroadcastWcTx(prepared.wcTx, prepared.inputPaths, onSigned);
+    }
+
+    // Race the wallet relay response against on-chain anchor detection so if the wallet
+    // broadcasts the HWK1 OP_RETURN tx (broadcast: true) but the WalletConnect WebSocket drops
+    // before delivering the reply, the listing/revision still completes automatically.
+    return new Promise<{ txid: string; signedTransaction: string }>((resolve, reject) => {
+      let settled = false;
+      let pollTimeout: ReturnType<typeof setTimeout> | null = null;
+
+      const finishResolve = (res: { txid: string; signedTransaction: string }) => {
+        if (settled) return;
+        settled = true;
+        if (pollTimeout) clearTimeout(pollTimeout);
+        resolve(res);
+      };
+
+      const finishReject = (err: unknown) => {
+        if (settled) return;
+        settled = true;
+        if (pollTimeout) clearTimeout(pollTimeout);
+        reject(err);
+      };
+
+      const pollChain = async () => {
+        if (settled) return;
+        const found = await findBroadcastAnchor(anchorWatch);
+        if (settled) return;
+        if (found) {
+          onSigned?.();
+          finishResolve({ signedTransaction: found.rawTxHex, txid: found.txid });
+          return;
+        }
+        pollTimeout = setTimeout(() => void pollChain(), 3_500);
+      };
+      pollTimeout = setTimeout(() => void pollChain(), 4_000);
+
+      void this.signAndBroadcastWcTx(prepared.wcTx, prepared.inputPaths, onSigned).then(
+        (res) => finishResolve(res),
+        async (err) => {
+          if (settled) return;
+          if (isUserRejectionError(err)) {
+            finishReject(err);
+            return;
+          }
+          // Before surfacing a relay/WebSocket error, check once if the tx already landed on-chain.
+          const found = await findBroadcastAnchor(anchorWatch);
+          if (found) {
+            onSigned?.();
+            finishResolve({ signedTransaction: found.rawTxHex, txid: found.txid });
+            return;
+          }
+          finishReject(err);
+        },
+      );
+    });
   }
 
   /** Retry broadcasting a wallet-signed transaction without asking the wallet to sign again. */
@@ -783,6 +952,9 @@ class BchWalletConnector {
       const txid = await broadcastRawTx(rawTxHex);
       return { txid };
     } catch (err) {
+      if (isAlreadyBroadcastError(err)) {
+        return { txid: computeTxId(hexToBin(rawTxHex.trim())) };
+      }
       throw friendlyWalletError(err, 'broadcasting the signed transaction');
     }
   }
@@ -938,7 +1110,23 @@ class BchWalletConnector {
       feeSats: verified.feeSats,
     };
 
-    return { wcTx, inputPaths, unsignedTxHash: verified.unsignedTxHash, review };
+    const watchAddresses = [
+      changeAddress,
+      ...(params.storefrontFeeAddress ? [params.storefrontFeeAddress] : []),
+    ];
+    const excludeTxids = [...new Set(utxos.map((u) => u.txid.toLowerCase()))];
+
+    return {
+      wcTx,
+      inputPaths,
+      unsignedTxHash: verified.unsignedTxHash,
+      review,
+      anchorWatch: {
+        addresses: watchAddresses,
+        listingSha256Hex: params.listingSha256Hex.toLowerCase(),
+        excludeTxids,
+      },
+    };
   }
 
   /** Seller Publish: sign & broadcast `OP_RETURN "HWK1"` anchor + storefront fee from connected BCH wallet. */
