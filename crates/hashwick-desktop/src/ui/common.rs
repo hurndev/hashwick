@@ -75,6 +75,18 @@ pub(crate) fn copy_text(text: &str) {
     }
 }
 
+/// Stop the mouse wheel from changing a value widget (e.g. a spin button).
+///
+/// A capture-phase scroll controller consumes the event before the widget's own handler, so
+/// hovering a quantity field and scrolling never silently changes the number.
+pub(crate) fn ignore_scroll(widget: &impl IsA<gtk::Widget>) {
+    let controller =
+        gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+    controller.set_propagation_phase(gtk::PropagationPhase::Capture);
+    controller.connect_scroll(|_, _, _| glib::Propagation::Stop);
+    widget.add_controller(controller);
+}
+
 /// Small restrained status pill (soft background, colored text).
 pub(crate) fn pill(text: &str, class: &str) -> gtk::Label {
     let label = gtk::Label::new(Some(text));
@@ -91,6 +103,7 @@ pub(crate) fn heading(text: &str) -> gtk::Label {
     label.set_selectable(true);
     label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
     label.set_tooltip_text(Some(text));
+    label.add_css_class("hw-heading");
     label.add_css_class("hw-strong");
     label
 }
@@ -136,10 +149,79 @@ pub(crate) fn checklist_row(parent: &gtk::Box, label_text: &str, done: bool) {
 
 /// Load the embedded Hashwick mark via `gdk-pixbuf` from an in-memory stream.
 pub(crate) fn brand_texture() -> Option<gdk::Texture> {
+    Some(gdk::Texture::for_pixbuf(&brand_pixbuf_at(512)?))
+}
+
+/// Render the embedded mark at a square pixel size.
+pub(crate) fn brand_pixbuf_at(size: i32) -> Option<gdk_pixbuf::Pixbuf> {
     let bytes = glib::Bytes::from_owned(BRAND_MARK_SVG.to_vec());
     let stream = gio::MemoryInputStream::from_bytes(&bytes);
-    let pixbuf = gdk_pixbuf::Pixbuf::from_stream(&stream, None::<&gio::Cancellable>).ok()?;
-    Some(gdk::Texture::for_pixbuf(&pixbuf))
+    gdk_pixbuf::Pixbuf::from_stream_at_scale(&stream, size, size, true, None::<&gio::Cancellable>)
+        .ok()
+}
+
+/// Icon name registered for the application window and desktop entry.
+pub(crate) const APP_ICON_NAME: &str = "hashwick";
+
+/// Install the brand mark and a matching desktop entry into the user's XDG data dirs.
+///
+/// Wayland compositors resolve a window's icon from its application ID rather than an
+/// in-process icon, so a GTK client that is not packaged cannot show the real logo
+/// otherwise. This is best effort: a read-only or unavailable data dir is ignored.
+pub(crate) fn install_desktop_integration() {
+    let Some(data_home) = dirs::data_dir() else {
+        return;
+    };
+
+    let icons_root = data_home.join("icons");
+    for size in [16, 24, 32, 48, 64, 128, 256, 512] {
+        let dir = icons_root.join(format!("hicolor/{size}x{size}/apps"));
+        let path = dir.join(format!("{APP_ICON_NAME}.png"));
+        if path.exists() {
+            continue;
+        }
+        let Some(pixbuf) = brand_pixbuf_at(size) else {
+            continue;
+        };
+        if std::fs::create_dir_all(&dir).is_err() {
+            continue;
+        }
+        let _ = pixbuf.savev(&path, "png", &[]);
+    }
+
+    let apps_dir = data_home.join("applications");
+    let entry = apps_dir.join("org.hashwick.Desktop.desktop");
+    let exec = std::env::current_exe()
+        .map(|path| path.display().to_string())
+        .unwrap_or_else(|_| "hashwick-desktop".to_string());
+    let contents = format!(
+        "[Desktop Entry]\n\
+         Type=Application\n\
+         Name=Hashwick\n\
+         Comment=Verified digital goods on Bitcoin Cash and Kaspa\n\
+         Exec=\"{exec}\"\n\
+         Icon={APP_ICON_NAME}\n\
+         Terminal=false\n\
+         Categories=Network;Finance;\n\
+         StartupWMClass=org.hashwick.Desktop\n"
+    );
+    if std::fs::read_to_string(&entry)
+        .map(|existing| existing != contents)
+        .unwrap_or(true)
+        && std::fs::create_dir_all(&apps_dir).is_ok()
+    {
+        let _ = std::fs::write(&entry, contents);
+    }
+}
+
+/// Register the installed icon with GTK so the window (and dialogs) can look it up.
+pub(crate) fn register_window_icon(display: &gdk::Display, window: &gtk::Window) {
+    if let Some(data_home) = dirs::data_dir() {
+        // Force a rescan so an icon written during this launch is visible immediately.
+        gtk::IconTheme::for_display(display).add_search_path(data_home.join("icons"));
+    }
+    window.set_icon_name(Some(APP_ICON_NAME));
+    gtk::Window::set_default_icon_name(APP_ICON_NAME);
 }
 
 /// Small crisp brand mark for the toolbar.

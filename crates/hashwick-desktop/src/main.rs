@@ -20,7 +20,7 @@ use gtk4::prelude::*;
 use hashwick_client::BuyerVault;
 
 const USAGE: &str = "\
-Hashwick Buyer - native desktop client for verified, post-quantum digital goods
+Hashwick - native desktop client for verified, post-quantum digital goods
 
 USAGE:
     hashwick-desktop [--vault <PATH>] [--storefront <URL>]
@@ -94,6 +94,7 @@ fn main() -> glib::ExitCode {
     };
 
     let app = ui::HashwickDesktop::application();
+    glib::set_application_name("Hashwick");
     app.connect_activate(move |app| {
         ui::HashwickDesktop::build(app, vault.clone(), args.storefront.clone());
     });

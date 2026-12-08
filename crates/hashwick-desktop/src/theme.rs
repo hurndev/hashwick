@@ -73,6 +73,23 @@ frame > label {{
 /* Crisp 1px flat frames. */
 frame {{ border-radius: 0; }}
 
+/* Larger inspector heading. */
+.hw-heading {{
+    font-size: 11pt;
+    font-weight: 700;
+}}
+
+/* Right-hand listing inspector: darker, slightly larger reading text. */
+.hw-inspector {{
+    color: #24203A;
+    font-size: 10.5pt;
+    padding-top: 4px;
+}}
+.hw-inspector .hw-hint {{ color: #4A4562; }}
+.hw-inspector .hw-kv-key {{ color: #4A4562; font-weight: 600; }}
+/* Keep group-box titles at their native size: larger frame labels clip in GTK. */
+.hw-inspector frame > label {{ font-size: 1.0em; }}
+
 /* Dense key/value rows. */
 .hw-kv-key {{ color: @hw_muted; }}
 .hw-hint {{ color: @hw_muted; font-size: 1.0em; }}

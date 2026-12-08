@@ -13,10 +13,9 @@ use hashwick_client::{
     download_and_decrypt_listing, execute_refund, start_purchase, sync_swap, verify_random_samples,
     BuyerVault, ClientError, DecryptedOutput, FulfillmentMode, HashwickSwapBackup, IndexerInfo,
     ListListingsQuery, PinnedCreator, PurchaseRequestRecord, RandomSamplesResponse,
-    RefundExecutionResult, StartPurchaseOptions, StorefrontClient, SubmitFundingPayload,
-    SwapSyncUpdate, VerifiedListing, VerifiedListingsPage, VerifiedRandomSamples,
+    RefundExecutionResult, StartPurchaseOptions, StorefrontClient, SwapSyncUpdate, VerifiedListing,
+    VerifiedListingsPage, VerifiedRandomSamples,
 };
-use hashwick_protocol::HealthStatus;
 
 /// Shared, thread-safe handle to the buyer vault.
 pub type VaultHandle = Arc<Mutex<BuyerVault>>;
@@ -24,13 +23,12 @@ pub type VaultHandle = Arc<Mutex<BuyerVault>>;
 /// Typed messages sent from a background worker to the UI thread.
 #[derive(Debug, Clone)]
 pub enum WorkerEvent {
-    /// Storefront discovery succeeded; `health` is `None` when `/api/health` is unavailable
-    /// (pre-v1 storefronts do not expose it).
+    /// Storefront discovery succeeded. Only Hashwick API v1 storefronts with a ready chain
+    /// helper can connect, so `chain_helper_ready` is always true after a successful connect.
     Connected {
         url: String,
         info: IndexerInfo,
         api_version: Option<u32>,
-        health: Option<HealthStatus>,
         chain_helper_ready: bool,
     },
     ListingsLoaded(VerifiedListingsPage),
@@ -44,12 +42,6 @@ pub enum WorkerEvent {
     SwapCancelled {
         request_id: String,
         record: PurchaseRequestRecord,
-    },
-    /// Manually submitted escrow funding (pre-v1 storefronts without the chain helper).
-    ManualFundingSubmitted {
-        request_id: String,
-        record: PurchaseRequestRecord,
-        updated_swap: HashwickSwapBackup,
     },
     FilesDecrypted {
         request_id: Option<String>,
@@ -174,8 +166,9 @@ fn vault_error(message: impl Into<String>) -> ClientError {
 
 /// Connect to a storefront: fetch discovery info, health, then the first catalog page.
 ///
-/// Pre-v1 storefronts expose neither `/api/health` nor `capabilities`; chain-helper readiness
-/// then falls back to probing `GET /api/chain/status` directly.
+/// Only Hashwick API v1 storefronts with an advertised chain helper are accepted. The desktop
+/// relies on the chain helper to auto-detect escrow funding, so legacy (pre-v1) storefronts are
+/// rejected with an actionable message instead of falling back to manual entry.
 pub fn connect(job: &JobContext, raw_url: &str, query: ListListingsQuery) {
     let client = match StorefrontClient::new(raw_url) {
         Ok(client) => client,
@@ -185,19 +178,28 @@ pub fn connect(job: &JobContext, raw_url: &str, query: ListListingsQuery) {
         Ok(value) => value,
         Err(error) => return report(job, "Connect", error),
     };
+    if let Err(message) = crate::model::require_api_v1(&info, api_version) {
+        return report(job, "Connect", ClientError::InvalidInput(message));
+    }
     let health = client.fetch_health().ok();
-    let chain_helper_ready = info
-        .capabilities
-        .as_ref()
-        .map(|capabilities| capabilities.chain_helper)
-        .or_else(|| health.as_ref().map(|h| h.chain_provider_ready))
-        .unwrap_or_else(|| client.chain_status().is_ok());
+    if let Some(health) = health.as_ref() {
+        if !health.chain_provider_ready {
+            return report(
+                job,
+                "Connect",
+                ClientError::InvalidInput(
+                    "The storefront's chain helper is not ready. Try again once its chain \
+                     provider is connected."
+                        .to_string(),
+                ),
+            );
+        }
+    }
     job.emit(WorkerEvent::Connected {
         url: client.base_url().to_string(),
         info,
         api_version,
-        health,
-        chain_helper_ready,
+        chain_helper_ready: true,
     });
 
     match client.list_listings(&query) {
@@ -444,101 +446,6 @@ pub fn cancel_request_job(job: &JobContext, vault: &VaultHandle, raw_url: &str, 
         }),
         Err(error) => report(job, "Cancel request", error),
     }
-}
-
-/// Submit escrow funding manually with a txid/vout the buyer observed in their wallet.
-///
-/// This exists for storefronts that do not advertise the chain helper capability (pre-v1
-/// deployments), where `sync_swap` cannot auto-detect the escrow UTXO. The payload uses the
-/// legacy plaintext escrow fields exactly like the SDK's own funding path.
-pub fn manual_funding_job(
-    job: &JobContext,
-    vault: &VaultHandle,
-    raw_url: &str,
-    request_id: &str,
-    txid: &str,
-    vout: u32,
-) {
-    let client = match StorefrontClient::new(raw_url) {
-        Ok(client) => client,
-        Err(error) => return report(job, "Submit funding", error),
-    };
-    let (record, updated_swap) = {
-        let mut guard = lock_vault(vault);
-        let swap = match guard.get_swap(request_id).cloned() {
-            Some(swap) => swap,
-            None => {
-                return report(
-                    job,
-                    "Submit funding",
-                    vault_error(format!("no swap backup found for request '{request_id}'")),
-                )
-            }
-        };
-        let offer = match swap.signed_offer.clone() {
-            Some(offer) => offer,
-            None => {
-                return report(
-                    job,
-                    "Submit funding",
-                    ClientError::InvalidInput(
-                        "cannot submit funding before the seller offer is verified".to_string(),
-                    ),
-                )
-            }
-        };
-        let escrow_address = match swap.escrow_address.clone() {
-            Some(address) => address,
-            None => {
-                return report(
-                    job,
-                    "Submit funding",
-                    ClientError::InvalidInput("swap has no escrow address".to_string()),
-                )
-            }
-        };
-        let payload = SubmitFundingPayload {
-            escrow_address: Some(escrow_address),
-            escrow_tx_id: Some(txid.to_string()),
-            escrow_vout: Some(vout),
-            buyer_pubkey_hex: Some(swap.buyer_escrow_pubkey_hex.clone()),
-            hash_lock_hex: Some(offer.body.hash_lock_hex.clone()),
-            amount_sats: swap.amount_sats.or(Some(offer.body.price_sats)),
-            refund_timeout_blocks: swap
-                .refund_timeout_blocks
-                .unwrap_or(offer.body.refund_timeout_blocks),
-            cancel_token: swap.cancel_token_hex.clone(),
-            ..SubmitFundingPayload::default()
-        };
-        let record = match client.submit_funding(request_id, &payload) {
-            Ok(record) => record,
-            Err(error) => return report(job, "Submit funding", error),
-        };
-        if let Some(stored) = guard.get_swap_mut(request_id) {
-            stored.escrow_tx_id = Some(txid.to_string());
-            stored.escrow_vout = Some(vout);
-            stored.updated_at = chrono::Utc::now().to_rfc3339();
-        }
-        if let Err(error) = guard.save() {
-            return report(job, "Submit funding", error);
-        }
-        let updated_swap = match guard.get_swap(request_id).cloned() {
-            Some(swap) => swap,
-            None => {
-                return report(
-                    job,
-                    "Submit funding",
-                    vault_error(format!("swap {request_id} disappeared from the vault")),
-                )
-            }
-        };
-        (record, updated_swap)
-    };
-    job.emit(WorkerEvent::ManualFundingSubmitted {
-        request_id: request_id.to_string(),
-        record,
-        updated_swap,
-    });
 }
 
 pub fn decrypt_job(

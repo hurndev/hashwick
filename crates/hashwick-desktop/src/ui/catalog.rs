@@ -72,7 +72,18 @@ impl Shell {
         // Edge-to-edge split: dense table left, structured inspector right.
         let paned = gtk4::Paned::new(gtk4::Orientation::Horizontal);
         paned.set_vexpand(true);
-        paned.set_position(620);
+        // Start with the table only slightly wider than it needs to be, so the inspector
+        // gets the rest of the window. Measured once, after the paned is realized.
+        let sized = std::rc::Rc::new(std::cell::Cell::new(false));
+        paned.connect_realize(move |paned| {
+            if sized.replace(true) {
+                return;
+            }
+            if let Some(child) = paned.start_child() {
+                let (minimum, _, _, _) = child.measure(gtk4::Orientation::Horizontal, -1);
+                paned.set_position(minimum + 24);
+            }
+        });
         // Never let either pane collapse: GtkPaned measures its position from the start
         // child, so if the inspector is crushed to zero width at narrow window sizes it
         // cannot grow back when the window is widened again.
@@ -126,11 +137,12 @@ impl Shell {
         ));
         paned.set_start_child(Some(&view));
 
-        let scrolled = gtk4::ScrolledWindow::new();
+        let scrolled = &self.w.catalog_scroll;
         scrolled.set_policy(
             gtk4::PolicyType::Automatic,
             gtk4::PolicyType::Automatic,
         );
+        self.w.catalog_inspector.add_css_class("hw-inspector");
         self.w.catalog_inspector.set_margin_top(8);
         self.w.catalog_inspector.set_margin_bottom(8);
         self.w.catalog_inspector.set_margin_start(8);
@@ -138,7 +150,7 @@ impl Shell {
         scrolled.set_child(Some(&self.w.catalog_inspector));
         scrolled.set_size_request(430, -1);
         scrolled.set_hexpand(false);
-        paned.set_end_child(Some(&scrolled));
+        paned.set_end_child(Some(scrolled));
         page.append(&paned);
 
         // Pagination bar.
@@ -259,6 +271,7 @@ impl Shell {
             state.catalog.inspected = VerifiedListingSlot::default();
         }
         self.rebuild_catalog_inspector();
+        self.w.catalog_scroll.vadjustment().set_value(0.0);
         self.inspect_listing(&listing_id);
     }
 
@@ -304,6 +317,10 @@ impl Shell {
 
     pub(crate) fn rebuild_catalog_inspector(&self) {
         let container = &self.w.catalog_inspector;
+        // Re-measure after CSS font changes; otherwise GTK can keep the first, too-short
+        // label height and clip the top of the heading until the window is resized.
+        self.w.catalog_scroll.queue_resize();
+        self.w.catalog_inspector.queue_resize();
         common::clear_box(container);
 
         let slot = {
@@ -590,11 +607,24 @@ impl Shell {
         let mode_strings: Vec<String> =
             modes.iter().map(|mode| model::mode_label(*mode).to_string()).collect();
         let mode_drop = mode_dropdown(&mode_strings);
-        let saved_mode = self.state.borrow().catalog.mode;
-        let selected_mode = modes
-            .iter()
-            .position(|mode| *mode == saved_mode)
-            .unwrap_or_else(|| modes.len() - 1);
+        // Instant is the default whenever the seller is online; manual stays available
+        // as an explicit choice, and is the only mode when the seller is offline.
+        let selected_mode = if listing.seller_online {
+            0
+        } else {
+            let saved_mode = self.state.borrow().catalog.mode;
+            modes
+                .iter()
+                .position(|mode| *mode == saved_mode)
+                .unwrap_or(0)
+        };
+        {
+            let mut state = self.state.borrow_mut();
+            state.catalog.mode = modes
+                .get(selected_mode)
+                .copied()
+                .unwrap_or(FulfillmentMode::Manual);
+        }
         mode_drop.set_selected(selected_mode as u32);
         let mode_shell = self.clone();
         let mode_models = modes.clone();
@@ -605,11 +635,6 @@ impl Shell {
             }
         });
         form.append(&mode_drop);
-        if !listing.seller_online {
-            let offline = gtk4::Label::new(Some("seller offline, manual claims"));
-            offline.add_css_class("hw-hint");
-            form.append(&offline);
-        }
 
         let quantity_label = gtk4::Label::new(Some("Quantity"));
         quantity_label.add_css_class("hw-kv-key");
@@ -621,6 +646,7 @@ impl Shell {
         );
         let saved_quantity = self.state.borrow().catalog.quantity;
         quantity.set_value(f64::from(saved_quantity));
+        common::ignore_scroll(&quantity);
         let quantity_shell = self.clone();
         quantity.connect_value_changed(move |spin| {
             quantity_shell.state.borrow_mut().catalog.quantity =
@@ -760,6 +786,21 @@ impl Shell {
             "The escrow address, buyer keys and cancel token are generated locally and the \
              swap backup is written to your vault immediately.",
         ));
+    }
+
+    /// Rebuild the inspector without losing the reader's scroll position.
+    ///
+    /// Background updates (sample fetch/verification, pin changes) must not yank the pane back
+    /// to the top. Selecting a different listing still rebuilds with a fresh scroll position.
+    pub(crate) fn rebuild_catalog_inspector_keep_scroll(&self) {
+        let adjustment = self.w.catalog_scroll.vadjustment();
+        let value = adjustment.value();
+        // Snap tiny offsets to the top so the first line is never partially clipped.
+        let restore = if value < 12.0 { 0.0 } else { value };
+        self.rebuild_catalog_inspector();
+        gtk4::glib::idle_add_local_once(move || {
+            adjustment.set_value(restore);
+        });
     }
 
     /// Native folder picker + free-release download worker.

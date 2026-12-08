@@ -1,7 +1,7 @@
 //! Swaps tab: dense swap table (Listing, Chain, Status, Amount, Updated) on the left and the
-//! full swap cockpit inspector on the right: Swap & Funding (QR, payment URI, manual funding),
-//! Settlement & Decryption (local verification checklist, K_master reveal, download), Refund
-//! and Backup sections.
+//! full swap cockpit inspector on the right: Swap & Funding (QR + payment URI with automatic
+//! chain-helper detection), Settlement & Decryption (local verification checklist, K_master
+//! reveal, download), Refund and Backup sections.
 
 use std::path::PathBuf;
 
@@ -251,22 +251,9 @@ impl Shell {
         common::kv_row(&identity, "Listing ID", &swap.listing_id, true, true);
         container.append(&identity);
 
-        // Controls: auto-poll and manual sync.
+        // Controls: status refreshes automatically; this is only for an immediate re-check.
         let controls = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
-        let auto_poll = gtk4::CheckButton::with_label("Auto-poll (5s)");
-        auto_poll.set_active(cockpit.auto_poll);
-        let poll_shell = self.clone();
-        let poll_request = swap.request_id.clone();
-        auto_poll.connect_toggled(move |check| {
-            if let Some(cockpit) = poll_shell.state.borrow_mut().selected_swap.as_mut() {
-                if cockpit.swap.request_id == poll_request {
-                    cockpit.auto_poll = check.is_active();
-                }
-            }
-        });
-        controls.append(&auto_poll);
-
-        let sync_button = gtk4::Button::with_label("Sync Status");
+        let sync_button = gtk4::Button::with_label("Refresh Status");
         let sync_shell = self.clone();
         let sync_request = swap.request_id.clone();
         sync_button.connect_clicked(move |_| {
@@ -274,9 +261,13 @@ impl Shell {
         });
         controls.append(&sync_button);
         if cockpit.syncing {
-            let syncing = gtk4::Label::new(Some("syncing..."));
+            let syncing = gtk4::Label::new(Some("checking..."));
             syncing.add_css_class("hw-hint");
             controls.append(&syncing);
+        } else {
+            controls.append(&common::hint(
+                "Updates automatically every 5 seconds until the swap completes.",
+            ));
         }
         container.append(&controls);
 
@@ -342,98 +333,16 @@ impl Shell {
                     outpoint.set_hexpand(true);
                     funded.append(&outpoint);
                     funding.append(&funded);
+                    funding.append(&common::hint(
+                        "Payment detected automatically. Waiting for the seller claim; the \
+                         escrow is released only when the secret hashes to the offer's hash lock.",
+                    ));
                 } else {
                     funding.append(&common::hint(
-                        "Escrow not detected as funded yet. If the storefront is pre-v1 (no chain \
-                         helper), submit the funding transaction manually below.",
+                        "Pay the exact amount from your wallet. The storefront's chain helper \
+                         detects the escrow payment and submits the sealed funding notice \
+                         automatically, usually within a few seconds of the first confirmation.",
                     ));
-                    let manual = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-                    let txid_entry = gtk4::Entry::new();
-                    txid_entry.set_hexpand(true);
-                    txid_entry.add_css_class("monospace");
-                    txid_entry.set_placeholder_text(Some("Funding txid"));
-                    txid_entry.set_text(&cockpit.manual_txid);
-                    let txid_shell = self.clone();
-                    let txid_request = swap.request_id.clone();
-                    txid_entry
-                        .buffer()
-                        .connect_text_notify(move |buffer| {
-                            if let Some(cockpit) =
-                                txid_shell.state.borrow_mut().selected_swap.as_mut()
-                            {
-                                if cockpit.swap.request_id == txid_request {
-                                    cockpit.manual_txid = buffer.text().to_string();
-                                }
-                            }
-                        });
-                    manual.append(&txid_entry);
-                    let vout_spin = gtk4::SpinButton::new(
-                        Some(&gtk4::Adjustment::new(0.0, 0.0, 4_294_967_295.0, 1.0, 0.0, 0.0)),
-                        1.0,
-                        0,
-                    );
-                    vout_spin.set_value(f64::from(cockpit.manual_vout));
-                    let vout_shell = self.clone();
-                    let vout_request = swap.request_id.clone();
-                    vout_spin.connect_value_changed(move |spin| {
-                        if let Some(cockpit) =
-                            vout_shell.state.borrow_mut().selected_swap.as_mut()
-                        {
-                            if cockpit.swap.request_id == vout_request {
-                                cockpit.manual_vout = spin.value() as u32;
-                            }
-                        }
-                    });
-                    manual.append(&vout_spin);
-                    let submit = gtk4::Button::with_label("Submit Funding");
-                    let submit_shell = self.clone();
-                    let submit_request = swap.request_id.clone();
-                    let submit_storefront = swap.storefront_url.clone();
-                    submit.connect_clicked(move |_| {
-                        let manual = {
-                            let state = submit_shell.state.borrow();
-                            state
-                                .selected_swap
-                                .as_ref()
-                                .map(|cockpit| {
-                                    (
-                                        cockpit.manual_txid.clone(),
-                                        cockpit.manual_vout,
-                                    )
-                                })
-                        };
-                        let Some((txid, vout)) = manual else {
-                            return;
-                        };
-                        match model::parse_funding_entry(&txid, &vout.to_string()) {
-                            Ok((txid, vout)) => {
-                                let storefront = submit_storefront.clone();
-                                let request_id = submit_request.clone();
-                                submit_shell.set_status(
-                                    StatusKind::Normal,
-                                    format!("Submitting funding notice for {request_id}..."),
-                                );
-                                submit_shell.dispatch(
-                                    format!("Submit funding {request_id}"),
-                                    move |job, vault| {
-                                        worker::manual_funding_job(
-                                            job,
-                                            vault,
-                                            &storefront,
-                                            &request_id,
-                                            &txid,
-                                            vout,
-                                        );
-                                    },
-                                );
-                            }
-                            Err(error) => {
-                                submit_shell.set_status(StatusKind::Bad, error);
-                            }
-                        }
-                    });
-                    manual.append(&submit);
-                    funding.append(&manual);
 
                     let cancel = gtk4::Button::with_label("Cancel Request");
                     let cancel_shell = self.clone();
@@ -454,8 +363,8 @@ impl Shell {
             }
         } else {
             funding.append(&common::hint(
-                "Waiting for the seller's sealed offer (ML-KEM-768). Keep this swap open; it \
-                 auto-polls every 5 seconds.",
+                "Waiting for the seller's sealed offer (ML-KEM-768). This panel updates \
+                 automatically every 5 seconds.",
             ));
         }
 
@@ -739,7 +648,7 @@ fn render_escrow_status(
 ) {
     let Some(status) = escrow_status else {
         parent.append(&common::hint(
-            "Maturity data unavailable. Press Sync Status with a chain helper enabled.",
+            "Maturity data unavailable. Press Refresh Status to retry.",
         ));
         return;
     };

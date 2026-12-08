@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use hashwick_client::{
-    FulfillmentMode, HashwickChain, HashwickSwapBackup, PinCheckResult, PinnedCreator,
+    FulfillmentMode, HashwickChain, HashwickSwapBackup, IndexerInfo, PinCheckResult, PinnedCreator,
     VerifiedListing,
 };
 
@@ -258,20 +258,35 @@ pub fn pretty_signed_transaction(raw: &str) -> String {
     }
 }
 
-/// Parse a manual funding txid/vout entry pair: trim, reject empty txids or non-numeric vouts.
-pub fn parse_funding_entry(txid: &str, vout: &str) -> Result<(String, u32), String> {
-    let txid = txid.trim();
-    if txid.is_empty() {
-        return Err("funding transaction id cannot be empty".to_string());
+/// Reject storefronts that cannot support the current desktop workflow.
+///
+/// The desktop always detects escrow funding through the storefront's chain helper, so API v1
+/// plus the `chainHelper` capability are hard requirements. Legacy (pre-v1) storefronts are not
+/// supported.
+pub fn require_api_v1(info: &IndexerInfo, api_version: Option<u32>) -> Result<(), String> {
+    let version = api_version.or(info.api_version).unwrap_or(0);
+    if version < 1 {
+        return Err(
+            "This storefront does not expose Hashwick API v1. Update it to a current Hashwick \
+             storefront."
+                .to_string(),
+        );
     }
-    let vout = vout.trim();
-    if vout.is_empty() {
-        return Err("funding output index cannot be empty".to_string());
+    let Some(capabilities) = info.capabilities.as_ref() else {
+        return Err(
+            "This storefront does not advertise Hashwick API v1 capabilities. Update it to a \
+             current Hashwick storefront."
+                .to_string(),
+        );
+    };
+    if !capabilities.chain_helper {
+        return Err(
+            "This storefront does not provide the chain helper required to detect escrow \
+             funding. Update it to a current Hashwick storefront."
+                .to_string(),
+        );
     }
-    let index: u32 = vout
-        .parse()
-        .map_err(|_| format!("funding output index '{vout}' is not a number"))?;
-    Ok((txid.to_string(), index))
+    Ok(())
 }
 
 #[cfg(test)]
@@ -470,15 +485,43 @@ mod tests {
     }
 
     #[test]
-    fn parses_manual_funding_entries() {
-        assert_eq!(
-            parse_funding_entry("  ab12  ", "3").expect("valid"),
-            ("ab12".to_string(), 3)
-        );
-        assert!(parse_funding_entry("", "0").is_err());
-        assert!(parse_funding_entry("ab12", "").is_err());
-        assert!(parse_funding_entry("ab12", "x").is_err());
-        assert!(parse_funding_entry("ab12", "-1").is_err());
+    fn requires_api_v1_and_chain_helper() {
+        use hashwick_protocol::{IndexerCapabilities, IndexerPolicy};
+
+        fn info(capabilities: Option<IndexerCapabilities>, api_version: Option<u32>) -> IndexerInfo {
+            IndexerInfo {
+                name: "Test Storefront".to_string(),
+                chain: Some(HashwickChain::Bch),
+                network: HashwickNetwork::Chipnet,
+                policy: IndexerPolicy::Free,
+                fee_address: None,
+                min_fee_sats: 0,
+                sales_cut_percent: 0,
+                approval_required: false,
+                non_refundable_if_moderated: false,
+                max_upload_bytes: 1024,
+                moderator_kem_pubkey_hex: None,
+                api_version,
+                protocol_version: Some("1.2".to_string()),
+                capabilities,
+                chain_defaults: None,
+            }
+        }
+
+        fn capabilities(chain_helper: bool) -> IndexerCapabilities {
+            IndexerCapabilities {
+                chain_helper,
+                sse: true,
+                random_sampling: true,
+                pagination: true,
+                swap_export_format: "hashwick.swap.v1".to_string(),
+            }
+        }
+
+        assert!(require_api_v1(&info(None, None), None).is_err());
+        assert!(require_api_v1(&info(Some(capabilities(true)), None), None).is_err());
+        assert!(require_api_v1(&info(Some(capabilities(false)), Some(1)), Some(1)).is_err());
+        assert!(require_api_v1(&info(Some(capabilities(true)), Some(1)), Some(1)).is_ok());
     }
 
     #[test]

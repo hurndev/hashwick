@@ -176,7 +176,7 @@ fn render_diagnostics(parent: &gtk4::Box, connection: &Connection) {
             parts.push(&capabilities.swap_export_format);
             parts.join(", ")
         }
-        None => "Legacy (pre-v1): no capabilities advertised".to_string(),
+        None => "API v1 required: capabilities not advertised".to_string(),
     };
     common::kv_row(parent, "Capabilities", &capabilities, false, false);
     common::kv_row(

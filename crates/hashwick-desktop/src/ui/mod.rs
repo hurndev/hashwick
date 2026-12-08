@@ -29,7 +29,7 @@ use hashwick_client::{
     RefundExecutionResult, SwapSyncUpdate, VerifiedListing, VerifiedListingsPage,
     VerifiedRandomSamples,
 };
-use hashwick_protocol::{AnchorBlockInfo, HealthStatus, ListingStatus};
+use hashwick_protocol::{AnchorBlockInfo, ListingStatus};
 
 use crate::model;
 use crate::rows::{CatalogRow, SwapRow};
@@ -37,7 +37,7 @@ use crate::theme;
 use crate::worker::{self, VaultHandle, WorkerEvent, WorkerMessage};
 
 /// Application / window title.
-const APP_TITLE: &str = "Hashwick Buyer";
+const APP_TITLE: &str = "Hashwick";
 /// Application ID used for GTK app registration and desktop integration.
 const APP_ID: &str = "org.hashwick.Desktop";
 
@@ -71,7 +71,6 @@ pub(crate) struct Connection {
     pub url: String,
     pub info: IndexerInfo,
     pub api_version: Option<u32>,
-    pub health: Option<HealthStatus>,
     pub chain_helper_ready: bool,
 }
 
@@ -79,17 +78,12 @@ impl Connection {
     pub fn api_version_label(&self) -> String {
         match self.api_version.or(self.info.api_version) {
             Some(v) => format!("API v{v}"),
-            None => "Legacy (pre-v1)".to_string(),
+            None => "API v1 required".to_string(),
         }
     }
 
     pub fn chain_helper_ready(&self) -> bool {
         self.chain_helper_ready
-            || self
-                .health
-                .as_ref()
-                .map(|health| health.chain_provider_ready)
-                .unwrap_or(false)
     }
 
     pub fn chain(&self) -> HashwickChain {
@@ -175,7 +169,7 @@ impl Default for CatalogUi {
             pwyw: String::new(),
             change_address: String::new(),
             quantity: 1,
-            mode: FulfillmentMode::Manual,
+            mode: FulfillmentMode::Instant,
             samples: None,
         }
     }
@@ -198,12 +192,9 @@ pub(crate) struct SwapCockpit {
     pub outputs: Vec<DecryptedOutput>,
     pub refund: Option<RefundExecutionResult>,
     pub syncing: bool,
-    pub auto_poll: bool,
     pub last_poll: Instant,
     pub revision: u64,
     pub refund_address: String,
-    pub manual_txid: String,
-    pub manual_vout: u32,
 }
 
 impl SwapCockpit {
@@ -216,12 +207,9 @@ impl SwapCockpit {
             outputs: Vec::new(),
             refund: None,
             syncing: false,
-            auto_poll: true,
             last_poll: Instant::now(),
             revision: 0,
             refund_address: String::new(),
-            manual_txid: String::new(),
-            manual_vout: 0,
         }
     }
 
@@ -287,6 +275,7 @@ pub(crate) struct Widgets {
     pub catalog_category: gtk4::DropDown,
     pub catalog_sort: gtk4::DropDown,
     pub catalog_page_info: gtk4::Label,
+    pub catalog_scroll: gtk4::ScrolledWindow,
     pub catalog_inspector: gtk4::Box,
     pub swaps_store: gio::ListStore,
     pub swaps_selection: gtk4::SingleSelection,
@@ -329,6 +318,8 @@ impl HashwickDesktop {
 
         let window = gtk4::ApplicationWindow::new(app);
         window.set_title(Some(APP_TITLE));
+        common::install_desktop_integration();
+        common::register_window_icon(&display, window.upcast_ref());
         window.set_default_size(1280, 840);
         // Sane floor: both split panes keep their children's minimums, so the window
         // itself must stay wide enough for the table plus the inspector to be usable.
@@ -368,6 +359,7 @@ impl HashwickDesktop {
             ]),
             catalog_sort: catalog_dropdown(&["Default", "Newest", "Price Asc", "Price Desc"]),
             catalog_page_info: gtk4::Label::new(None),
+            catalog_scroll: gtk4::ScrolledWindow::new(),
             catalog_inspector: gtk4::Box::new(gtk4::Orientation::Vertical, 10),
             swaps_store,
             swaps_selection,
@@ -523,7 +515,7 @@ fn build_toolbar(shell: &Shell) -> gtk4::Widget {
 
     bar.append(&common::brand_image(18));
 
-    let brand = gtk4::Label::new(Some("HASHWICK BUYER"));
+    let brand = gtk4::Label::new(Some("Hashwick"));
     brand.add_css_class("hw-brand");
     brand.set_valign(gtk4::Align::Center);
     bar.append(&brand);
@@ -542,20 +534,47 @@ fn build_toolbar(shell: &Shell) -> gtk4::Widget {
     });
     bar.append(url_entry);
 
+    let connect_button = gtk4::Button::with_label("Connect");
+    connect_button.set_valign(gtk4::Align::Center);
+    let connect_shell = shell.clone();
+    let connect_text = url_entry.buffer().clone();
+    connect_button.connect_clicked(move |_| {
+        let url = connect_text.text().to_string();
+        connect_shell.connect_storefront(&url);
+    });
+    bar.append(&connect_button);
+
+    // Known storefronts: pick one to fill the URL bar, then press Connect.
+    let presets = gtk4::MenuButton::new();
+    presets.set_label("Storefronts");
+    presets.set_valign(gtk4::Align::Center);
+    presets.set_tooltip_text(Some("Fill in a known storefront URL"));
+    let popover = gtk4::Popover::new();
+    let list = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+    list.set_margin_top(6);
+    list.set_margin_bottom(6);
+    list.set_margin_start(6);
+    list.set_margin_end(6);
     for (label, url) in [
-        ("BCH", "https://hashwick.org"),
-        ("KAS", "https://kas.hashwick.org"),
+        ("hashwick.org (BCH)", "https://hashwick.org"),
+        ("kas.hashwick.org (Kaspa)", "https://kas.hashwick.org"),
     ] {
-        let button = gtk4::Button::with_label(label);
-        button.set_valign(gtk4::Align::Center);
-        let quick_shell = shell.clone();
-        let quick_url = url.to_string();
-        button.connect_clicked(move |_| {
-            quick_shell.w.url_entry.set_text(&quick_url);
-            quick_shell.connect_storefront(&quick_url);
+        let item = gtk4::Button::with_label(label);
+        item.add_css_class("flat");
+        item.set_halign(gtk4::Align::Fill);
+        let entry = url_entry.clone();
+        let popover_clone = popover.clone();
+        let preset_url = url.to_string();
+        item.connect_clicked(move |_| {
+            entry.set_text(&preset_url);
+            entry.grab_focus();
+            popover_clone.popdown();
         });
-        bar.append(&button);
+        list.append(&item);
     }
+    popover.set_child(Some(&list));
+    presets.set_popover(Some(&popover));
+    bar.append(&presets);
 
     bar.upcast::<gtk4::Widget>()
 }
@@ -735,6 +754,7 @@ impl Shell {
         let query = self.list_query();
         {
             let mut state = self.state.borrow_mut();
+            state.connection = None;
             state.catalog.offset = 0;
             state.catalog.page = None;
             state.catalog.selected_listing = None;
@@ -819,7 +839,7 @@ impl Shell {
                 }
             }
         }
-        self.rebuild_catalog_inspector();
+        self.rebuild_catalog_inspector_keep_scroll();
         let url = connection.url;
         let id = listing_id.to_string();
         self.set_status(
@@ -1117,8 +1137,7 @@ fn drain(shell: &Shell, rx: &Receiver<WorkerMessage>) -> glib::ControlFlow {
             .selected_swap
             .as_mut()
             .filter(|cockpit| {
-                cockpit.auto_poll
-                    && !cockpit.syncing
+                !cockpit.syncing
                     && !cockpit.is_terminal()
                     && cockpit.last_poll.elapsed() >= Duration::from_secs(5)
             })
@@ -1165,7 +1184,7 @@ fn drain(shell: &Shell, rx: &Receiver<WorkerMessage>) -> glib::ControlFlow {
         shell.rebuild_catalog_table();
     }
     if flags.catalog_inspector {
-        shell.rebuild_catalog_inspector();
+        shell.rebuild_catalog_inspector_keep_scroll();
     }
     if flags.swap_inspector {
         shell.rebuild_swap_inspector();
@@ -1186,7 +1205,6 @@ fn handle_event(shell: &Shell, event: WorkerEvent, flags: &mut RebuildFlags) {
             url,
             info,
             api_version,
-            health,
             chain_helper_ready,
         } => {
             let name = info.name.clone();
@@ -1196,7 +1214,6 @@ fn handle_event(shell: &Shell, event: WorkerEvent, flags: &mut RebuildFlags) {
                     url: url.clone(),
                     info,
                     api_version,
-                    health,
                     chain_helper_ready,
                 });
                 state
@@ -1309,6 +1326,7 @@ fn handle_event(shell: &Shell, event: WorkerEvent, flags: &mut RebuildFlags) {
             updated_swap,
         } => {
             let unlocked = update.unlocked();
+            let funding_submitted = update.funding_submitted;
             {
                 let mut state = shell.state.borrow_mut();
                 if let Some(cockpit) = state.selected_swap.as_mut() {
@@ -1328,6 +1346,13 @@ fn handle_event(shell: &Shell, event: WorkerEvent, flags: &mut RebuildFlags) {
                     StatusKind::Ok,
                     format!("Swap {request_id} unlocked: K_master verified against h_master"),
                 );
+            } else if funding_submitted {
+                shell.set_status(
+                    StatusKind::Ok,
+                    format!(
+                        "Escrow funding detected for {request_id}; waiting for the seller claim"
+                    ),
+                );
             }
         }
         WorkerEvent::SwapCancelled { request_id, record } => {
@@ -1344,27 +1369,6 @@ fn handle_event(shell: &Shell, event: WorkerEvent, flags: &mut RebuildFlags) {
             shell.set_status(
                 StatusKind::Warn,
                 format!("Request {request_id} cancelled (status {:?})", record.status),
-            );
-        }
-        WorkerEvent::ManualFundingSubmitted {
-            request_id,
-            record,
-            updated_swap,
-        } => {
-            {
-                let mut state = shell.state.borrow_mut();
-                if let Some(cockpit) = state.selected_swap.as_mut() {
-                    if cockpit.swap.request_id == request_id {
-                        cockpit.swap = updated_swap;
-                        cockpit.revision += 1;
-                    }
-                }
-                state.snapshot_dirty = true;
-            }
-            flags.swap_inspector = true;
-            shell.set_status(
-                StatusKind::Ok,
-                format!("Funding notice submitted (status {:?})", record.status),
             );
         }
         WorkerEvent::FilesDecrypted {
@@ -1537,6 +1541,12 @@ fn handle_event(shell: &Shell, event: WorkerEvent, flags: &mut RebuildFlags) {
                     cockpit.syncing = false;
                 }
                 flags.swap_inspector = true;
+            }
+            if context == "Connect" {
+                shell
+                    .w
+                    .catalog_page_info
+                    .set_text("Connection failed. Check the storefront URL.");
             }
             shell.set_status(StatusKind::Bad, format!("{context}: {message}"));
         }
