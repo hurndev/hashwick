@@ -130,9 +130,9 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
             The digital goods marketplace.
           </h1>
           <p className="text-sm sm:text-base leading-relaxed text-[var(--hw-ink-muted)]">
-            Sell and buy digital files directly with{' '}
-            {chain === 'kaspa' ? 'Kaspa' : 'Bitcoin Cash'}. Files stay encrypted until payment
-            settles, and buyers are protected by an on-chain refund.{' '}
+            Sell and buy digital files for {ticker} with no middleman. Random verified samples prove
+            the file isn&apos;t junk, and an atomic swap guarantees you get the decryption key the
+            moment the seller gets paid.{' '}
             <a
               href="#/about"
               onClick={(event) => {

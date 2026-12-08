@@ -151,8 +151,13 @@ function estimateSlicesForFile(filename: string, mimeType: string, sizeBytes: nu
       return Math.max(2, Math.min(512, Math.round(sizeBytes / 40_000)));
     case 'cbz':
       return Math.max(2, Math.min(512, Math.round(sizeBytes / 400_000)));
-    case 'text':
-      return Math.max(2, Math.min(512, Math.round(sizeBytes / 4_000)));
+    case 'text': {
+      const target = computeEffectiveTextSliceTarget(
+        sizeBytes,
+        boundedSliceTarget(sizeBytes, TEXT_SLICE_TARGET_BYTES),
+      );
+      return Math.max(2, Math.min(512, Math.round(sizeBytes / target)));
+    }
     default:
       return 0;
   }
@@ -598,10 +603,22 @@ export interface SlicedRandomSamplingPackage {
 }
 
 const naturalCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
-const TEXT_SLICE_TARGET_BYTES = 8_192;
-const MIN_SAMPLEABLE_TEXT_BYTES = 240;
+const TEXT_SLICE_TARGET_BYTES = 2_560;
+const MIN_TEXT_SLICE_TARGET_BYTES = 120;
+const TEXT_TARGET_SLICE_COUNT = 10;
+const MIN_SAMPLEABLE_TEXT_BYTES = 480;
 /** Upper bound on slices per origin file, keeping large uploads to a manageable blob count. */
 const MAX_SLICES_PER_FILE = 512;
+
+function computeEffectiveTextSliceTarget(
+  totalBytes: number,
+  targetBytes = TEXT_SLICE_TARGET_BYTES,
+): number {
+  return Math.min(
+    targetBytes,
+    Math.max(MIN_TEXT_SLICE_TARGET_BYTES, Math.floor(totalBytes / TEXT_TARGET_SLICE_COUNT)),
+  );
+}
 
 const TEXT_EXTENSIONS_RE =
   /\.(txt|md|markdown|csv|tsv|json|jsonl|xml|yaml|yml|log|srt|vtt|ini|toml|css|scss|less|js|mjs|cjs|ts|tsx|jsx|py|rs|go|c|cpp|cc|h|hpp|java|kt|rb|php|sql|sh|bash|zsh|tex|rst)$/i;
@@ -931,39 +948,130 @@ export function splitHtmlIntoPageSlices(innerHtml: string, targetBytes = 3_200):
 }
 
 /** Split plain text at line boundaries into partial slices whose concatenation is lossless. */
+const SENTENCE_END_RE = /[.!?]["')\]]*$/;
+
+function splitCodePointsByBytes(
+  token: string,
+  maxBytes: number,
+  encoder: TextEncoder,
+): string[] {
+  const chunks: string[] = [];
+  let current = '';
+  let currentBytes = 0;
+  for (const ch of token) {
+    const chBytes = encoder.encode(ch).byteLength;
+    if (current.length > 0 && currentBytes + chBytes > maxBytes) {
+      chunks.push(current);
+      current = ch;
+      currentBytes = chBytes;
+    } else {
+      current += ch;
+      currentBytes += chBytes;
+    }
+  }
+  if (current.length > 0) chunks.push(current);
+  return chunks;
+}
+
+function splitOversizedTextUnit(
+  unit: string,
+  maxBytes: number,
+  encoder: TextEncoder,
+): string[] {
+  if (encoder.encode(unit).byteLength <= maxBytes) return [unit];
+  const rawTokens = unit.match(/\S+\s*|\s+/g) ?? [unit];
+  const tokens: string[] = [];
+  for (const tok of rawTokens) {
+    if (encoder.encode(tok).byteLength > maxBytes) {
+      tokens.push(...splitCodePointsByBytes(tok, maxBytes, encoder));
+    } else {
+      tokens.push(tok);
+    }
+  }
+
+  const chunks: string[] = [];
+  let buf: string[] = [];
+  let bufBytes = 0;
+  let lastSentenceIdx = -1;
+  const minSentenceBytes = Math.floor(maxBytes * 0.6);
+
+  const flushRange = (endExclusive: number) => {
+    chunks.push(buf.slice(0, endExclusive).join(''));
+    buf = buf.slice(endExclusive);
+    bufBytes = buf.reduce((sum, t) => sum + encoder.encode(t).byteLength, 0);
+    lastSentenceIdx = -1;
+    let running = 0;
+    for (let i = 0; i < buf.length; i += 1) {
+      running += encoder.encode(buf[i]).byteLength;
+      if (running >= minSentenceBytes && SENTENCE_END_RE.test(buf[i].trimEnd())) {
+        lastSentenceIdx = i;
+      }
+    }
+  };
+
+  for (const tok of tokens) {
+    const tokBytes = encoder.encode(tok).byteLength;
+    if (buf.length > 0 && bufBytes + tokBytes > maxBytes) {
+      if (lastSentenceIdx >= 0) {
+        flushRange(lastSentenceIdx + 1);
+      }
+      if (buf.length > 0 && bufBytes + tokBytes > maxBytes) {
+        flushRange(buf.length);
+      }
+    }
+    buf.push(tok);
+    bufBytes += tokBytes;
+    if (bufBytes >= minSentenceBytes && SENTENCE_END_RE.test(tok.trimEnd())) {
+      lastSentenceIdx = buf.length - 1;
+    }
+  }
+  if (buf.length > 0) chunks.push(buf.join(''));
+  return chunks;
+}
+
 export function splitTextIntoSlices(text: string, targetBytes = TEXT_SLICE_TARGET_BYTES): string[] {
   const encoder = new TextEncoder();
   const totalBytes = encoder.encode(text).byteLength;
-  // Always split into at least 3-4 parts when long enough so a whole text file is never revealed.
-  const effectiveTarget = Math.min(targetBytes, Math.max(80, Math.floor(totalBytes / 4)));
-  const lines = text.match(/[^\n]*\n|[^\n]+/g) ?? [text];
+  // Target ~10% per slice (min 120 B, capped at targetBytes, default 2.5 KB) so short files
+  // don't leak 25-50% in a single sample while excerpts stay readable.
+  const effectiveTarget = computeEffectiveTextSliceTarget(totalBytes, targetBytes);
+  const oversizedThreshold = Math.ceil(effectiveTarget * 1.25);
+
+  const rawLines = text.match(/[^\n]*\n|[^\n]+/g) ?? [text];
+  const units: string[] = [];
+  for (const line of rawLines) {
+    if (encoder.encode(line).byteLength > oversizedThreshold) {
+      units.push(...splitOversizedTextUnit(line, effectiveTarget, encoder));
+    } else {
+      units.push(line);
+    }
+  }
+
   const slices: string[] = [];
   let current = '';
   let currentBytes = 0;
-  for (const line of lines) {
-    const lineBytes = encoder.encode(line).byteLength;
-    if (current.length > 0 && currentBytes + lineBytes > effectiveTarget) {
+  for (const unit of units) {
+    const unitBytes = encoder.encode(unit).byteLength;
+    if (current.length > 0 && currentBytes + unitBytes > effectiveTarget) {
       slices.push(current);
-      current = line;
-      currentBytes = lineBytes;
+      current = unit;
+      currentBytes = unitBytes;
     } else {
-      current += line;
-      currentBytes += lineBytes;
+      current += unit;
+      currentBytes += unitBytes;
     }
   }
   if (current.length > 0) slices.push(current);
 
-  // If the file is a single long line (e.g. minified JSON), split cleanly across code points into 4 parts.
-  if (slices.length < 2 && text.length >= 160) {
-    const chars = Array.from(text);
-    const parts = 4;
-    const step = Math.ceil(chars.length / parts);
-    const split: string[] = [];
-    for (let i = 0; i < chars.length; i += step) {
-      split.push(chars.slice(i, i + step).join(''));
-    }
-    return split;
+  // Merge a tiny trailing sliver (< 25% of target) into the preceding slice so buyers don't draw
+  // a one-word stub at EOF.
+  if (
+    slices.length >= 3 &&
+    encoder.encode(slices[slices.length - 1]).byteLength < Math.floor(effectiveTarget * 0.25)
+  ) {
+    slices[slices.length - 2] += slices.pop()!;
   }
+
   return slices;
 }
 

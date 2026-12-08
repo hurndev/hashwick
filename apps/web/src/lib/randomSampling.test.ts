@@ -15,6 +15,7 @@ import {
   sliceCbzForRandomSampling,
   sliceEpubForRandomSampling,
   sliceFilesForRandomSampling,
+  splitTextIntoSlices,
   suggestSampleCountForPackage,
 } from './randomSampling';
 import {
@@ -538,5 +539,68 @@ describe('Phase 2.2 client-side ZIP, EPUB/CBZ slicing, reassembly & block-hash s
       ],
     };
     expect(suggestSampleCountForPackage(singleImagePkg)).toBe(1);
+  });
+
+  it('keeps short and unwrapped Markdown samples around ~10% and caps medium text slices near 2.5 KB losslessly', async () => {
+    const encoder = new TextEncoder();
+
+    // Below 480-byte threshold is excluded so tiny notes are never fragmented or leaked
+    expect(classifyFileForRandomSampling('short.md', 'text/markdown', 300).compatible).toBe(false);
+    expect(classifyFileForRandomSampling('short.md', 'text/markdown', 500).compatible).toBe(true);
+
+    // 1. Short ~4 KB Markdown post with unwrapped long paragraphs (4 paragraphs, no soft line wraps)
+    const unwrappedParagraph =
+      'Markdown writers routinely write entire paragraphs on a single line without hard line breaks. ' +
+      'If a slicer only splits on newlines, a four-paragraph essay collapses into four giant chunks and leaks a quarter of the work! ' +
+      'Splitting oversized lines cleanly at sentence or word boundaries keeps each random excerpt concise and readable. ' +
+      'Buyers still get genuine prose to verify quality, while sellers keep roughly ninety percent private. ';
+    const unwrappedMd = [
+      '# Field Notes on Atomic Digital Delivery\n\n',
+      unwrappedParagraph.repeat(3).trimEnd() + '\n\n',
+      unwrappedParagraph.repeat(3).trimEnd() + '\n\n',
+      unwrappedParagraph.repeat(3).trimEnd() + '\n',
+    ].join('');
+    const unwrappedBytes = encoder.encode(unwrappedMd);
+    expect(unwrappedBytes.byteLength).toBeGreaterThan(3_500);
+    expect(unwrappedBytes.byteLength).toBeLessThan(6_000);
+
+    const unwrappedSlices = splitTextIntoSlices(unwrappedMd);
+    expect(unwrappedSlices.length).toBeGreaterThanOrEqual(8);
+    expect(unwrappedSlices.length).toBeLessThanOrEqual(14);
+    expect(unwrappedSlices.join('')).toBe(unwrappedMd);
+    for (const s of unwrappedSlices) {
+      expect(encoder.encode(s).byteLength).toBeLessThanOrEqual(
+        Math.ceil(unwrappedBytes.byteLength * 0.16),
+      );
+    }
+
+    // Full end-to-end slice + reassembly on the Markdown file preserves every byte
+    const slicedMd = await sliceFilesForRandomSampling([
+      { filename: 'essay.md', mimeType: 'text/markdown', bytes: unwrappedBytes },
+    ]);
+    expect(slicedMd.slices.length).toBe(unwrappedSlices.length);
+    const rebuiltMd = await reassembleRandomSampling(
+      slicedMd.containerShell.bytes,
+      new Map(slicedMd.slices.map((s) => [s.id, s.bytes])),
+    );
+    expect(new TextDecoder().decode(rebuiltMd.bytes)).toBe(unwrappedMd);
+
+    // 2. Medium ~32 KB Markdown guide caps individual slices near ~2.5 KB (not 8 KB)
+    const mediumMd = Array.from(
+      { length: 400 },
+      (_, i) => `## Section ${i + 1}\nVerifiable markdown prose line number ${i + 1} with realistic words.\n`,
+    ).join('');
+    const mediumSlices = splitTextIntoSlices(mediumMd);
+    expect(mediumSlices.join('')).toBe(mediumMd);
+    expect(mediumSlices.length).toBeGreaterThanOrEqual(12);
+    for (const s of mediumSlices) {
+      expect(encoder.encode(s).byteLength).toBeLessThanOrEqual(3_200);
+    }
+
+    // 3. Single-line minified content with multi-byte UTF-8 / emoji splits losslessly by code points
+    const minified = `{"items":[${Array.from({ length: 40 }, (_, i) => `"🚀item_${i}_café"`).join(',')}]}`;
+    const minifiedSlices = splitTextIntoSlices(minified);
+    expect(minifiedSlices.length).toBeGreaterThanOrEqual(4);
+    expect(minifiedSlices.join('')).toBe(minified);
   });
 });

@@ -229,8 +229,9 @@ export const App: React.FC = () => {
   useEffect(() => {
     setActiveChain(activeChain, activeNetwork);
     const networkName = activeChain === 'kaspa' ? 'Kaspa' : 'Bitcoin Cash';
+    const ticker = activeChain === 'kaspa' ? 'KAS' : 'BCH';
     const title = `Hashwick - Direct Digital Goods on ${networkName}`;
-    const description = `Direct peer-to-peer digital goods marketplace on ${networkName}, with post-quantum atomic escrow.`;
+    const description = `Sell and buy digital files for ${ticker} with no middleman. Random verified samples prove the file isn't junk, and an atomic swap guarantees you get the decryption key the moment the seller gets paid.`;
     document.title = title;
     const descMeta = document.querySelector('meta[name="description"]');
     if (descMeta) descMeta.setAttribute('content', description);

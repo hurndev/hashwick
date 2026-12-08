@@ -23,10 +23,11 @@ function resolveSeoSiteOrigin(chain: 'bch' | 'kaspa', env: Record<string, string
 function hashwickSeoPlugin(env: Record<string, string | undefined>): Plugin {
   const chain = env.VITE_HASHWICK_CHAIN === 'kaspa' ? 'kaspa' : 'bch';
   const networkName = chain === 'kaspa' ? 'Kaspa' : 'Bitcoin Cash';
+  const ticker = chain === 'kaspa' ? 'KAS' : 'BCH';
   const origin = resolveSeoSiteOrigin(chain, env);
   const replacements: Record<string, string> = {
     '%HASHWICK_SEO_TITLE%': `Hashwick - Direct Digital Goods on ${networkName}`,
-    '%HASHWICK_SEO_DESCRIPTION%': `Direct peer-to-peer digital goods marketplace on ${networkName}, with post-quantum atomic escrow.`,
+    '%HASHWICK_SEO_DESCRIPTION%': `Sell and buy digital files for ${ticker} with no middleman. Random verified samples prove the file isn't junk, and an atomic swap guarantees you get the decryption key the moment the seller gets paid.`,
     '%HASHWICK_SEO_URL%': `${origin}/`,
     '%HASHWICK_SEO_IMAGE%': `${origin}/og-image.png`,
   };
