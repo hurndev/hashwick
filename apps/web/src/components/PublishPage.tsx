@@ -247,7 +247,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
   >([]);
   const [fileCompatMap, setFileCompatMap] = useState<Record<string, FileSamplingClassification>>({});
   const selectedFile = selectedFiles[0]?.file ?? null;
-  const [randomSamplingEnabled, setRandomSamplingEnabled] = useState(false);
+  const [randomSamplingEnabled, setRandomSamplingEnabled] = useState(true);
   const [randomSampleCount, setRandomSampleCount] = useState(1);
   const [sampleCountManuallyEdited, setSampleCountManuallyEdited] = useState(false);
   const [exactSampleAnalysis, setExactSampleAnalysis] = useState<SamplePackageAnalysis | null>(null);
@@ -459,10 +459,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
   );
   const randomSamplingSupported =
     pricingMode !== 'free' && eligibleForRandomFiles.length > 0;
-
-  useEffect(() => {
-    if (!randomSamplingSupported) setRandomSamplingEnabled(false);
-  }, [randomSamplingSupported]);
+  const effectiveRandomSamplingEnabled = randomSamplingEnabled && randomSamplingSupported;
 
   const runPublishFlow = async (mode: 'publish' | 'review') => {
     setWorking(true);
@@ -612,10 +609,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
 
       const fileSource = selectedFile;
       const fileName = selectedFile.name;
-      const useRandomSampling = randomSamplingEnabled && randomSamplingSupported;
-      if (randomSamplingEnabled && !randomSamplingSupported) {
-        throw new Error('Random sampling requires a paid listing with at least one file.');
-      }
+      const useRandomSampling = effectiveRandomSamplingEnabled;
       if (useRandomSampling && !liveMode) {
         throw new Error('Storefront is unreachable right now — reconnect to publish a randomly sampled listing.');
       }
@@ -1069,7 +1063,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
     setManualTypicalWait('');
     setMaxRefundHours('48');
     setSelectedFiles([]);
-    setRandomSamplingEnabled(false);
+    setRandomSamplingEnabled(true);
     setRandomSampleCount(1);
     setSampleCountManuallyEdited(false);
     setExactSampleAnalysis(null);
@@ -1103,7 +1097,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
           isEditing={isEditing}
           revision={livePublish?.revision}
           livePublish={livePublish}
-          randomSamplingEnabled={!isEditing && pricingMode !== 'free' && randomSamplingEnabled}
+          randomSamplingEnabled={!isEditing && effectiveRandomSamplingEnabled}
           onRandomSamplesPublished={onPublished}
           approvalRequired={Boolean(indexerInfo?.approvalRequired)}
           autoSpeed={autoSpeed}
@@ -1540,7 +1534,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                               </span>
                               <div className="flex items-center gap-2 shrink-0">
                                 {pricingMode !== 'free' &&
-                                  randomSamplingEnabled &&
+                                  effectiveRandomSamplingEnabled &&
                                   !entry.provableSample &&
                                   !compat.compatible && (
                                     <span className="rounded-full px-2 py-0.5 text-[11px] font-medium border border-[var(--hw-warning)]/35 bg-[var(--hw-warning)]/10 text-[var(--hw-warning)]">
@@ -1605,7 +1599,11 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                   >
                     <input
                       type="checkbox"
-                      checked={randomSamplingEnabled}
+                      checked={
+                        selectedFiles.length === 0
+                          ? randomSamplingEnabled
+                          : effectiveRandomSamplingEnabled
+                      }
                       disabled={!randomSamplingSupported}
                       onChange={(event) => setRandomSamplingEnabled(event.target.checked)}
                       className="mt-0.5 rounded border-[var(--hw-border-strong)] accent-[var(--hw-accent)]"
@@ -1636,7 +1634,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                       </p>
                     )}
 
-                  {randomSamplingEnabled && (
+                  {effectiveRandomSamplingEnabled && (
                     <div className="max-w-xs space-y-1.5">
                       <label className="block text-sm text-[var(--hw-ink-muted)]">
                         Number of samples
@@ -1681,10 +1679,10 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                     </div>
                   )}
 
-                  {randomSamplingEnabled && (
+                  {effectiveRandomSamplingEnabled && (
                     <div>
                       <RandomSamplingGuideAndPreview
-                        enabled={randomSamplingEnabled}
+                        enabled={effectiveRandomSamplingEnabled}
                         files={eligibleForRandomFiles.length > 0 ? selectedFiles : []}
                         sampleCount={randomSampleCount}
                         onPackageAnalyzed={(analysis) => {

@@ -125,6 +125,25 @@ const SamplePositionBar: React.FC<{
   </div>
 );
 
+const HIDDEN_BAR_MARK_SVG = encodeURIComponent(
+  `<svg xmlns="http://www.w3.org/2000/svg" width="240" height="64" viewBox="0 0 240 64" fill="none">` +
+    `<g transform="translate(88, 0)" fill="#ffffff" fill-opacity="0.11">` +
+      `<polygon points="8,14 24,7.5 24,21.5 36,21.5 36,28.11 24,33.25 24,57 8,57"/>` +
+      `<polygon points="56,50 40,56.5 40,42.5 28,42.5 28,35.89 40,30.75 40,7 56,7"/>` +
+    `</g>` +
+  `</svg>`,
+);
+const HIDDEN_BAR_PATTERN_URL = `url("data:image/svg+xml,${HIDDEN_BAR_MARK_SVG}")`;
+
+function hashStringUnit(input: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < input.length; i += 1) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0) / 0x100000000;
+}
+
 const BarredImageCard: React.FC<{ group: GroupedImageBarsItem }> = ({ group }) => {
   const revealedBands = group.strips.flatMap(({ sample, layout }) =>
     layout.bands.map((band) => ({
@@ -139,6 +158,20 @@ const BarredImageCard: React.FC<{ group: GroupedImageBarsItem }> = ({ group }) =
   );
   const revealedIndices = [...new Set(revealedBands.map((b) => b.bandIndex))].sort((a, b) => a - b);
   const revealedCount = revealedIndices.length;
+  const hiddenGaps: Array<{ y: number; height: number }> = [];
+  const sortedRevealedSpans = revealedBands
+    .map((b) => ({ start: b.y, end: b.y + b.height }))
+    .sort((a, b) => a.start - b.start);
+  let gapCursor = 0;
+  for (const span of sortedRevealedSpans) {
+    if (span.start > gapCursor) {
+      hiddenGaps.push({ y: gapCursor, height: span.start - gapCursor });
+    }
+    gapCursor = Math.max(gapCursor, span.end);
+  }
+  if (gapCursor < group.height) {
+    hiddenGaps.push({ y: gapCursor, height: group.height - gapCursor });
+  }
   const bandSegments: HighlightSegment[] = revealedIndices.map((bandIndex) => ({
     startFraction: bandIndex / Math.max(1, group.totalBands),
     widthFraction: 1 / Math.max(1, group.totalBands),
@@ -168,6 +201,25 @@ const BarredImageCard: React.FC<{ group: GroupedImageBarsItem }> = ({ group }) =
           }}
           aria-label={`${group.displayTitle}: ${revealedCount} of ${group.totalBands} horizontal bands revealed`}
         >
+          {hiddenGaps.map((gap, idx) => {
+            const baseSeed = hashStringUnit(`${group.groupKey}:${group.width}x${group.height}`);
+            const offsetPx = Math.round(((baseSeed + idx * 0.61803398875) % 1) * 150);
+            return (
+              <div
+                key={`gap-${gap.y}-${gap.height}`}
+                aria-hidden="true"
+                className="pointer-events-none select-none absolute left-0 right-0"
+                style={{
+                  top: `${(gap.y / group.height) * 100}%`,
+                  height: `${(gap.height / group.height) * 100}%`,
+                  backgroundImage: HIDDEN_BAR_PATTERN_URL,
+                  backgroundRepeat: 'repeat-x',
+                  backgroundPosition: `calc(50% + ${offsetPx}px) center`,
+                  backgroundSize: 'auto min(76%, 40px)',
+                }}
+              />
+            );
+          })}
           {revealedBands.map((band) => (
             <div
               key={band.key}
