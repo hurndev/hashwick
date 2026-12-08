@@ -1,0 +1,21 @@
+[package]
+name = "hashwick-buyer-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "hashwick-buyer"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+hashwick-client = { path = "../hashwick-client" }
+hashwick-protocol = { path = "../hashwick-protocol" }
+hex.workspace = true
+qrcode = { version = "0.14", default-features = false }
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

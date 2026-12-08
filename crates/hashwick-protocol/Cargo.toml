@@ -1,0 +1,19 @@
+[package]
+name = "hashwick-protocol"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+blake2.workspace = true
+hashwick-crypto = { path = "../hashwick-crypto" }
+hashwick-zk = { path = "../hashwick-zk" }
+hex.workspace = true
+hmac.workspace = true
+k256.workspace = true
+rand_core.workspace = true
+ripemd.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
