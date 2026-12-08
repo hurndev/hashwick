@@ -81,6 +81,9 @@ interface SellerDashboardPageProps {
   onOpenPublish: () => void;
   onRefresh: () => Promise<void>;
   onBack: () => void;
+  /** True when navigated here from an external "Add listing" button without a seller identity. */
+  initialPromptIdentity?: boolean;
+  onConsumePromptIdentity?: () => void;
 }
 
 export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
@@ -96,8 +99,14 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
   onOpenPublish,
   onRefresh,
   onBack,
+  initialPromptIdentity = false,
+  onConsumePromptIdentity,
 }) => {
   const [browserVault, setBrowserVault] = useState<SellerVault | null>(() => loadSellerVault());
+  const [identityPromptActive, setIdentityPromptActive] = useState(
+    () => initialPromptIdentity && !loadSellerVault() && !walletStatus,
+  );
+  const [identityPromptNonce, setIdentityPromptNonce] = useState(0);
   const [vaultSettingsOpen, setVaultSettingsOpen] = useState(false);
   const [vaultInitBusy, setVaultInitBusy] = useState(false);
   const [payoutDraft, setPayoutDraft] = useState(() => {
@@ -247,6 +256,30 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
       streams.forEach((stream) => stream.close());
     };
   }, [creatorKey, onRefresh, walletCreatorId]);
+
+  useEffect(() => {
+    if (browserVault || walletStatus) {
+      setIdentityPromptActive(false);
+    }
+  }, [browserVault, walletStatus]);
+
+  useEffect(() => {
+    if (!initialPromptIdentity) return;
+    if (!browserVault && !walletStatus) {
+      setIdentityPromptActive(true);
+      setIdentityPromptNonce((n) => n + 1);
+    }
+    onConsumePromptIdentity?.();
+  }, [browserVault, initialPromptIdentity, onConsumePromptIdentity, walletStatus]);
+
+  const handleAddListingClick = () => {
+    if (!browserVault && !walletStatus) {
+      setIdentityPromptActive(true);
+      setIdentityPromptNonce((n) => n + 1);
+      return;
+    }
+    onOpenPublish();
+  };
 
   useEffect(() => {
     if (!creatorKey) return;
@@ -656,7 +689,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
             <RefreshCw className={`h-4 w-4 ${refreshing ? 'animate-spin' : ''}`} />
           </button>
           <button
-            onClick={onOpenPublish}
+            onClick={handleAddListingClick}
             className="inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] transition-colors cursor-pointer"
           >
             <Plus className="h-4 w-4" />
@@ -667,6 +700,8 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
 
       <SellerVaultCard
         browserVault={browserVault}
+        highlightIdentitySetup={identityPromptActive}
+        highlightNonce={identityPromptNonce}
         listingCount={
           browserVault
             ? Math.max(

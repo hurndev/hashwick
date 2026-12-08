@@ -104,6 +104,10 @@ interface SellerVaultCardProps {
   onResetWithNewPhrase: () => void;
   onExportLegacyJson: () => void;
   onImportLegacyJson: (file: File | null) => void;
+  /** Highlight & focus the "Create your seller identity" box (e.g. after clicking Add listing without one). */
+  highlightIdentitySetup?: boolean;
+  /** Monotonic trigger to re-focus/scroll when the user clicks Add listing repeatedly. */
+  highlightNonce?: number;
 }
 
 export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
@@ -141,6 +145,8 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
   onResetWithNewPhrase,
   onExportLegacyJson,
   onImportLegacyJson,
+  highlightIdentitySetup = false,
+  highlightNonce = 0,
 }) => {
   const [activeDrawer, setActiveDrawer] = React.useState<'phrase' | 'restore' | 'server' | null>(
     null,
@@ -148,6 +154,14 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
   const [restoreOpen, setRestoreOpen] = React.useState(false);
   const [restoreDraft, setRestoreDraft] = React.useState('');
   const [switchPhraseDraft, setSwitchPhraseDraft] = React.useState('');
+  const cardRef = React.useRef<HTMLDivElement | null>(null);
+  const nameInputRef = React.useRef<HTMLInputElement | null>(null);
+
+  React.useEffect(() => {
+    if (!highlightIdentitySetup || browserVault) return;
+    cardRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+    nameInputRef.current?.focus();
+  }, [highlightIdentitySetup, highlightNonce, browserVault]);
   const toggleDrawer = (drawer: 'phrase' | 'restore' | 'server') => {
     setActiveDrawer((current) => (current === drawer ? null : drawer));
   };
@@ -193,8 +207,16 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
       : domainVerification?.status === 'unverified'
         ? 'text-[var(--hw-ink-muted)]'
         : 'text-[var(--hw-warning)]';
+  const showIdentityHighlight = highlightIdentitySetup && !browserVault;
   return (
-      <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] overflow-hidden">
+      <div
+        ref={cardRef}
+        className={`rounded-2xl border bg-[var(--hw-surface)] overflow-hidden transition-all ${
+          showIdentityHighlight
+            ? 'border-[var(--hw-accent)] ring-2 ring-[var(--hw-accent)]/35 shadow-[0_0_0_4px_var(--hw-accent-soft)]'
+            : 'border-[var(--hw-border)]'
+        }`}
+      >
         <div className="px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           {browserVault ? (
             <>
@@ -253,6 +275,14 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
             </>
           ) : (
             <div className="w-full space-y-4">
+              {showIdentityHighlight && (
+                <div
+                  role="alert"
+                  className="rounded-xl border border-[var(--hw-accent)]/35 bg-[var(--hw-accent-soft)] px-3.5 py-2.5 text-sm font-medium text-[var(--hw-ink)]"
+                >
+                  Create or restore your seller identity below before adding a listing.
+                </div>
+              )}
               <form
                 className="w-full flex flex-col lg:flex-row lg:items-end gap-4"
                 onSubmit={(event) => {
@@ -277,6 +307,7 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
                       Seller name
                     </label>
                     <input
+                      ref={nameInputRef}
                       id="seller-name"
                       type="text"
                       value={creatorNameDraft}

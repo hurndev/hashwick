@@ -210,6 +210,7 @@ export const App: React.FC = () => {
   );
   const [walletModalOpen, setWalletModalOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [promptSellerIdentity, setPromptSellerIdentity] = useState(false);
   const [liveListings, setLiveListings] = useState<Listing[] | null>(null);
   const [liveListingRows, setLiveListingRows] = useState<RemoteSignedListingRow[]>([]);
   const [sellerListingRows, setSellerListingRows] = useState<RemoteSignedListingRow[]>([]);
@@ -733,6 +734,8 @@ export const App: React.FC = () => {
             onOpenPublish={() => navigate({ page: 'publish' })}
             onRefresh={refreshLiveState}
             onBack={() => navigate({ page: 'catalog' })}
+            initialPromptIdentity={promptSellerIdentity}
+            onConsumePromptIdentity={() => setPromptSellerIdentity(false)}
           />
         )}
 
@@ -818,7 +821,14 @@ export const App: React.FC = () => {
             onOpenCreator={(creatorId) => navigate({ page: 'creator', creatorId })}
             onOpenHowItWorks={() => navigate({ page: 'how-it-works' })}
             onOpenAbout={() => navigate({ page: 'about' })}
-            onOpenPublish={() => navigate({ page: 'publish' })}
+            onOpenPublish={() => {
+              if (!loadSellerVault() && !walletStatus) {
+                setPromptSellerIdentity(true);
+                navigate({ page: 'seller' });
+                return;
+              }
+              navigate({ page: 'publish' });
+            }}
           />
         )}
       </main>
