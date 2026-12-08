@@ -893,7 +893,14 @@ function signKaspaSchnorr(
   sighash: Uint8Array,
   sigHashType: number,
 ): Uint8Array {
-  const signature = schnorr.sign(sighash, kaspaHexToBytes(privateKeyHex));
+  // Deterministic BIP-340 nonce derivation (zero auxiliary randomness) keeps signed
+  // transaction bytes reproducible for cross-language golden vectors while remaining a
+  // valid, non-malleable Schnorr signature. The nonce still binds the key and message.
+  const signature = schnorr.sign(
+    sighash,
+    kaspaHexToBytes(privateKeyHex),
+    new Uint8Array(32),
+  );
   return concatBytes(signature, Uint8Array.of(sigHashType));
 }
 

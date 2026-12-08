@@ -18,7 +18,8 @@
   "scripts": {
     "compile:contract": "cashc contracts/HashLockEscrow.cash --output src/artifacts/HashLockEscrow.json",
     "build": "npm run compile:contract && tsc -p tsconfig.json",
-    "test": "npm run build && node --test dist/**/*.test.js",
+    "test": "npm run build && npm run test:golden && node --test dist/**/*.test.js",
+    "test:golden": "vitest run src/golden-vectors.test.ts",
     "test:tn10": "npm run build && node dist/kaspa-tn10-live.js"
   },
   "dependencies": {

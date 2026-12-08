@@ -144,7 +144,8 @@ function sendJson(
     'access-control-allow-origin': '*',
     'access-control-allow-methods': 'GET, HEAD, POST, PUT, OPTIONS',
     'access-control-allow-headers': 'content-type, x-admin-token, range',
-    'access-control-expose-headers': 'retry-after',
+    'access-control-expose-headers': 'retry-after, x-hashwick-api-version',
+    'x-hashwick-api-version': '1',
     ...extraHeaders,
   });
   res.end(payload);
@@ -319,6 +320,7 @@ export async function startIndexerServer(
   opts: IndexerServerOptions,
   port = 0,
 ): Promise<RunningIndexer> {
+  const startedAtMs = Date.now();
   const chain: HashwickChain = opts.chain ?? 'bch';
   const kaspaNetwork: KaspaNetwork = opts.network === 'mainnet' ? 'mainnet' : 'testnet-10';
   const bchNetwork = (opts.network === 'mainnet' ? 'mainnet' : 'chipnet') as BchNetwork;
@@ -635,6 +637,7 @@ export async function startIndexerServer(
     }
   }
 
+  const chainProviderReady = Boolean(chain === 'kaspa' ? opts.kaspaClient : opts.provider);
   const info: IndexerInfo = {
     name: opts.name,
     chain,
@@ -647,6 +650,23 @@ export async function startIndexerServer(
     nonRefundableIfModerated: true,
     maxUploadBytes,
     moderatorKemPubkeyHex: moderatorKem?.encaps_key_hex ?? null,
+    apiVersion: 1,
+    protocolVersion: '1.2',
+    capabilities: {
+      chainHelper: chainProviderReady,
+      sse: true,
+      randomSampling: true,
+      pagination: true,
+      swapExportFormat: 'hashwick.swap.v1',
+    },
+    chainDefaults: {
+      instantRefundTimeoutUnits: getInstantRefundTimeoutBlocks(chain),
+      defaultManualRefundHours: 24,
+      unitLabel: chain === 'kaspa' ? 'daa' : 'blocks',
+      ticker: chain === 'kaspa' ? 'KAS' : 'BCH',
+      minorUnitName: chain === 'kaspa' ? 'sompi' : 'satoshis',
+      atomicUnitsPerCoin: 100_000_000,
+    },
   };
 
   let cachedRates: { snapshot: FiatRatesSnapshot; fetchedAtMs: number } | null = null;
@@ -827,7 +847,7 @@ export async function startIndexerServer(
           sendJson(
             res,
             429,
-            { error: 'Chain helper rate limit exceeded; retry in a minute' },
+            { error: 'Chain helper rate limit exceeded; retry in a minute', code: 'RATE_LIMITED' },
             { 'retry-after': '60' },
           );
           return;
@@ -837,6 +857,19 @@ export async function startIndexerServer(
       // 1. Storefront discovery & fee policy
       if (req.method === 'GET' && path === '/api/indexer-info') {
         sendJson(res, 200, info);
+        return;
+      }
+
+      // 1a. Liveness/readiness probe (never rate-limited).
+      if (req.method === 'GET' && path === '/api/health') {
+        sendJson(res, 200, {
+          ok: true,
+          chain,
+          network: opts.network,
+          apiVersion: 1,
+          chainProviderReady,
+          uptimeSec: Math.floor((Date.now() - startedAtMs) / 1000),
+        });
         return;
       }
 
@@ -851,7 +884,7 @@ export async function startIndexerServer(
       if (req.method === 'GET' && path === '/api/chain/status') {
         if (chain === 'kaspa') {
           if (!opts.kaspaClient) {
-            sendJson(res, 503, { error: 'Chain provider not configured on this indexer' });
+            sendJson(res, 503, { error: 'Chain provider not configured on this indexer', code: 'CHAIN_UNAVAILABLE' });
             return;
           }
           const dag = await opts.kaspaClient.getBlockDagInfo();
@@ -865,7 +898,7 @@ export async function startIndexerServer(
           return;
         }
         if (!opts.provider) {
-          sendJson(res, 503, { error: 'Chain provider not configured on this indexer' });
+          sendJson(res, 503, { error: 'Chain provider not configured on this indexer', code: 'CHAIN_UNAVAILABLE' });
           return;
         }
         const blockHeight = await opts.provider.getBlockHeight();
@@ -875,7 +908,7 @@ export async function startIndexerServer(
 
       if (req.method === 'POST' && path === '/api/chain/escrow-address') {
         if (chain !== 'kaspa' && !opts.provider) {
-          sendJson(res, 503, { error: 'Chain provider not configured on this indexer' });
+          sendJson(res, 503, { error: 'Chain provider not configured on this indexer', code: 'CHAIN_UNAVAILABLE' });
           return;
         }
         const raw = await readBody(req, 64 * 1024);
@@ -917,7 +950,7 @@ export async function startIndexerServer(
           return;
         }
         if (!opts.provider) {
-          sendJson(res, 503, { error: 'Chain provider not configured on this indexer' });
+          sendJson(res, 503, { error: 'Chain provider not configured on this indexer', code: 'CHAIN_UNAVAILABLE' });
           return;
         }
         const escrow = createHashLockEscrow(opts.provider, {
@@ -935,7 +968,7 @@ export async function startIndexerServer(
 
       if (req.method === 'GET' && path === '/api/chain/utxos') {
         if (chain !== 'kaspa' && !opts.provider) {
-          sendJson(res, 503, { error: 'Chain provider not configured on this indexer' });
+          sendJson(res, 503, { error: 'Chain provider not configured on this indexer', code: 'CHAIN_UNAVAILABLE' });
           return;
         }
         const address = url.searchParams.get('address');
@@ -945,7 +978,7 @@ export async function startIndexerServer(
         }
         if (chain === 'kaspa') {
           if (!opts.kaspaClient) {
-            sendJson(res, 503, { error: 'Chain provider not configured on this indexer' });
+            sendJson(res, 503, { error: 'Chain provider not configured on this indexer', code: 'CHAIN_UNAVAILABLE' });
             return;
           }
           const utxos = await opts.kaspaClient.getUtxos(address);
@@ -967,7 +1000,7 @@ export async function startIndexerServer(
           return;
         }
         if (!opts.provider) {
-          sendJson(res, 503, { error: 'Chain provider not configured on this indexer' });
+          sendJson(res, 503, { error: 'Chain provider not configured on this indexer', code: 'CHAIN_UNAVAILABLE' });
           return;
         }
         const utxos = await opts.provider.getUtxos(address);
@@ -983,7 +1016,7 @@ export async function startIndexerServer(
 
       if (req.method === 'POST' && path === '/api/chain/escrow-status') {
         if (chain !== 'kaspa' && !opts.provider) {
-          sendJson(res, 503, { error: 'Chain provider not configured on this indexer' });
+          sendJson(res, 503, { error: 'Chain provider not configured on this indexer', code: 'CHAIN_UNAVAILABLE' });
           return;
         }
         const raw = await readBody(req, 64 * 1024);
@@ -996,7 +1029,7 @@ export async function startIndexerServer(
         };
         if (chain === 'kaspa') {
           if (!opts.kaspaClient) {
-            sendJson(res, 503, { error: 'Chain provider not configured on this indexer' });
+            sendJson(res, 503, { error: 'Chain provider not configured on this indexer', code: 'CHAIN_UNAVAILABLE' });
             return;
           }
           const [dagInfo, utxos] = await Promise.all([
@@ -1075,7 +1108,7 @@ export async function startIndexerServer(
           return;
         }
         if (!opts.provider) {
-          sendJson(res, 503, { error: 'Chain provider not configured on this indexer' });
+          sendJson(res, 503, { error: 'Chain provider not configured on this indexer', code: 'CHAIN_UNAVAILABLE' });
           return;
         }
         const [blockHeight, utxos] = await Promise.all([
@@ -1213,7 +1246,7 @@ export async function startIndexerServer(
 
       if (req.method === 'POST' && path === '/api/chain/broadcast') {
         if (chain !== 'kaspa' && !opts.provider) {
-          sendJson(res, 503, { error: 'Chain provider not configured on this indexer' });
+          sendJson(res, 503, { error: 'Chain provider not configured on this indexer', code: 'CHAIN_UNAVAILABLE' });
           return;
         }
         const raw = await readBody(req, 512 * 1024);
@@ -1223,7 +1256,7 @@ export async function startIndexerServer(
         };
         if (chain === 'kaspa') {
           if (!opts.kaspaClient) {
-            sendJson(res, 503, { error: 'Chain provider not configured on this indexer' });
+            sendJson(res, 503, { error: 'Chain provider not configured on this indexer', code: 'CHAIN_UNAVAILABLE' });
             return;
           }
           let payload = parsed.transaction;
@@ -1252,7 +1285,7 @@ export async function startIndexerServer(
           return;
         }
         if (!opts.provider) {
-          sendJson(res, 503, { error: 'Chain provider not configured on this indexer' });
+          sendJson(res, 503, { error: 'Chain provider not configured on this indexer', code: 'CHAIN_UNAVAILABLE' });
           return;
         }
         if (!parsed.rawTxHex) {
@@ -1290,7 +1323,7 @@ export async function startIndexerServer(
 
       if (req.method === 'POST' && path === '/api/chain/find-anchor') {
         if (chain === 'kaspa' || !opts.provider) {
-          sendJson(res, 503, { error: 'BCH chain provider not configured on this indexer' });
+          sendJson(res, 503, { error: 'BCH chain provider not configured on this indexer', code: 'CHAIN_UNAVAILABLE' });
           return;
         }
         const raw = await readBody(req, 64 * 1024);
@@ -1347,7 +1380,7 @@ export async function startIndexerServer(
 
       if (req.method === 'POST' && path === '/api/chain/fee-estimate') {
         if (chain !== 'kaspa' || !opts.kaspaClient) {
-          sendJson(res, 503, { error: 'Kaspa chain provider not configured on this indexer' });
+          sendJson(res, 503, { error: 'Kaspa chain provider not configured on this indexer', code: 'CHAIN_UNAVAILABLE' });
           return;
         }
         const raw = await readBody(req, 256 * 1024);
@@ -1388,7 +1421,7 @@ export async function startIndexerServer(
           sendJson(
             res,
             429,
-            { error: 'Blob upload rate limit exceeded; retry in a minute' },
+            { error: 'Blob upload rate limit exceeded; retry in a minute', code: 'RATE_LIMITED' },
             { 'retry-after': '60' },
           );
           return;
@@ -1416,7 +1449,7 @@ export async function startIndexerServer(
         // Moderators may inspect pending/rejected listing media with the admin token.
         const isAdmin = adminTokenMatches(req.headers['x-admin-token'], opts.adminToken);
         if (!isAdmin && !store.isBlobPubliclyAccessible(sha256)) {
-          sendJson(res, 404, { error: 'Blob not found' }, {
+          sendJson(res, 404, { error: 'Blob not found', code: 'BLOB_NOT_FOUND' }, {
             'x-content-type-options': 'nosniff',
             'content-security-policy': "default-src 'none'; sandbox",
           });
@@ -1424,7 +1457,7 @@ export async function startIndexerServer(
         }
         const meta = blobs.stat(sha256);
         if (!meta) {
-          sendJson(res, 404, { error: 'Blob not found' }, {
+          sendJson(res, 404, { error: 'Blob not found', code: 'BLOB_NOT_FOUND' }, {
             'x-content-type-options': 'nosniff',
             'content-security-policy': "default-src 'none'; sandbox",
           });
@@ -1503,6 +1536,43 @@ export async function startIndexerServer(
         const isAdmin = adminTokenMatches(req.headers['x-admin-token'], opts.adminToken);
         const includeAutoHidden = url.searchParams.get('includeAutoHidden') === 'true';
         const modeFilter = url.searchParams.get('mode') ?? undefined;
+
+        // Optional pagination/sorting (omitted -> legacy unpaginated default order).
+        const rawLimit = url.searchParams.get('limit');
+        const rawOffset = url.searchParams.get('offset');
+        const rawSort = url.searchParams.get('sort');
+        let limit: number | null = null;
+        if (rawLimit !== null) {
+          if (!/^\d+$/.test(rawLimit)) {
+            sendJson(res, 400, { error: 'limit must be an integer between 1 and 200', code: 'INVALID_QUERY' });
+            return;
+          }
+          limit = Number(rawLimit);
+          if (!Number.isInteger(limit) || limit < 1 || limit > 200) {
+            sendJson(res, 400, { error: 'limit must be an integer between 1 and 200', code: 'INVALID_QUERY' });
+            return;
+          }
+        }
+        let offset = 0;
+        if (rawOffset !== null) {
+          if (!/^\d+$/.test(rawOffset)) {
+            sendJson(res, 400, { error: 'offset must be an integer >= 0', code: 'INVALID_QUERY' });
+            return;
+          }
+          offset = Number(rawOffset);
+          if (!Number.isInteger(offset) || offset < 0) {
+            sendJson(res, 400, { error: 'offset must be an integer >= 0', code: 'INVALID_QUERY' });
+            return;
+          }
+        }
+        if (rawSort !== null && rawSort !== 'newest' && rawSort !== 'price_asc' && rawSort !== 'price_desc') {
+          sendJson(res, 400, {
+            error: "sort must be one of 'newest', 'price_asc', 'price_desc'",
+            code: 'INVALID_QUERY',
+          });
+          return;
+        }
+
         const rows = store.listListings({
           includePending: isAdmin && url.searchParams.get('includePending') === 'true',
           includeDelisted: isAdmin && url.searchParams.get('includeDelisted') === 'true',
@@ -1519,7 +1589,30 @@ export async function startIndexerServer(
         if (!includeAutoHidden && !isAdmin) {
           items = items.filter((item) => item.autoHidden !== true);
         }
-        sendJson(res, 200, { listings: items });
+        if (rawSort === 'newest') {
+          items = items
+            .slice()
+            .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+        } else if (rawSort === 'price_asc' || rawSort === 'price_desc') {
+          const direction = rawSort === 'price_asc' ? 1 : -1;
+          items = items
+            .slice()
+            .sort(
+              (a, b) =>
+                direction *
+                ((a.signedListing.body.priceSats ?? 0) - (b.signedListing.body.priceSats ?? 0)),
+            );
+        }
+        const total = items.length;
+        const effectiveLimit = limit ?? total;
+        const pageItems = items.slice(offset, offset + effectiveLimit);
+        sendJson(res, 200, {
+          listings: pageItems,
+          total,
+          limit: effectiveLimit,
+          offset,
+          hasMore: offset + pageItems.length < total,
+        });
         return;
       }
 
@@ -1533,7 +1626,7 @@ export async function startIndexerServer(
           !row ||
           (!isAdmin && (row.status === 'delisted' || row.approvalStatus !== 'approved'))
         ) {
-          sendJson(res, 404, { error: 'Listing not found' });
+          sendJson(res, 404, { error: 'Listing not found', code: 'LISTING_NOT_FOUND' });
           return;
         }
         // Direct links intentionally include auto-hidden listings so shared URLs keep working.
@@ -1547,7 +1640,7 @@ export async function startIndexerServer(
           sendJson(
             res,
             429,
-            { error: 'Listing submission rate limit exceeded; retry in a minute' },
+            { error: 'Listing submission rate limit exceeded; retry in a minute', code: 'RATE_LIMITED' },
             { 'retry-after': '60' },
           );
           return;
@@ -2325,7 +2418,7 @@ export async function startIndexerServer(
           sendJson(
             res,
             429,
-            { error: 'Creator profile rate limit exceeded; retry in a minute' },
+            { error: 'Creator profile rate limit exceeded; retry in a minute', code: 'RATE_LIMITED' },
             { 'retry-after': '60' },
           );
           return;
@@ -2522,7 +2615,7 @@ export async function startIndexerServer(
           sendJson(
             res,
             429,
-            { error: 'Domain verification rate limit exceeded; retry in a minute' },
+            { error: 'Domain verification rate limit exceeded; retry in a minute', code: 'RATE_LIMITED' },
             { 'retry-after': '60' },
           );
           return;
@@ -2626,7 +2719,7 @@ export async function startIndexerServer(
           sendJson(
             res,
             429,
-            { error: 'Seller heartbeat rate limit exceeded; retry in a minute' },
+            { error: 'Seller heartbeat rate limit exceeded; retry in a minute', code: 'RATE_LIMITED' },
             { 'retry-after': '60' },
           );
           return;
@@ -2712,7 +2805,7 @@ export async function startIndexerServer(
           sendJson(
             res,
             429,
-            { error: 'Seller listings rate limit exceeded; retry in a minute' },
+            { error: 'Seller listings rate limit exceeded; retry in a minute', code: 'RATE_LIMITED' },
             { 'retry-after': '60' },
           );
           return;
@@ -2764,7 +2857,7 @@ export async function startIndexerServer(
           sendJson(
             res,
             429,
-            { error: 'Too many concurrent event stream connections' },
+            { error: 'Too many concurrent event stream connections', code: 'RATE_LIMITED' },
             { 'retry-after': '60' },
           );
           return;
@@ -2793,7 +2886,7 @@ export async function startIndexerServer(
       // 8. Blind PQ-Sealed Mailbox: Buyer creates purchase request (ML-KEM-768 pubkey only)
       if (req.method === 'POST' && path === '/api/requests') {
         if (!requestLimiter.consume(clientKey(req, trustProxy)).allowed) {
-          sendJson(res, 429, { error: 'Purchase request rate limit exceeded; retry in a minute' });
+          sendJson(res, 429, { error: 'Purchase request rate limit exceeded; retry in a minute', code: 'RATE_LIMITED' });
           return;
         }
         const raw = await readBody(req, 64 * 1024);
@@ -2839,7 +2932,7 @@ export async function startIndexerServer(
         const requestKind: PurchaseRequestKind = requestedKind ?? 'escrow';
         const listing = store.getListing(listingId);
         if (!listing) {
-          sendJson(res, 404, { error: 'Listing not found' });
+          sendJson(res, 404, { error: 'Listing not found', code: 'LISTING_NOT_FOUND' });
           return;
         }
         if (listing.approvalStatus !== 'approved' || listing.status !== 'active') {
@@ -2861,6 +2954,7 @@ export async function startIndexerServer(
         if ((requestKind as string) !== 'tip' && enrichedForRequest.autoHidden) {
           sendJson(res, 409, {
             error: 'This listing is temporarily paused while the seller is away.',
+            code: 'LISTING_PAUSED',
           });
           return;
         }
@@ -2910,6 +3004,7 @@ export async function startIndexerServer(
         if (purchaseMode === 'instant' && (!sellerOnline || presence?.mode !== 'instant')) {
           sendJson(res, 409, {
             error: `Instant fulfilment is no longer available. Retry in Manual mode; no ${chain === 'kaspa' ? 'KAS' : 'BCH'} was sent.`,
+            code: 'INSTANT_UNAVAILABLE',
           });
           return;
         }
@@ -2939,8 +3034,42 @@ export async function startIndexerServer(
         const status = (url.searchParams.get('status') ?? undefined) as
           | PurchaseRequestStatus
           | undefined;
+        const rawLimit = url.searchParams.get('limit');
+        const rawOffset = url.searchParams.get('offset');
+        let limit: number | null = null;
+        if (rawLimit !== null) {
+          if (!/^\d+$/.test(rawLimit)) {
+            sendJson(res, 400, { error: 'limit must be an integer between 1 and 200', code: 'INVALID_QUERY' });
+            return;
+          }
+          limit = Number(rawLimit);
+          if (!Number.isInteger(limit) || limit < 1 || limit > 200) {
+            sendJson(res, 400, { error: 'limit must be an integer between 1 and 200', code: 'INVALID_QUERY' });
+            return;
+          }
+        }
+        let offset = 0;
+        if (rawOffset !== null) {
+          if (!/^\d+$/.test(rawOffset)) {
+            sendJson(res, 400, { error: 'offset must be an integer >= 0', code: 'INVALID_QUERY' });
+            return;
+          }
+          offset = Number(rawOffset);
+          if (!Number.isInteger(offset) || offset < 0) {
+            sendJson(res, 400, { error: 'offset must be an integer >= 0', code: 'INVALID_QUERY' });
+            return;
+          }
+        }
+        const all = store.listPurchaseRequests({ listingId, creatorId, status });
+        const total = all.length;
+        const effectiveLimit = limit ?? total;
+        const pageItems = all.slice(offset, offset + effectiveLimit);
         sendJson(res, 200, {
-          requests: store.listPurchaseRequests({ listingId, creatorId, status }),
+          requests: pageItems,
+          total,
+          limit: effectiveLimit,
+          offset,
+          hasMore: offset + pageItems.length < total,
         });
         return;
       }
@@ -2950,7 +3079,7 @@ export async function startIndexerServer(
         const requestId = decodeURIComponent(reqEventsMatch[1]);
         const current = store.getPurchaseRequest(requestId);
         if (!current) {
-          sendJson(res, 404, { error: 'Purchase request not found' });
+          sendJson(res, 404, { error: 'Purchase request not found', code: 'REQUEST_NOT_FOUND' });
           return;
         }
         const sseIp = clientKey(req, trustProxy);
@@ -2958,7 +3087,7 @@ export async function startIndexerServer(
           sendJson(
             res,
             429,
-            { error: 'Too many concurrent event stream connections' },
+            { error: 'Too many concurrent event stream connections', code: 'RATE_LIMITED' },
             { 'retry-after': '60' },
           );
           return;
@@ -2989,7 +3118,7 @@ export async function startIndexerServer(
         const requestId = decodeURIComponent(reqCancelMatch[1]);
         const existing = store.getPurchaseRequest(requestId);
         if (!existing) {
-          sendJson(res, 404, { error: 'Purchase request not found' });
+          sendJson(res, 404, { error: 'Purchase request not found', code: 'REQUEST_NOT_FOUND' });
           return;
         }
         if (existing.status !== 'requested' && existing.status !== 'offered') {
@@ -3005,7 +3134,7 @@ export async function startIndexerServer(
         const cancelTokenHash = createHash('sha256').update(cancelToken, 'utf8').digest('hex');
         const updated = store.cancelPurchaseRequest(requestId, cancelTokenHash);
         if (!updated) {
-          sendJson(res, 403, { error: 'Invalid cancellation token' });
+          sendJson(res, 403, { error: 'Invalid cancellation token', code: 'INVALID_CANCEL_TOKEN' });
           return;
         }
         emitToSeller(updated.creatorId, 'request_cancelled', { request: updated });
@@ -3019,7 +3148,7 @@ export async function startIndexerServer(
         const requestId = decodeURIComponent(reqOfferMatch[1]);
         const existing = store.getPurchaseRequest(requestId);
         if (!existing) {
-          sendJson(res, 404, { error: 'Purchase request not found' });
+          sendJson(res, 404, { error: 'Purchase request not found', code: 'REQUEST_NOT_FOUND' });
           return;
         }
         if (existing.status !== 'requested') {
@@ -3090,7 +3219,7 @@ export async function startIndexerServer(
         const requestId = decodeURIComponent(reqFundMatch[1]);
         const existing = store.getPurchaseRequest(requestId);
         if (!existing) {
-          sendJson(res, 404, { error: 'Purchase request not found' });
+          sendJson(res, 404, { error: 'Purchase request not found', code: 'REQUEST_NOT_FOUND' });
           return;
         }
         const raw = await readBody(req, 256 * 1024);
@@ -3119,7 +3248,7 @@ export async function startIndexerServer(
             ? createHash('sha256').update(provided, 'utf8').digest('hex')
             : null;
           if (!providedHash || providedHash !== requiredCancelTokenHash) {
-            sendJson(res, 403, { error: 'Valid buyer cancelToken required' });
+            sendJson(res, 403, { error: 'Valid buyer cancelToken required', code: 'INVALID_CANCEL_TOKEN' });
             return;
           }
         }
@@ -3185,7 +3314,7 @@ export async function startIndexerServer(
         const requestId = decodeURIComponent(reqWaitMatch[1]);
         const existing = store.getPurchaseRequest(requestId);
         if (!existing) {
-          sendJson(res, 404, { error: 'Purchase request not found' });
+          sendJson(res, 404, { error: 'Purchase request not found', code: 'REQUEST_NOT_FOUND' });
           return;
         }
         const raw = await readBody(req, 64 * 1024);
@@ -3237,7 +3366,7 @@ export async function startIndexerServer(
         }
         const updated = store.markRequestWaitingConfirm(requestId, effectiveNote);
         if (!updated) {
-          sendJson(res, 404, { error: 'Purchase request not found' });
+          sendJson(res, 404, { error: 'Purchase request not found', code: 'REQUEST_NOT_FOUND' });
           return;
         }
         emitToRequest(updated);
@@ -3250,7 +3379,7 @@ export async function startIndexerServer(
         const requestId = decodeURIComponent(reqClaimMatch[1]);
         const existing = store.getPurchaseRequest(requestId);
         if (!existing) {
-          sendJson(res, 404, { error: 'Purchase request not found' });
+          sendJson(res, 404, { error: 'Purchase request not found', code: 'REQUEST_NOT_FOUND' });
           return;
         }
         const raw = await readBody(req, 2 * 1024 * 1024);
@@ -3288,7 +3417,7 @@ export async function startIndexerServer(
           }
           const updated = store.markRequestClaimedSealed(requestId, parsed.sealedClaimEnvelope);
           if (!updated) {
-            sendJson(res, 404, { error: 'Purchase request not found' });
+            sendJson(res, 404, { error: 'Purchase request not found', code: 'REQUEST_NOT_FOUND' });
             return;
           }
           // Claiming escrow is active seller work: bump the persistent activity clock.
@@ -3349,7 +3478,7 @@ export async function startIndexerServer(
         }
         const updated = store.markRequestClaimed(requestId, parsed.claimTxId, parsed.claimTxHex);
         if (!updated) {
-          sendJson(res, 404, { error: 'Purchase request not found' });
+          sendJson(res, 404, { error: 'Purchase request not found', code: 'REQUEST_NOT_FOUND' });
           return;
         }
         // Claiming escrow is active seller work: bump the persistent activity clock.
@@ -3380,13 +3509,13 @@ export async function startIndexerServer(
             ? createHash('sha256').update(cancelToken, 'utf8').digest('hex')
             : null;
           if (!providedHash || providedHash !== requiredCancelTokenHash) {
-            sendJson(res, 403, { error: 'Valid buyer cancelToken required' });
+            sendJson(res, 403, { error: 'Valid buyer cancelToken required', code: 'INVALID_CANCEL_TOKEN' });
             return;
           }
         }
         const updated = store.markRequestRefunded(requestId, refundTxId);
         if (!updated) {
-          sendJson(res, 404, { error: 'Purchase request not found' });
+          sendJson(res, 404, { error: 'Purchase request not found', code: 'REQUEST_NOT_FOUND' });
           return;
         }
         emitToRequest(updated);
@@ -3399,7 +3528,7 @@ export async function startIndexerServer(
         const requestId = decodeURIComponent(reqSingleMatch[1]);
         const found = store.getPurchaseRequest(requestId);
         if (!found) {
-          sendJson(res, 404, { error: 'Purchase request not found' });
+          sendJson(res, 404, { error: 'Purchase request not found', code: 'REQUEST_NOT_FOUND' });
           return;
         }
         sendJson(res, 200, { request: found });
@@ -3412,7 +3541,7 @@ export async function startIndexerServer(
           sendJson(
             res,
             429,
-            { error: 'Defect report rate limit exceeded; retry in a minute' },
+            { error: 'Defect report rate limit exceeded; retry in a minute', code: 'RATE_LIMITED' },
             { 'retry-after': '60' },
           );
           return;
@@ -3703,7 +3832,7 @@ export async function startIndexerServer(
           sendJson(
             res,
             429,
-            { error: 'Defect report reply rate limit exceeded; retry in a minute' },
+            { error: 'Defect report reply rate limit exceeded; retry in a minute', code: 'RATE_LIMITED' },
             { 'retry-after': '60' },
           );
           return;
@@ -3786,7 +3915,7 @@ export async function startIndexerServer(
       const syncMatch = path.match(/^\/api\/library-sync\/([0-9a-f]{64})$/);
       if (syncMatch && req.method === 'PUT') {
         if (!requestLimiter.consume(clientKey(req, trustProxy)).allowed) {
-          sendJson(res, 429, { error: 'Library sync rate limit exceeded; retry shortly' });
+          sendJson(res, 429, { error: 'Library sync rate limit exceeded; retry shortly', code: 'RATE_LIMITED' });
           return;
         }
         const slotId = syncMatch[1];
@@ -3838,8 +3967,12 @@ export async function startIndexerServer(
         return;
       }
 
-      sendJson(res, 404, { error: 'Not found' });
+      sendJson(res, 404, { error: 'Not found', code: 'NOT_FOUND' });
     } catch (err) {
+      if (err instanceof SyntaxError) {
+        sendJson(res, 400, { error: 'Invalid JSON request body', code: 'INVALID_JSON' });
+        return;
+      }
       const message = err instanceof Error ? err.message : String(err);
       sendJson(res, 500, { error: message });
     }

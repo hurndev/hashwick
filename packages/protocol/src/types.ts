@@ -400,11 +400,64 @@ export interface HashwickReceipt {
   createdAt: string;
 }
 
+/**
+ * Portable, self-contained buyer swap backup (`.hashwick-swap` / `hashwick.swap.v1`).
+ * Contains the buyer-side secrets required to claim, refund, or recover a purchase
+ * after the original browser session is gone. Storefronts never see this payload.
+ */
+export interface HashwickSwapBackup {
+  schema: 'hashwick.swap.v1';
+  storefrontUrl: string;
+  chain: HashwickChain;
+  network: HashwickNetwork;
+  requestId: string;
+  listingId: string;
+  creatorId: string;
+  listingTitle: string;
+  masterKeyCommitment: string;
+  buyerKemPubkeyHex: string;
+  buyerKemSecretKeyHex: string;
+  buyerEscrowPrivateKeyHex: string;
+  buyerEscrowPubkeyHex: string;
+  cancelTokenHex?: string | null;
+  signedOffer?: SignedWrappedOffer | null;
+  escrowAddress?: string | null;
+  escrowTxId?: string | null;
+  escrowVout?: number | null;
+  amountSats?: number | null;
+  refundTimeoutBlocks?: number | null;
+  buyerChangePkhHex?: string | null;
+  claimTxId?: string | null;
+  preimageTHex?: string | null;
+  kMasterHex?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 /** Supported settlement blockchains for a Hashwick storefront deployment. */
 export type HashwickChain = 'bch' | 'kaspa';
 
 /** Supported networks across BCH (`chipnet`/`mainnet`) and Kaspa (`testnet-10`/`mainnet`). */
 export type HashwickNetwork = 'chipnet' | 'testnet-10' | 'mainnet';
+
+/** Optional discovery capabilities advertised by a Storefront API v1 indexer. */
+export interface IndexerCapabilities {
+  chainHelper: boolean;
+  sse: boolean;
+  randomSampling: boolean;
+  pagination: boolean;
+  swapExportFormat: 'hashwick.swap.v1';
+}
+
+/** Chain-specific defaults (fees, ticker names, atomic units) advertised to clients. */
+export interface IndexerChainDefaults {
+  instantRefundTimeoutUnits: number;
+  defaultManualRefundHours: number;
+  unitLabel: 'blocks' | 'daa';
+  ticker: 'BCH' | 'KAS';
+  minorUnitName: 'satoshis' | 'sompi';
+  atomicUnitsPerCoin: number;
+}
 
 /** Storefront indexer discovery policy returned by `GET /api/indexer-info`. */
 export interface IndexerInfo {
@@ -420,6 +473,14 @@ export interface IndexerInfo {
   maxUploadBytes: number;
   /** Optional storefront moderator ML-KEM-768 pubkey for opt-in private dispute inspection. */
   moderatorKemPubkeyHex?: string | null;
+  /** Storefront API major version (v1 indexers advertise `1`). */
+  apiVersion?: number;
+  /** Wire/protocol version (v1.2 indexers advertise `'1.2'`). */
+  protocolVersion?: string;
+  /** Optional feature flags for clients that negotiate capabilities. */
+  capabilities?: IndexerCapabilities;
+  /** Optional chain-specific timeout/unit defaults. */
+  chainDefaults?: IndexerChainDefaults;
 }
 
 /** Objective cryptographic proof that an unlocked listing's ciphertext failed GCM auth or plaintextSha256. */

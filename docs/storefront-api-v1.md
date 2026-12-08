@@ -1,0 +1,391 @@
+# Hashwick Storefront API v1
+
+Developer reference for storefront (`apps/indexer`) HTTP APIs used by buyers, sellers, and
+browser wallets. The API is intentionally unauthenticated for buyer paths: clients never send
+plaintext wrapped keys, `K_master`, or buyer secrets to a storefront. All JSON responses carry
+`x-hashwick-api-version: 1`.
+
+Base URL examples use `https://storefront.example`.
+
+## Discovery
+
+### `GET /api/indexer-info`
+
+Static storefront policy and capability discovery. Legacy fields are unchanged; v1 clients may
+read the optional additive fields below.
+
+```json
+{
+  "name": "Example Storefront",
+  "chain": "bch",
+  "network": "chipnet",
+  "policy": "fee",
+  "feeAddress": "bchtest:p…",
+  "minFeeSats": 1000,
+  "salesCutPercent": 0,
+  "approvalRequired": false,
+  "nonRefundableIfModerated": true,
+  "maxUploadBytes": 2147483648,
+  "moderatorKemPubkeyHex": null,
+  "apiVersion": 1,
+  "protocolVersion": "1.2",
+  "capabilities": {
+    "chainHelper": true,
+    "sse": true,
+    "randomSampling": true,
+    "pagination": true,
+    "swapExportFormat": "hashwick.swap.v1"
+  },
+  "chainDefaults": {
+    "instantRefundTimeoutUnits": 2,
+    "defaultManualRefundHours": 24,
+    "unitLabel": "blocks",
+    "ticker": "BCH",
+    "minorUnitName": "satoshis",
+    "atomicUnitsPerCoin": 100000000
+  }
+}
+```
+
+`chainDefaults` is chain-aware: Kaspa storefronts report `unitLabel: "daa"`,
+`ticker: "KAS"`, and `minorUnitName: "sompi"`.
+
+### `GET /api/health`
+
+Liveness/readiness probe. Never rate-limited. Returns `200` while the HTTP process is up.
+
+```json
+{
+  "ok": true,
+  "chain": "bch",
+  "network": "chipnet",
+  "apiVersion": 1,
+  "chainProviderReady": true,
+  "uptimeSec": 42
+}
+```
+
+`chainProviderReady` is `false` when the storefront has no BCH `NetworkProvider` / Kaspa REST
+client configured; discovery still succeeds, but `/api/chain/*` helpers return `503`.
+
+### API version header
+
+Every `sendJson` response includes:
+
+```
+x-hashwick-api-version: 1
+```
+
+and exposes it to browser `fetch` callers via `access-control-expose-headers`. Errors may also
+include `retry-after` on `429` responses.
+
+## Catalog
+
+### `GET /api/listings`
+
+Returns approved, active listings, dynamically enriched with live seller presence.
+
+Query parameters (all optional):
+
+| Parameter | Meaning |
+| --- | --- |
+| `category` | Exact category (`Music`, `Books & Zines`, `Software`, `Datasets`, `Audio & Samples`, `Other`) or `All`. |
+| `q` | Case-insensitive search across title, subtitle, creator name, verified domain, category, and creator profile. |
+| `creatorId` | Filter to one creator. |
+| `mode` | Filter by live fulfilment mode (`instant`, `next-block`, `manual`). |
+| `includeAutoHidden` | `true` includes inactivity-auto-hidden listings. |
+| `limit` | Page size, integer `1..200`. Omit to return every match (legacy behaviour). |
+| `offset` | Zero-based offset, integer `>= 0`. Default `0`. |
+| `sort` | `newest`, `price_asc`, or `price_desc`. Omit to keep the storefront's default order. |
+| `includePending` | Admin token only: include pending listings. |
+| `includeDelisted` | Admin token only: include delisted listings. |
+
+Response (always includes pagination metadata):
+
+```json
+{
+  "listings": [],
+  "total": 123,
+  "limit": 20,
+  "offset": 0,
+  "hasMore": true
+}
+```
+
+When `limit` is omitted, `limit` equals `total` and all matching items are returned, preserving
+pre-v1 clients. `hasMore` is `offset + listings.length < total`. Explicitly supplying an invalid
+`limit`, `offset`, or `sort` returns `400` with `code: "INVALID_QUERY"`.
+
+### `GET /api/listings/:listingId`
+
+Returns `{ "listing": { ... } }`. Direct links resolve even for auto-hidden listings. Delisted or
+non-approved listings return `404` with `code: "LISTING_NOT_FOUND"` unless an admin token is
+present.
+
+### `GET /api/creators/:creatorId/profile`
+
+Returns the latest creator-signed global profile:
+
+```json
+{ "profile": { "body": { "version": 1, "revision": 3, "...": "..." }, "creatorPublicKeyHex": "…", "signatureHex": "…" } }
+```
+
+Unknown creators return `{ "profile": null }`.
+
+## Blind post-quantum purchase flow
+
+The storefront relays opaque ML-KEM-768 envelopes. It must never receive plaintext wrapped keys,
+`K_master`, or on-chain escrow linkage.
+
+### `POST /api/requests`
+
+Create a purchase request addressed to a seller.
+
+```json
+{
+  "listingId": "lst_…",
+  "buyerKemPubkeyHex": "…",
+  "cancelTokenHash": "sha256(cancelToken) optional",
+  "purchaseMode": "instant | next-block | manual",
+  "quantity": 1,
+  "offerSats": 25000,
+  "requestKind": "escrow | direct_invoice"
+}
+```
+
+Returns `201` with `{ "request": { ... }, "sellerOnline": true }`.
+
+Errors: `400` invalid fields, `404`/`LISTING_NOT_FOUND`, `403` listing not for sale, `409` with
+`LISTING_PAUSED` (inactivity auto-hide) or `INSTANT_UNAVAILABLE` (seller offline / not instant),
+and `429`/`RATE_LIMITED`.
+
+### `GET /api/requests/:requestId`
+
+Returns `{ "request": { ... } }`. Unknown ids return `404` with `code: "REQUEST_NOT_FOUND"`.
+
+### `GET /api/requests/:requestId/events`
+
+Server-Sent Events stream. Emits `request_updated`, `request_created`, `request_funded`,
+`request_cancelled`, and related events as the request lifecycle changes. Subject to concurrent
+SSE limits per IP; exceeding them returns `429`/`RATE_LIMITED`.
+
+### `POST /api/requests/:requestId/fund`
+
+Attach either an opaque ML-KEM-768 `sealedFundingEnvelope` (preferred, blind mode) or explicit
+funding fields (legacy/compatibility). If the buyer registered a cancel token hash, the request
+body must include a matching `cancelToken`.
+
+```json
+{
+  "sealedFundingEnvelope": { "kem_ciphertext_hex": "…", "nonce_hex": "…", "ciphertext_hex": "…" },
+  "refundTimeoutBlocks": 144,
+  "cancelToken": "optional 64-char hex"
+}
+```
+
+Returns `200` with `{ "request": { ... } }`. Invalid cancel tokens return `403` with
+`code: "INVALID_CANCEL_TOKEN"`.
+
+### `POST /api/requests/:requestId/cancel`
+
+Cancel an unfunded request (`requested`/`offered`).
+
+```json
+{ "cancelToken": "64-char hex" }
+```
+
+Returns `200` with the updated request. Invalid tokens return `403`/`INVALID_CANCEL_TOKEN`;
+non-cancellable states return `409`.
+
+### `POST /api/requests/:requestId/refund`
+
+Record a buyer unilateral refund after the CSV/DAA timeout.
+
+```json
+{ "refundTxId": "…", "cancelToken": "optional 64-char hex" }
+```
+
+Returns `200` with the updated request. Unknown requests return `404`/`REQUEST_NOT_FOUND`.
+
+### Related lifecycle endpoints
+
+| Endpoint | Purpose |
+| --- | --- |
+| `POST /api/requests/:id/offer` | Seller attaches signed opaque sealed offer. |
+| `POST /api/requests/:id/waiting-confirm` | Seller-signed waiting-for-confirmation note. |
+| `POST /api/requests/:id/claim` | Seller attaches sealed claim envelope / claim tx metadata. |
+
+## Content-addressed blobs
+
+### `GET /blobs/:sha256`
+
+Download an opaque encrypted blob by 64-char lowercase hex SHA-256. Public blobs are readable
+only while referenced by an approved, active listing; moderators may inspect pending media with
+`x-admin-token`. Responses include `accept-ranges: bytes` and support single-range requests:
+
+```http
+Range: bytes=0-65535
+```
+
+A valid range returns `206 Partial Content` with `content-range`; an unsatisfiable range returns
+`416`. Unknown or non-public blobs return `404` with `code: "BLOB_NOT_FOUND"`.
+
+Uploads use `POST /api/blobs` with the raw ciphertext body; the response is
+`{ "sha256": "…", "sizeBytes": 123 }`. Uploads are rate-limited (`429`/`RATE_LIMITED`).
+
+## Chain helpers
+
+All `/api/chain/*` routes are rate-limited as a group (default 120 requests/IP/minute) and return
+`503` with `code: "CHAIN_UNAVAILABLE"` when no provider is configured. They never accept private
+keys.
+
+### `GET /api/chain/status`
+
+```json
+{ "chain": "bch", "network": "chipnet", "blockHeight": 800000 }
+```
+
+Kaspa storefronts additionally include `virtualDaaScore`.
+
+### `GET /api/chain/utxos?address=…`
+
+```json
+{
+  "utxos": [
+    { "txid": "…", "vout": 0, "satoshis": 25000 }
+  ]
+}
+```
+
+Kaspa UTXOs include `blockDaaScore` and `scriptPublicKeyHex`.
+
+### `POST /api/chain/escrow-status`
+
+```json
+{ "escrowAddress": "…", "fundTxId": "optional txid", "refundTimeoutBlocks": 144 }
+```
+
+Returns confirmation progress and refund readiness:
+
+```json
+{
+  "blockHeight": 800000,
+  "confirmations": 12,
+  "blocksRemaining": 132,
+  "canRefund": false,
+  "spent": false,
+  "utxos": []
+}
+```
+
+Kaspa responses include `virtualDaaScore` and use DAA scores.
+
+### `POST /api/chain/extract-preimage`
+
+Extract the revealed 32-byte preimage from a claim transaction.
+
+```json
+{ "hashLockHex": "…", "claimTxHex": "…" }
+```
+
+or `{ "hashLockHex": "…", "claimTxId": "…" }` (BCH provider lookup). Returns
+`{ "preimageTHex": "…" }`. A tx with no matching preimage returns `404`.
+
+### `POST /api/chain/broadcast`
+
+BCH:
+
+```json
+{ "rawTxHex": "…" }
+```
+
+Kaspa:
+
+```json
+{ "transaction": { "version": 0, "inputs": [], "outputs": [] } }
+```
+
+or `{ "rawTxHex": "<JSON-stringified transaction>" }`. Returns `{ "txid": "…" }`; already-known
+transactions return `200` with `alreadyBroadcast: true`.
+
+### `POST /api/chain/fee-estimate`
+
+Kaspa only. Returns the current fee estimate used by the storefront.
+
+### Other helpers
+
+| Endpoint | Purpose |
+| --- | --- |
+| `POST /api/chain/escrow-address` | Derive a P2SH escrow address from public parameters. |
+| `POST /api/chain/find-anchor` | BCH-only: locate a listing's `HWK1` OP_RETURN anchor. |
+
+## Structured error codes
+
+Error responses keep the human-readable `error` string and add a stable `code` where defined:
+
+```json
+{ "error": "Listing not found", "code": "LISTING_NOT_FOUND" }
+```
+
+| HTTP | `code` | Meaning |
+| --- | --- | --- |
+| `400` | `INVALID_JSON` | Request body was not valid JSON. |
+| `400` | `INVALID_QUERY` | Invalid `limit`, `offset`, or `sort`. |
+| `404` | `NOT_FOUND` | Unknown route. |
+| `404` | `LISTING_NOT_FOUND` | Listing does not exist or is not publicly visible. |
+| `404` | `REQUEST_NOT_FOUND` | Purchase request does not exist. |
+| `404` | `BLOB_NOT_FOUND` | Blob is unknown or not publicly accessible. |
+| `403` | `INVALID_CANCEL_TOKEN` | Missing or wrong buyer cancel token. |
+| `409` | `LISTING_PAUSED` | Seller inactivity has temporarily paused paid purchases. |
+| `409` | `INSTANT_UNAVAILABLE` | Instant fulfilment is no longer available. |
+| `429` | `RATE_LIMITED` | Client exceeded a storefront rate limit; honour `retry-after`. |
+| `503` | `CHAIN_UNAVAILABLE` | Chain helper requested but no provider is configured. |
+
+Codes are additive: existing clients that only read `error` keep working.
+
+## Portable swap backup (`hashwick.swap.v1`)
+
+Buyer wallets can export a self-contained backup so a purchase can be claimed, refunded, or
+recovered after the browser session is gone. Storefronts never receive this payload.
+
+```ts
+interface HashwickSwapBackup {
+  schema: 'hashwick.swap.v1';
+  storefrontUrl: string;
+  chain: 'bch' | 'kaspa';
+  network: 'chipnet' | 'testnet-10' | 'mainnet';
+  requestId: string;
+  listingId: string;
+  creatorId: string;
+  listingTitle: string;
+  masterKeyCommitment: string;
+  buyerKemPubkeyHex: string;
+  buyerKemSecretKeyHex: string;
+  buyerEscrowPrivateKeyHex: string;
+  buyerEscrowPubkeyHex: string;
+  cancelTokenHex?: string | null;
+  signedOffer?: SignedWrappedOffer | null;
+  escrowAddress?: string | null;
+  escrowTxId?: string | null;
+  escrowVout?: number | null;
+  amountSats?: number | null;
+  refundTimeoutBlocks?: number | null;
+  buyerChangePkhHex?: string | null;
+  claimTxId?: string | null;
+  preimageTHex?: string | null;
+  kMasterHex?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+```
+
+The type is exported from `@hashwick/protocol`. Treat every `*SecretKey*`, `cancelTokenHex`,
+`preimageTHex`, and `kMasterHex` field as sensitive wallet material: encrypt at rest and never
+transmit it to a storefront.
+
+## Cross-language golden vectors
+
+`packages/contracts/test-vectors/hashwick-v1.json` contains deterministic vectors for canonical
+signing payloads, BCH escrow/refund/claim transactions, and Kaspa escrow/refund/claim
+transactions (including the exact Schnorr signature script). Independently implemented Rust
+clients should reproduce those bytes exactly.
