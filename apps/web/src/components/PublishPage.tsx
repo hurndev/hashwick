@@ -340,13 +340,27 @@ export const PublishPage: React.FC<PublishPageProps> = ({
     const justConnected = Boolean(currentAddr && currentAddr !== prevConnectedAddressRef.current);
     prevConnectedAddressRef.current = currentAddr;
     if (!connectedWallet) return;
+
+    const currentPayout = payoutAddress.trim();
+    const walletAddress = connectedWallet.address?.trim() ?? '';
+    // A wallet that just connected and exposes a receive xpub/tpub should default to
+    // Anonymous mode, unless the user already has a different payout destination.
+    const canUseWalletKey =
+      !currentPayout || (walletAddress.length > 0 && currentPayout === walletAddress);
+    if (justConnected && walletPayoutXpub && canUseWalletKey) {
+      setPayoutMode('anonymous');
+      setPayoutAddress(walletPayoutXpub);
+      setSavedXpubDraft(walletPayoutXpub);
+      return;
+    }
+
     if (payoutMode === 'anonymous') {
       if (walletPayoutXpub) {
         setPayoutAddress((current) => {
           const trimmed = current.trim();
           return !trimmed || trimmed === connectedWallet.address ? walletPayoutXpub : current;
         });
-      } else if (justConnected && !payoutAddress.trim() && connectedWallet.address) {
+      } else if (justConnected && !currentPayout && connectedWallet.address) {
         // Wallet just connected without an extended public key (e.g. KasWare, Kastle, WC2):
         // default to Transparent mode with the connected address (while still letting the user
         // manually click Anonymous to paste a kpub / xpub).

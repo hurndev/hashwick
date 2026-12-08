@@ -142,11 +142,15 @@ export const PublishSuccess: React.FC<PublishSuccessProps> = ({
           </div>
         ) : (
           <div className="flex items-start gap-3 rounded-xl border border-[var(--hw-border-strong)] bg-[var(--hw-bg)] p-4 text-sm">
-            {samplePhase === 'publishing' ? (
-              <Loader2 className="h-5 w-5 animate-spin text-[var(--hw-verified)] shrink-0 mt-0.5" />
-            ) : (
-              <Clock className="h-5 w-5 text-[var(--hw-accent)] shrink-0 mt-0.5" />
-            )}
+            <Loader2
+              className={`h-5 w-5 animate-spin shrink-0 mt-0.5 ${
+                samplePhase === 'error'
+                  ? 'text-[var(--hw-warning)]'
+                  : samplePhase === 'publishing'
+                    ? 'text-[var(--hw-verified)]'
+                    : 'text-[var(--hw-accent)]'
+              }`}
+            />
             <div className="space-y-1">
               <div className="font-semibold text-[var(--hw-ink)]">
                 {samplePhase === 'publishing'
