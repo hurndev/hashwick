@@ -299,14 +299,6 @@ export const SellerVaultCard: React.FC<SellerVaultCardProps> = ({
             </>
           ) : (
             <div className="w-full space-y-4">
-              {showIdentityHighlight && (
-                <div
-                  role="alert"
-                  className="rounded-xl border border-[var(--hw-accent)]/35 bg-[var(--hw-accent-soft)] px-3.5 py-2.5 text-sm font-medium text-[var(--hw-ink)]"
-                >
-                  Create or restore your seller identity below before adding a listing.
-                </div>
-              )}
               <form
                 className="w-full flex flex-col lg:flex-row lg:items-end gap-4"
                 onSubmit={(event) => {

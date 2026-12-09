@@ -122,7 +122,7 @@ interface PublishDraft {
   description: string;
   priceBch: string;
   payoutAddress: string;
-  category: Exclude<Category, 'All'>;
+  category: Exclude<Category, 'All'> | '';
   autoSpeed: 'instant' | 'next-block';
   maxRefundHours: string;
   fileName?: string;
@@ -133,14 +133,18 @@ function loadPublishDraft(): PublishDraft | null {
     const raw = window.localStorage.getItem(publishDraftStorageKey());
     if (!raw) return null;
     const draft = JSON.parse(raw) as Partial<PublishDraft>;
-    if (!PUBLISH_CATEGORIES.includes(draft.category as Exclude<Category, 'All'>)) return null;
+    const draftCategory =
+      typeof draft.category === 'string' &&
+      PUBLISH_CATEGORIES.includes(draft.category as Exclude<Category, 'All'>)
+        ? draft.category
+        : '';
     return {
       title: typeof draft.title === 'string' ? draft.title : '',
       subtitle: typeof draft.subtitle === 'string' ? draft.subtitle : '',
       description: typeof draft.description === 'string' ? draft.description : '',
       priceBch: typeof draft.priceBch === 'string' ? draft.priceBch : '',
       payoutAddress: typeof draft.payoutAddress === 'string' ? draft.payoutAddress : '',
-      category: draft.category as Exclude<Category, 'All'>,
+      category: draftCategory,
       autoSpeed: draft.autoSpeed === 'next-block' ? 'next-block' : 'instant',
       maxRefundHours:
         typeof draft.maxRefundHours === 'string' ? draft.maxRefundHours : '48',
@@ -213,11 +217,11 @@ export const PublishPage: React.FC<PublishPageProps> = ({
   const [savedAddressDraft, setSavedAddressDraft] = useState(() =>
     payoutAddress && !isValidHdXpub(payoutAddress) ? payoutAddress : '',
   );
-  const [category, setCategory] = useState<Exclude<Category, 'All'>>(() => {
-    const raw = editBody?.category ?? initialDraft?.category ?? 'Music';
+  const [category, setCategory] = useState<Exclude<Category, 'All'> | ''>(() => {
+    const raw = editBody?.category ?? initialDraft?.category ?? '';
     return PUBLISH_CATEGORIES.includes(raw as Exclude<Category, 'All'>)
       ? (raw as Exclude<Category, 'All'>)
-      : 'Music';
+      : '';
   });
   const [subtitle, setSubtitle] = useState(editBody?.subtitle ?? initialDraft?.subtitle ?? '');
   const [description, setDescription] = useState(
@@ -599,6 +603,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
         }
       }
       if (!cleanTitle) throw new Error('Enter a title for your listing.');
+      if (!category) throw new Error('Choose a category for your listing.');
       if (!isFreeRelease && !payoutAddress.trim()) {
         throw new Error(
           `Enter the ${isKaspa ? 'Kaspa xpub or address' : 'BCH xpub, tpub, or address'} where you want to receive sales.`,
@@ -1254,13 +1259,22 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                 </div>
                 <div className="sm:col-span-4">
                   <label className="block text-sm font-medium text-[var(--hw-ink-muted)] mb-1.5">
-                    Category
+                    Category <span className="font-normal text-[var(--hw-ink-faint)]">(required)</span>
                   </label>
                   <select
                     value={category}
-                    onChange={(e) => setCategory(e.target.value as Exclude<Category, 'All'>)}
-                    className="w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-3.5 py-2.5 text-sm text-[var(--hw-ink)] focus:outline-none focus:border-[var(--hw-accent)]"
+                    onChange={(e) =>
+                      setCategory(e.target.value === '' ? '' : (e.target.value as Exclude<Category, 'All'>))
+                    }
+                    className={`w-full rounded-xl border bg-[var(--hw-bg)] px-3.5 py-2.5 text-sm focus:outline-none focus:border-[var(--hw-accent)] ${
+                      category
+                        ? 'border-[var(--hw-border)] text-[var(--hw-ink)]'
+                        : 'border-[var(--hw-accent)]/45 text-[var(--hw-ink-muted)]'
+                    }`}
                   >
+                    <option value="" disabled>
+                      Select a category…
+                    </option>
                     {PUBLISH_CATEGORIES.map((cat) => (
                       <option key={cat} value={cat}>
                         {cat}
