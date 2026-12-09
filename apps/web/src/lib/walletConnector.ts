@@ -762,7 +762,9 @@ class BchWalletConnector {
       if (!resp?.signedTransaction) {
         throw new Error('Wallet rejected transaction signing.');
       }
-      const txid = resp.signedTransactionHash || computeTxId(hexToBin(resp.signedTransaction));
+      // Compute the txid from the signed bytes rather than trusting the wallet's claimed hash:
+      // the signed transaction is the artifact that actually goes on-chain.
+      const txid = computeTxId(hexToBin(resp.signedTransaction));
       onSigned?.();
       // WalletConnect wallets with broadcast:true (like Cashonize) broadcast directly; if our
       // fallback broadcast sees "already known / in block chain", treat it as success.
