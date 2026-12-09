@@ -4,6 +4,7 @@
 // directly in the browser without any local Node.js bridge.
 
 import {
+  KASPA_ESCROW_SPEND_FLOOR_FEE_SOMPI,
   buildKaspaClaimTx,
   buildSignedClaimTxBrowser,
   deriveHashLockEscrowAddress,
@@ -43,9 +44,9 @@ import {
 } from './wasmCrypto';
 import {
   fetchFiatRatesLive,
-  fetchKaspaFeeEstimateLive,
   fetchLiveListings,
   INDEXER_URL,
+  resolveKaspaEscrowSpendFeeSompi,
   uploadBlobWithRetry,
   type LivePurchaseRequest,
   type LiveBlobUploadRetry,
@@ -2234,19 +2235,11 @@ async function claimKaspaRequestFromBrowserVault(
     redeemScriptHex: derivedEscrow.redeemScriptHex,
     hashLockHex: session.hashLockHex,
     payoutAddress,
-    feeSompi: 50_000n,
+    feeSompi: KASPA_ESCROW_SPEND_FLOOR_FEE_SOMPI,
     dustThresholdSompi: 10_000n,
   });
 
-  let feeSompi = 50_000n;
-  try {
-    const estimate = await fetchKaspaFeeEstimateLive(kaspaTxToRestModel(draft.transaction));
-    if (typeof estimate.feeSompi === 'number' && estimate.feeSompi > 0) {
-      feeSompi = BigInt(Math.ceil(estimate.feeSompi));
-    }
-  } catch {
-    // Keep the conservative fixed draft fee when the estimate endpoint is unavailable.
-  }
+  const feeSompi = await resolveKaspaEscrowSpendFeeSompi(kaspaTxToRestModel(draft.transaction));
   if (totalIn < feeSompi + 10_000n) {
     throw new Error(
       `Escrow balance (${totalIn} sompi) cannot cover the estimated ${feeSompi} sompi Kaspa fee.`,

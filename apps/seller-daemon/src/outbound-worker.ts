@@ -35,6 +35,8 @@ import {
   type WrappedOfferBody,
 } from '@hashwick/protocol';
 import {
+  KASPA_ESCROW_SPEND_COMPUTE_MASS,
+  KASPA_ESCROW_SPEND_FLOOR_FEE_SOMPI,
   buildClaimEscrowTx,
   buildKaspaClaimTx,
   checkZeroConfSafety,
@@ -1555,13 +1557,36 @@ export class OutboundSellerWorker {
       preimageHex: session.preimageTHex,
       payoutAddress,
     };
-    const draftClaim = buildKaspaClaimTx({ ...buildParams, feeSompi: 50_000n });
-    let feeSompi = 50_000n;
+    const draftClaim = buildKaspaClaimTx({
+      ...buildParams,
+      feeSompi: KASPA_ESCROW_SPEND_FLOOR_FEE_SOMPI,
+    });
+    // Resolve the fee so it can never underpay the network minimum ("fees under the required
+    // amount"): scale the live feerate by the node-reported draft mass, or by the measured
+    // escrow-spend mass when the mass call fails. Only a total feerate outage falls back to the
+    // fixed floor — never to a small constant that current feerates reject outright.
+    let feerate = 0;
     try {
-      const estimate = await kaspaClient.estimateFeeForTransaction(draftClaim.transaction);
-      if (estimate.feeSompi > 0n) feeSompi = estimate.feeSompi;
+      const buckets = await kaspaClient.getFeeEstimate();
+      const bucketRate = Number(
+        buckets?.priorityBucket?.feerate ?? buckets?.normalBuckets?.[0]?.feerate ?? 0,
+      );
+      if (Number.isFinite(bucketRate) && bucketRate > 0) feerate = bucketRate;
     } catch {
-      // Offline/mocked REST failures fall back to the conservative 50,000 sompi floor.
+      // Feerate unavailable; the fixed floor clears observed network minimums.
+    }
+    let feeSompi = KASPA_ESCROW_SPEND_FLOOR_FEE_SOMPI;
+    if (feerate > 0) {
+      try {
+        const massEstimate = await kaspaClient.getTransactionMass(draftClaim.transaction);
+        const mass =
+          Number(massEstimate?.mass) > 0
+            ? Number(massEstimate.mass)
+            : KASPA_ESCROW_SPEND_COMPUTE_MASS;
+        feeSompi = BigInt(Math.ceil(mass * feerate * 1.25));
+      } catch {
+        feeSompi = BigInt(Math.ceil(KASPA_ESCROW_SPEND_COMPUTE_MASS * feerate * 1.25));
+      }
     }
     if (totalIn <= feeSompi) {
       throw new Error(

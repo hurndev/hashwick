@@ -1,4 +1,6 @@
 import {
+  KASPA_ESCROW_SPEND_COMPUTE_MASS,
+  KASPA_ESCROW_SPEND_FLOOR_FEE_SOMPI,
   buildKaspaRefundTx,
   buildSignedRefundTxBrowser,
   deriveHashLockEscrowAddress,
@@ -881,6 +883,39 @@ export async function fetchKaspaFeeEstimateLive(
   };
 }
 
+/**
+ * Resolve the fee for a Kaspa escrow spend (claim or refund) so it can never underpay the
+ * network's minimum: the node rejects a transaction whose fee is below mass x feerate
+ * ("fees under the required amount"). The live feerate is fetched first; with it, the fee is
+ * computed from the node-reported draft mass (or the measured escrow-spend mass when the
+ * mass call fails). Only when even the feerate is unavailable does a fixed floor apply —
+ * never a small constant that current feerates reject outright.
+ */
+export async function resolveKaspaEscrowSpendFeeSompi(
+  draft: KaspaTransaction | Record<string, unknown>,
+): Promise<bigint> {
+  let feerate = 0;
+  try {
+    const rate = await fetchKaspaFeeEstimateLive();
+    if (Number.isFinite(rate.feerate) && rate.feerate > 0) feerate = rate.feerate;
+  } catch {
+    // Feerate unavailable; the fixed floor clears observed network minimums.
+  }
+  if (feerate > 0) {
+    try {
+      const estimate = await fetchKaspaFeeEstimateLive(draft);
+      const mass =
+        typeof estimate.mass === 'number' && estimate.mass > 0
+          ? estimate.mass
+          : KASPA_ESCROW_SPEND_COMPUTE_MASS;
+      return BigInt(Math.ceil(mass * feerate * 1.25));
+    } catch {
+      return BigInt(Math.ceil(KASPA_ESCROW_SPEND_COMPUTE_MASS * feerate * 1.25));
+    }
+  }
+  return KASPA_ESCROW_SPEND_FLOOR_FEE_SOMPI;
+}
+
 export async function fetchEscrowStatusLive(params: {
   escrowAddress: string;
   fundTxId?: string;
@@ -1022,19 +1057,11 @@ export async function claimRefundLive(params: {
       redeemScriptHex: derivedEscrow.redeemScriptHex,
       refundAddress: cleanRefundAddr,
       refundTimeoutDaaScores: params.refundTimeoutBlocks,
-      feeSompi: 50_000n,
+      feeSompi: KASPA_ESCROW_SPEND_FLOOR_FEE_SOMPI,
       dustThresholdSompi: 10_000n,
     });
 
-    let feeSompi = 50_000n;
-    try {
-      const estimate = await fetchKaspaFeeEstimateLive(kaspaTxToRestModel(draft.transaction));
-      if (typeof estimate.feeSompi === 'number' && estimate.feeSompi > 0) {
-        feeSompi = BigInt(Math.ceil(estimate.feeSompi));
-      }
-    } catch {
-      // Keep the conservative fixed draft fee when the estimate endpoint is unavailable.
-    }
+    let feeSompi = await resolveKaspaEscrowSpendFeeSompi(kaspaTxToRestModel(draft.transaction));
     if (totalIn - feeSompi < 10_000n) {
       feeSompi = totalIn > 10_000n ? totalIn - 10_000n : feeSompi;
     }

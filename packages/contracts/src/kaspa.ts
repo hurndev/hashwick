@@ -649,6 +649,20 @@ export const SIG_HASH_ANYONECANPAY = 0x80;
 export const KASPA_DEFAULT_FEE_SOMPI = 5_000n;
 export const KASPA_DUST_THRESHOLD_SOMPI = 100_000n;
 /**
+ * Measured compute-only mass of a single-UTXO Kaspa escrow spend (claim or refund); a live node
+ * reported "compute mass 1774" for this transaction shape. Used to scale a feerate-based fee
+ * when the exact tx-mass estimate is unavailable.
+ */
+export const KASPA_ESCROW_SPEND_COMPUTE_MASS = 2_000;
+/**
+ * Last-resort fee floor for Kaspa escrow spends when neither the tx-mass estimate nor the live
+ * feerate is available. Clears a 100 sompi/mass network minimum (the highest observed on
+ * testnet-10) for the ~1,774 compute-mass spend shape with headroom, so an estimate outage
+ * degrades to a slightly higher fee rather than an on-chain rejection ("fees under the
+ * required amount").
+ */
+export const KASPA_ESCROW_SPEND_FLOOR_FEE_SOMPI = 250_000n;
+/**
  * Minimum output value that carries zero Kaspa storage mass (2 KAS). Kaspa charges storage mass
  * hyperbolically on small outputs, and near the 10M-maximum transaction mass an output below this
  * value makes wallets reject the transaction outright ("Storage mass exceeds maximum"). Verified
