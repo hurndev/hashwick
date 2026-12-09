@@ -300,7 +300,7 @@ export const AboutPage: React.FC<AboutPageProps> = ({
             <div className="space-y-1.5">
               <h3 className="text-base font-bold text-[var(--hw-ink)]">Join the Discord</h3>
               <p className="text-base leading-relaxed text-[var(--hw-ink-muted)]">
-                Chat with other users and the developer.
+                Chat with other users and the developer
               </p>
             </div>
             <span className="inline-flex items-center gap-1.5 text-sm font-bold text-[var(--hw-accent)] group-hover:underline">
@@ -318,9 +318,6 @@ export const AboutPage: React.FC<AboutPageProps> = ({
             </div>
             <div className="space-y-1.5">
               <h3 className="text-base font-bold text-[var(--hw-ink)]">Email the developer</h3>
-              <p className="text-base leading-relaxed text-[var(--hw-ink-muted)]">
-                Questions, feedback, or a listing issue — send an email directly.
-              </p>
             </div>
             <span className="inline-flex items-center gap-1.5 text-sm font-mono-code font-bold text-[var(--hw-verified)] group-hover:underline break-all">
               {CONTACT_EMAIL}
