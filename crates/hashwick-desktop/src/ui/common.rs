@@ -13,6 +13,42 @@ use crate::qr;
 /// Embedded Hashwick mark (light variant) used for the toolbar icon and the About dialog.
 const BRAND_MARK_SVG: &[u8] = include_bytes!("../../../../brand/hashwick-mark-light.svg");
 
+/// Bundled Unbounded wordmark font (the website's brand typeface, SIL Open Font License).
+const BRAND_FONT_TTF: &[u8] = include_bytes!("../../../../brand/fonts/Unbounded.ttf");
+
+/// Stage the bundled wordmark font on disk and register it with the display's font map.
+///
+/// The website renders its wordmark in Unbounded; the desktop bundles the TTF so the same
+/// font works on any machine without a system-wide font install. The font map is shared by
+/// every widget on the display, so registering once at window realize is enough for
+/// `font-family: 'Unbounded'` to resolve everywhere. Best effort: an unavailable cache dir
+/// leaves the wordmark on the fallback font.
+pub(crate) fn register_brand_font(widget: &impl IsA<gtk::Widget>) {
+    let Some(path) = stage_brand_font() else {
+        return;
+    };
+    let Some(map) = widget.pango_context().font_map() else {
+        return;
+    };
+    if map.add_font_file(&path).is_ok() {
+        map.changed();
+    }
+}
+
+/// Write the embedded TTF once to the user's cache directory, refreshing when outdated.
+fn stage_brand_font() -> Option<std::path::PathBuf> {
+    let dir = dirs::cache_dir()?.join("hashwick");
+    let path = dir.join("Unbounded.ttf");
+    let up_to_date = std::fs::metadata(&path)
+        .map(|meta| meta.len() as usize == BRAND_FONT_TTF.len())
+        .unwrap_or(false);
+    if !up_to_date {
+        std::fs::create_dir_all(&dir).ok()?;
+        std::fs::write(&path, BRAND_FONT_TTF).ok()?;
+    }
+    Some(path)
+}
+
 /// Remove every child of a plain `gtk::Box`.
 pub(crate) fn clear_box(box_: &gtk::Box) {
     while let Some(child) = box_.first_child() {

@@ -329,6 +329,11 @@ impl HashwickDesktop {
 
         let window = gtk4::ApplicationWindow::new(app);
         window.set_title(Some(APP_TITLE));
+        // The bundled Unbounded wordmark font can only be registered once the window's
+        // pango context exists; realize is the earliest reliable point.
+        window.connect_realize(|window| {
+            common::register_brand_font(window);
+        });
         common::install_desktop_integration();
         common::register_window_icon(&display, window.upcast_ref());
         window.set_default_size(1280, 840);
@@ -524,9 +529,9 @@ fn build_toolbar(shell: &Shell) -> gtk4::Widget {
     let bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
     bar.add_css_class("hw-toolbar");
 
-    bar.append(&common::brand_image(18));
+    bar.append(&common::brand_image(22));
 
-    let brand = gtk4::Label::new(Some("Hashwick"));
+    let brand = gtk4::Label::new(Some("hashwick"));
     brand.add_css_class("hw-brand");
     brand.set_valign(gtk4::Align::Center);
     bar.append(&brand);
@@ -698,9 +703,8 @@ fn show_about_dialog(shell: &Shell) {
     about.set_version(Some(env!("CARGO_PKG_VERSION")));
     about.set_website(Some("https://hashwick.org"));
     about.set_comments(Some(
-        "Trust-minimized desktop buyer for verified, post-quantum digital goods. \
-         ML-DSA-65 listing signatures, seller offers and KKW wrap proofs are verified \
-         locally; buyer keys and swap backups stay in your vault.",
+        "Trust-minimized desktop client for verified digital goods. Signatures, offers and \
+         proofs are verified locally; buyer keys and swap backups stay in your vault.",
     ));
     about.set_copyright(Some("Hashwick Contributors"));
     if let Some(texture) = common::brand_texture() {
@@ -1419,7 +1423,7 @@ fn handle_event(shell: &Shell, event: WorkerEvent, flags: &mut RebuildFlags) {
                 if ok { StatusKind::Ok } else { StatusKind::Bad },
                 format!(
                     "Listing {listing_id}: ML-DSA-65 signature {}",
-                    if ok { "verified" } else { "FAILED" }
+                    if ok { "verified" } else { "failed" }
                 ),
             );
         }
@@ -1712,8 +1716,7 @@ impl Shell {
             }
             PinCheckResult::NotPinned => {
                 let hint = common::hint(
-                    "This creator is not pinned yet. Trust-on-first-use pins the seller's \
-                     ML-DSA-65 key so future listings cannot silently change identity.",
+                    "Not pinned. Pinning alerts you if this creator's key changes.",
                 );
                 parent.append(&hint);
                 PinUiState::NotPinned

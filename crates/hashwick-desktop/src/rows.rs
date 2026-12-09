@@ -34,7 +34,7 @@ impl CatalogRowData {
     pub fn new(listing: VerifiedListing, chain: HashwickChain, per_coin: u64) -> Self {
         let body = &listing.listing.signed_listing.body;
         let price = if model::is_free_listing(&listing) {
-            "FREE".to_string()
+            "Free".to_string()
         } else {
             theme::format_coins_with(chain, body.price_sats, per_coin)
         };

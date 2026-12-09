@@ -1005,6 +1005,7 @@ dependencies = [
  "hashwick-crypto",
  "hashwick-protocol",
  "hex",
+ "pango",
  "qrcode",
  "serde_json",
 ]

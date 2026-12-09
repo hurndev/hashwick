@@ -17,5 +17,6 @@ hashwick-client = { path = "../hashwick-client" }
 hashwick-crypto = { path = "../hashwick-crypto" }
 hashwick-protocol = { path = "../hashwick-protocol" }
 hex.workspace = true
+pango = { version = "0.20", features = ["v1_56"] }
 qrcode = { version = "0.14", default-features = false }
 serde_json.workspace = true

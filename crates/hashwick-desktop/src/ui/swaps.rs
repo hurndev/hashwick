@@ -81,6 +81,8 @@ impl Shell {
 
         let scrolled = gtk4::ScrolledWindow::new();
         scrolled.set_policy(gtk4::PolicyType::Automatic, gtk4::PolicyType::Automatic);
+        // Same reading style as the catalog inspector: slightly larger, darker text.
+        self.w.swap_inspector.add_css_class("hw-inspector");
         self.w.swap_inspector.set_margin_top(8);
         self.w.swap_inspector.set_margin_bottom(8);
         self.w.swap_inspector.set_margin_start(8);
@@ -206,13 +208,14 @@ impl Shell {
 
     pub(crate) fn rebuild_swap_inspector(&self) {
         let container = &self.w.swap_inspector;
+        // Re-measure after CSS font changes (see the catalog tab for the rationale).
+        container.queue_resize();
         common::clear_box(container);
 
         let cockpit = self.state.borrow().selected_swap.clone();
         let Some(cockpit) = cockpit else {
             container.append(&common::hint(
-                "No swap selected. Start an escrow purchase in the Catalog tab, or select a \
-                 saved swap from the table above.",
+                "No swap selected. Pick one above or start a purchase in Catalog.",
             ));
             return;
         };
@@ -249,7 +252,7 @@ impl Shell {
 
         // Controls: status refreshes automatically; this is only for an immediate re-check.
         let controls = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
-        let sync_button = gtk4::Button::with_label("Refresh Status");
+        let sync_button = gtk4::Button::with_label("Refresh");
         let sync_shell = self.clone();
         let sync_request = swap.request_id.clone();
         sync_button.connect_clicked(move |_| {
@@ -262,13 +265,13 @@ impl Shell {
             controls.append(&syncing);
         } else {
             controls.append(&common::hint(
-                "Updates automatically every 5 seconds until the swap completes.",
+                "Auto-refreshes every 5 seconds.",
             ));
         }
         container.append(&controls);
 
         // Swap & Funding.
-        let funding = common::section(container, "Swap & Funding");
+        let funding = common::section(container, "Funding");
         if let Some(offer) = swap.signed_offer.as_ref() {
             if swap.k_master_hex.is_none() && !cockpit.cancelled {
                 let per_coin = self.per_coin_for_storefront(&swap.storefront_url, swap.chain);
@@ -313,11 +316,6 @@ impl Shell {
                 }
                 qr_box.append(&qr_facts);
                 funding.append(&qr_box);
-                funding.append(&common::hint(
-                    "The address and amount are derived locally from the verified seller offer; \
-                     the QR encodes the payment URI with the exact amount.",
-                ));
-
                 if let Some(txid) = swap.escrow_tx_id.as_deref() {
                     let funded = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
                     let outpoint =
@@ -330,14 +328,11 @@ impl Shell {
                     funded.append(&outpoint);
                     funding.append(&funded);
                     funding.append(&common::hint(
-                        "Payment detected automatically. Waiting for the seller claim; the \
-                         escrow is released only when the secret hashes to the offer's hash lock.",
+                        "Payment detected. Waiting for the seller to claim.",
                     ));
                 } else {
                     funding.append(&common::hint(
-                        "Pay the exact amount from your wallet. The storefront's chain helper \
-                         detects the escrow payment and submits the sealed funding notice \
-                         automatically, usually within a few seconds of the first confirmation.",
+                        "Pay the exact amount. Payment is detected automatically.",
                     ));
 
                     let cancel = gtk4::Button::with_label("Cancel Request");
@@ -359,13 +354,12 @@ impl Shell {
             }
         } else {
             funding.append(&common::hint(
-                "Waiting for the seller's sealed offer (ML-KEM-768). This panel updates \
-                 automatically every 5 seconds.",
+                "Waiting for the seller's offer.",
             ));
         }
 
         // Settlement & Decryption (reveal / ZK verification status).
-        let settlement = common::section(container, "Settlement & Decryption");
+        let settlement = common::section(container, "Settlement");
         common::checklist_row(
             &settlement,
             "Listing ML-DSA-65 signature verified",
@@ -373,23 +367,23 @@ impl Shell {
         );
         common::checklist_row(
             &settlement,
-            "Seller offer envelope opened (ML-KEM-768) and ML-DSA-65 verified",
+            "Seller offer opened and verified",
             checklist.offer,
         );
         common::checklist_row(
             &settlement,
-            "KKW pi_wrap zero-knowledge proof verified against h_master",
+            "Key-wrap proof verified",
             checklist.zk_wrap,
         );
-        common::checklist_row(&settlement, "HTLC escrow address derived locally", checklist.escrow);
+        common::checklist_row(&settlement, "Escrow address derived", checklist.escrow);
         common::checklist_row(
             &settlement,
-            "Escrow UTXO funded on-chain and funding notice sealed",
+            "Escrow funded",
             checklist.funded,
         );
         common::checklist_row(
             &settlement,
-            "Seller claim preimage t extracted locally and K_master unwrapped",
+            "Seller claimed, K_master unwrapped",
             checklist.claimed,
         );
         if let Some(note) = update.as_ref().and_then(|update| update.notes.last()) {
@@ -403,10 +397,10 @@ impl Shell {
             ));
             common::kv_row(&settlement, "K_master", k_master, true, true);
             if let Some(txid) = swap.claim_tx_id.as_deref() {
-                common::kv_row(&settlement, "claimTxId", txid, true, true);
+                common::kv_row(&settlement, "Claim TxID", txid, true, true);
             }
             if let Some(preimage) = swap.preimage_t_hex.as_deref() {
-                common::kv_row(&settlement, "preimage t", preimage, true, true);
+                common::kv_row(&settlement, "Preimage", preimage, true, true);
             }
             let decrypt = gtk4::Button::with_label("Download & Decrypt...");
             let decrypt_shell = self.clone();
@@ -454,9 +448,7 @@ impl Shell {
             }
         } else if !cockpit.cancelled {
             settlement.append(&common::hint(
-                "Not unlocked yet. Wait for the seller claim; the preimage is extracted \
-                 locally and K_master is unwrapped only after it hashes to the offer's \
-                 hash lock.",
+                "Locked until the seller claims the escrow.",
             ));
         }
 
@@ -501,13 +493,13 @@ impl Shell {
                 .map(|status| status.can_refund && !status.spent)
                 .unwrap_or(true);
             let buttons = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-            let dry_run = gtk4::Button::with_label("Dry-Run Refund (Sign Locally)");
+            let dry_run = gtk4::Button::with_label("Dry-Run Refund");
             let broadcast = gtk4::Button::with_label("Sign & Broadcast Refund");
             broadcast.set_sensitive(matured);
             broadcast.set_tooltip_text(Some(if matured {
-                "Broadcast the locally signed timeout refund"
+                "Broadcast the signed refund"
             } else {
-                "Wait for the CSV timelock to mature"
+                "Available once the timelock matures"
             }));
             for (button, dry) in [(&dry_run, true), (&broadcast, false)] {
                 let shell = self.clone();
@@ -548,8 +540,7 @@ impl Shell {
             refund_section.append(&buttons);
             if !matured {
                 refund_section.append(&common::hint(
-                    "The refund timelock has not matured yet; the dry run still builds and \
-                     signs the transaction locally without broadcasting.",
+                    "Timelock not matured. A dry run still works.",
                 ));
             }
             if let Some(result) = cockpit.refund.as_ref() {
@@ -574,8 +565,7 @@ impl Shell {
         backup_buttons.append(&import);
         backup.append(&backup_buttons);
         backup.append(&common::hint(
-            "Portable hashwick.swap.v1 backups contain the buyer keys needed to sync, decrypt \
-             and refund from any machine.",
+            "Backups hold the keys to sync, decrypt and refund on any machine.",
         ));
     }
 
@@ -597,7 +587,7 @@ fn render_escrow_status(
 ) {
     let Some(status) = escrow_status else {
         parent.append(&common::hint(
-            "Maturity data unavailable. Press Refresh Status to retry.",
+            "Maturity unknown. Refresh to retry.",
         ));
         return;
     };
@@ -628,7 +618,7 @@ fn render_escrow_status(
 fn render_refund_result(parent: &gtk4::Box, result: &RefundExecutionResult) {
     let title = common::status_text(
         if result.dry_run {
-            "Dry-run result (signed locally, not broadcast)"
+            "Dry run (not broadcast)"
         } else {
             "Broadcast result"
         },
@@ -636,7 +626,7 @@ fn render_refund_result(parent: &gtk4::Box, result: &RefundExecutionResult) {
     );
     parent.append(&title);
     if let Some(txid) = result.refund_tx_id.as_deref() {
-        common::kv_row(parent, "refundTxId", txid, true, true);
+        common::kv_row(parent, "Refund TxID", txid, true, true);
     }
     common::kv_row(
         parent,
@@ -645,7 +635,7 @@ fn render_refund_result(parent: &gtk4::Box, result: &RefundExecutionResult) {
         true,
         false,
     );
-    common::kv_row(parent, "refund address", &result.refund_address, true, true);
+    common::kv_row(parent, "Refund address", &result.refund_address, true, true);
 
     let tx = gtk4::Expander::new(Some("Signed refund transaction"));
     let scroll = gtk4::ScrolledWindow::new();

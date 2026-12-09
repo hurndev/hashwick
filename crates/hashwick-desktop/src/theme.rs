@@ -28,7 +28,8 @@ pub const SATS_PER_BCH: u64 = 100_000_000;
 /// Atomic units in one KAS (sompi).
 pub const SOMPI_PER_KAS: u64 = 100_000_000;
 
-/// Restrained light-mode stylesheet built from the Hashwick brand palette.
+/// Restrained light-mode stylesheet built from the Hashwick brand palette. The wordmark font
+/// itself is registered separately at window realize (see `common::register_brand_font`).
 fn css() -> String {
     format!(
         "
@@ -50,9 +51,11 @@ fn css() -> String {
     padding: 4px 8px;
 }}
 .hw-brand {{
-    color: @hw_accent;
+    font-family: 'Unbounded', sans-serif;
+    color: #140a33;
+    font-size: 1.15em;
     font-weight: 700;
-    letter-spacing: 1px;
+    letter-spacing: -0.03em;
 }}
 
 /* Compact native status bar strip. */

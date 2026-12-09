@@ -294,7 +294,7 @@ impl Shell {
         self.w.catalog_store.remove_all();
         let Some(page) = page else {
             self.w.catalog_page_info
-                .set_text("Connect to a storefront to browse verified listings.");
+                .set_text("Connect to a storefront to browse listings.");
             return;
         };
         for listing in &page.listings {
@@ -330,9 +330,9 @@ impl Shell {
         let Some(verified) = slot else {
             let loading = common::hint(
                 if self.state.borrow().connection.is_some() {
-                    "Select a listing to inspect and verify it locally."
+                    "Select a listing."
                 } else {
-                    "Connect to a storefront to browse verified listings."
+                    "Connect to a storefront to browse listings."
                 },
             );
             container.append(&loading);
@@ -377,9 +377,9 @@ impl Shell {
         }
 
         // Listing Overview.
-        let overview = common::section(container, "Listing Overview");
+        let overview = common::section(container, "Overview");
         let price = if free {
-            "FREE".to_string()
+            "Free".to_string()
         } else {
             crate::theme::format_coins_with(chain, body.price_sats, per_coin)
         };
@@ -421,8 +421,9 @@ impl Shell {
             true,
             true,
         );
-        // File table: for sampling-enabled listings show one compact row per individual
-        // source file with its encrypted part count, instead of every slice artifact.
+        // Files: one compact row per source file, kept in its own section so the list reads
+        // separately from the listing facts above. Sampling-enabled listings show per-file
+        // part counts instead of every slice artifact.
         if let Some(spec_value) = body.random_sampling.as_ref() {
             match hashwick_protocol::RandomSamplingSpec::from_value(spec_value) {
                 Ok(spec) => {
@@ -436,18 +437,24 @@ impl Shell {
                             plaintext_size_bytes: artifact.plaintext_size_bytes,
                         })
                         .collect();
-                    for row in model::sampling_overview_rows(&spec, &artifacts) {
-                        common::kv_row(&overview, &row.name, &row.detail(), false, false);
+                    let rows = model::sampling_overview_rows(&spec, &artifacts);
+                    if !rows.is_empty() {
+                        let files = common::section(container, "Files");
+                        for row in rows {
+                            common::kv_row(&files, &row.name, &row.detail(), false, false);
+                        }
                     }
                 }
-                Err(_) => overview.append(&common::hint(
-                    "This listing carries an unparsable random sampling commitment.",
-                )),
+                Err(_) => {
+                    let files = common::section(container, "Files");
+                    files.append(&common::hint("Invalid sampling commitment."));
+                }
             }
         } else if !body.artifacts.is_empty() {
+            let files = common::section(container, "Files");
             for artifact in &body.artifacts {
                 common::kv_row(
-                    &overview,
+                    &files,
                     &format!("Artifact '{}'", artifact.label),
                     &format!(
                         "{} ({})",
@@ -461,7 +468,7 @@ impl Shell {
         }
 
         // Cryptographic Verification.
-        let verification = common::section(container, "Cryptographic Verification");
+        let verification = common::section(container, "Verification");
         let signature_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
         let signature_label = gtk4::Label::new(Some("ML-DSA-65 signature"));
         signature_label.add_css_class("hw-kv-key");
@@ -469,7 +476,7 @@ impl Shell {
         let signature_pill = if verified.signature_verified {
             common::pill("verified locally", "hw-pill-ok")
         } else {
-            common::pill("FAILED", "hw-pill-bad")
+            common::pill("Failed", "hw-pill-bad")
         };
         signature_row.append(&signature_pill);
         verification.append(&signature_row);
@@ -480,7 +487,7 @@ impl Shell {
         profile_row.append(&profile_label);
         let profile_pill = match verified.profile_verified {
             Some(true) => common::pill("verified locally", "hw-pill-ok"),
-            Some(false) => common::pill("TAMPERED", "hw-pill-bad"),
+            Some(false) => common::pill("Tampered", "hw-pill-bad"),
             None => {
                 let none = gtk4::Label::new(Some("not provided"));
                 none.add_css_class("hw-hint");
@@ -500,7 +507,7 @@ impl Shell {
             let (button_label, button_class) = if pin_state == PinUiState::Mismatch {
                 ("Overwrite Pin", "hw-pill-warn")
             } else {
-                ("Pin Creator Key (TOFU)", "hw-pill-info")
+                ("Pin Creator Key", "hw-pill-info")
             };
             let pin_button = gtk4::Button::with_label(button_label);
             pin_button.add_css_class(button_class);
@@ -570,11 +577,11 @@ impl Shell {
 
         if free {
             purchase.append(&common::status_text(
-                "Free release: the archive is downloaded and its SHA-256 is verified locally.",
+                "Free release. SHA-256 is verified after download.",
                 "hw-ok",
             ));
             let download_button =
-                gtk4::Button::with_label("Download & Verify Free Release...");
+                gtk4::Button::with_label("Download Free Release...");
             let download_shell = self.clone();
             let download_storefront = self
                 .state
@@ -680,7 +687,7 @@ impl Shell {
             );
             let pwyw_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
             let pwyw_label = gtk4::Label::new(Some(&format!(
-                "Pay extra (optional, {minor}), on top of {base}"
+                "Extra (optional, {minor}) on top of {base}"
             )));
             pwyw_label.add_css_class("hw-kv-key");
             pwyw_row.append(&pwyw_label);
@@ -701,7 +708,7 @@ impl Shell {
         // BCH surplus change / refund address.
         if chain == HashwickChain::Bch {
             let change_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-            let change_label = gtk4::Label::new(Some("Refund / surplus change CashAddr"));
+            let change_label = gtk4::Label::new(Some("Refund address"));
             change_label.add_css_class("hw-kv-key");
             change_row.append(&change_label);
             let change_entry = gtk4::Entry::new();
@@ -787,10 +794,6 @@ impl Shell {
             });
         });
         purchase.append(&start_button);
-        purchase.append(&common::hint(
-            "The escrow address, buyer keys and cancel token are generated locally and the \
-             swap backup is written to your vault immediately.",
-        ));
     }
 
     /// Rebuild the inspector without losing the reader's scroll position.

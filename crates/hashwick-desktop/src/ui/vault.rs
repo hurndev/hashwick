@@ -1,5 +1,4 @@
-//! Vault & Trust tab: Local Vault group box, Pinned Creators (TOFU) table, and Storefront &
-//! Indexer Diagnostics.
+//! Vault & Trust tab: Local Vault group box, Pinned Creators table, and Diagnostics.
 
 use gtk4::prelude::*;
 
@@ -20,6 +19,8 @@ impl Shell {
         scrolled.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
         scrolled.set_vexpand(true);
         let container = &self.w.vault_container;
+        // Same reading style as the catalog inspector: slightly larger, darker text.
+        container.add_css_class("hw-inspector");
         container.set_vexpand(true);
         scrolled.set_child(Some(container));
         page.append(&scrolled);
@@ -30,6 +31,8 @@ impl Shell {
 
     pub(crate) fn rebuild_vault(&self) {
         let container = &self.w.vault_container;
+        // Re-measure after CSS font changes (see the catalog tab for the rationale).
+        container.queue_resize();
         common::clear_box(container);
 
         let snapshot = self.state.borrow().snapshot.clone();
@@ -52,10 +55,6 @@ impl Shell {
         count.add_css_class("hw-strong");
         count_row.append(&count);
         vault_section.append(&count_row);
-        vault_section.append(&common::hint(
-            "Saved swaps, storefronts and creator pins live in this file. It is written \
-             atomically and restricted to owner-only permissions (0600) on Unix.",
-        ));
         let vault_buttons = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
         let import = gtk4::Button::with_label("Import Swap JSON...");
         let import_shell = self.clone();
@@ -63,7 +62,7 @@ impl Shell {
             import_shell.pick_and_import_swap();
         });
         vault_buttons.append(&import);
-        let refresh = gtk4::Button::with_label("Refresh Vault");
+        let refresh = gtk4::Button::with_label("Refresh");
         let refresh_shell = self.clone();
         refresh.connect_clicked(move |_| {
             refresh_shell.refresh_snapshot();
@@ -72,11 +71,10 @@ impl Shell {
         vault_section.append(&vault_buttons);
 
         // Pinned Creators (TOFU).
-        let pins_section = common::section(container, "Pinned Creators (TOFU)");
+        let pins_section = common::section(container, "Pinned Creators");
         if snapshot.pinned.is_empty() {
             pins_section.append(&common::hint(
-                "No pinned creators yet. Pin a seller key from a listing's Cryptographic \
-                 Verification panel.",
+                "No pinned creators yet.",
             ));
         } else {
             for creator in snapshot.pinned.values() {
@@ -116,10 +114,10 @@ impl Shell {
         }
 
         // Storefront & Indexer Diagnostics.
-        let diagnostics = common::section(container, "Storefront & Indexer Diagnostics");
+        let diagnostics = common::section(container, "Diagnostics");
         let Some(connection) = connection.as_ref() else {
             diagnostics.append(&common::hint(
-                "Not connected. Use the Storefront menu or the toolbar to connect.",
+                "Not connected.",
             ));
             return;
         };

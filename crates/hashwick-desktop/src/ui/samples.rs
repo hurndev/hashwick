@@ -35,8 +35,7 @@ pub(crate) fn random_samples_section(
 
     let Ok(spec) = RandomSamplingSpec::from_value(spec_value) else {
         section.append(&common::status_text(
-            "This listing carries a random sampling commitment the client cannot parse; \
-             buying still works, but samples cannot be verified.",
+            "Invalid sampling commitment. Samples cannot be verified.",
             "hw-warn",
         ));
         return;
@@ -72,7 +71,7 @@ pub(crate) fn random_samples_section(
     // Verified samples render inline; nothing else in the panel matters then.
     if let Some(verified_samples) = panel.as_ref().and_then(|panel| panel.verified.clone()) {
         section.append(&common::status_text(
-            "Signature, block-hash selection, ZK proofs, and plaintext hashes verified locally.",
+            "All sample checks passed locally.",
             "hw-ok",
         ));
         common::kv_row(
@@ -95,8 +94,7 @@ pub(crate) fn random_samples_section(
     if let Some(panel) = panel {
         if panel.verifying {
             section.append(&common::hint(
-                "Verifying the creator signature, recomputing the block-hash selection, \
-                 checking zero-knowledge proofs, and decrypting samples...",
+                "Verifying samples...",
             ));
             return;
         }
@@ -122,8 +120,7 @@ pub(crate) fn random_samples_section(
             }
             if !anchor.confirmed {
                 section.append(&common::hint(
-                    "Waiting for anchor confirmation. Samples are selected deterministically \
-                     once the listing anchor confirms in a block.",
+                    "Waiting for the listing anchor to confirm.",
                 ));
             } else if panel.sample_set_present {
                 section.append(&common::status_text("Ready to verify.", "hw-ok"));
@@ -136,15 +133,9 @@ pub(crate) fn random_samples_section(
                     button_shell.verify_random_samples(&button_listing);
                 });
                 section.append(&button);
-                section.append(&common::hint(
-                    "Every check runs locally: the ML-DSA-65 sample-set signature, the \
-                     deterministic block-hash slice selection, KKW pi_sample zero-knowledge \
-                     proofs, and plaintext hashes.",
-                ));
             } else {
                 section.append(&common::hint(
-                    "Block confirmed, waiting for seller proofs. The seller publishes the \
-                     signed reveal sidecar after seeing the anchor confirmation.",
+                    "Anchor confirmed. Waiting for seller proofs.",
                 ));
             }
             return;
@@ -200,7 +191,7 @@ fn render_sample_block(shell: &Shell, parent: &gtk4::Box, sample: &hashwick_clie
                 block.append(&picture);
             } else {
                 block.append(&common::hint(
-                    "Image preview decode failed; use Save Sample or Open Externally.",
+                    "Preview unavailable. Save or open externally.",
                 ));
             }
         } else if mime == "text/html" {
@@ -214,14 +205,13 @@ fn render_sample_block(shell: &Shell, parent: &gtk4::Box, sample: &hashwick_clie
             block.append(&text_preview(&String::from_utf8_lossy(&sample.plaintext)));
         } else {
             block.append(&common::hint(&format!(
-                "Type {}: use Save Sample or Open Externally to inspect it in your \
-                 preferred viewer.",
+                "Type {}. Save or open externally.",
                 sample.mime_type
             )));
         }
     } else {
         block.append(&common::hint(
-            "Large sample; use Save Sample or Open Externally to inspect it.",
+            "Large sample. Save or open externally.",
         ));
     }
 
