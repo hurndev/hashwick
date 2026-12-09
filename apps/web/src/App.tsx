@@ -5,6 +5,7 @@ import {
   Loader2,
   Menu,
   Moon,
+  RefreshCw,
   Search,
   ShoppingBag,
   Sun,
@@ -219,6 +220,11 @@ export const App: React.FC = () => {
   const [liveListingRows, setLiveListingRows] = useState<RemoteSignedListingRow[]>([]);
   const [sellerListingRows, setSellerListingRows] = useState<RemoteSignedListingRow[]>([]);
   const [liveRequests, setLiveRequests] = useState<LivePurchaseRequest[]>([]);
+  // True when the last listing-catalog fetch failed; liveListings then holds last known data.
+  const [listingsStale, setListingsStale] = useState(false);
+  // True until the first successful listing-catalog fetch — until then, "no listings" would be a lie.
+  const [listingsLoaded, setListingsLoaded] = useState(false);
+  const [listingsError, setListingsError] = useState<string | null>(null);
   // True when the last request-list fetch failed; liveRequests then holds last known data.
   const [requestsStale, setRequestsStale] = useState(false);
   // True until the first successful request-list fetch — until then, "0 sales" would be a lie.
@@ -287,7 +293,7 @@ export const App: React.FC = () => {
     if (showActivity) setRefreshing(true);
     try {
       const sellerVault = loadSellerVault();
-      const [status, chain, info, rows, requestsResult, , sellerRows] = await Promise.all([
+      const [status, chain, info, listingsResult, requestsResult, , sellerRows] = await Promise.all([
         fetchLiveWalletStatus(),
         fetchChainStatus(),
         fetchIndexerInfoLive(),
@@ -305,14 +311,26 @@ export const App: React.FC = () => {
       setIndexerInfo((current) =>
         JSON.stringify(current) === JSON.stringify(info) ? current : info,
       );
-      if (rows) {
-        const nextListings = rows.map((row, index) => mapRemoteRowToListing(row, index));
+      if (listingsResult.ok) {
+        setListingsStale(false);
+        setListingsLoaded(true);
+        setListingsError(null);
+        const nextListings = listingsResult.listings.map((row, index) =>
+          mapRemoteRowToListing(row, index),
+        );
         setLiveListingRows((current) =>
-          JSON.stringify(current) === JSON.stringify(rows) ? current : rows,
+          JSON.stringify(current) === JSON.stringify(listingsResult.listings)
+            ? current
+            : listingsResult.listings,
         );
         setLiveListings((current) =>
           JSON.stringify(current) === JSON.stringify(nextListings) ? current : nextListings,
         );
+      } else {
+        // A failed listing fetch must never look like "no listings": keep the last known catalog
+        // and flag it, so a transient outage cannot masquerade as an empty storefront.
+        setListingsStale(true);
+        setListingsError(listingsResult.error);
       }
       if (!sellerVault) {
         setSellerListingRows((current) => (current.length === 0 ? current : []));
@@ -336,6 +354,12 @@ export const App: React.FC = () => {
       }
       setLiveError(null);
     } catch (err) {
+      // If a refresh blows up before the listing result is applied, never let the catalog look
+      // freshly empty: flag it stale and surface why so the storefront shows its retry state.
+      setListingsStale(true);
+      setListingsError((current) =>
+        current ?? (err instanceof Error ? err.message : String(err)),
+      );
       setLiveError(err instanceof Error ? err.message : String(err));
     } finally {
       setInitialLoading(false);
@@ -748,6 +772,32 @@ export const App: React.FC = () => {
                 <Loader2 className="h-6 w-6 animate-spin text-[var(--hw-accent)]" />
                 <span>Loading listing…</span>
               </div>
+            ) : !listingsLoaded ? (
+              <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-12 text-center space-y-4">
+                <h1 className="text-lg font-bold text-[var(--hw-ink)]">Storefront unreachable</h1>
+                <p className="text-sm text-[var(--hw-ink-muted)]">
+                  We couldn&apos;t load the catalog, so we can&apos;t confirm whether the listing{' '}
+                  <code className="font-mono-code">{route.listingId}</code> exists. This is not a
+                  missing listing — the storefront is temporarily unavailable
+                  {listingsError ? ` (${listingsError})` : ''}.
+                </p>
+                <div className="flex items-center justify-center gap-3 pt-1">
+                  <button
+                    onClick={() => void refreshLiveState()}
+                    className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] cursor-pointer"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    Retry
+                  </button>
+                  <button
+                    onClick={() => navigate({ page: 'catalog' })}
+                    className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-semibold border border-[var(--hw-border)] bg-[var(--hw-bg)] text-[var(--hw-ink)] cursor-pointer"
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5" />
+                    Back to Marketplace
+                  </button>
+                </div>
+              </div>
             ) : (
               <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-12 text-center space-y-4">
                 <h1 className="text-lg font-bold text-[var(--hw-ink)]">Listing not found</h1>
@@ -887,7 +937,11 @@ export const App: React.FC = () => {
             key={catalogViewKey}
             chain={activeChain}
             catalog={catalog}
-            loading={initialLoading && liveListings === null}
+            loading={!listingsLoaded && !listingsError}
+            listingsLoaded={listingsLoaded}
+            listingsStale={listingsStale}
+            listingsError={listingsError}
+            onRetry={() => void refreshLiveState()}
             searchQuery={searchQuery}
             onSearchChange={handleSearchChange}
             onOpenListing={(listingId) => navigate({ page: 'listing', listingId })}

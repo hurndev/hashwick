@@ -58,18 +58,33 @@ function listing(overrides: Partial<Listing>): Listing {
 
 const noop = vi.fn();
 
-function renderCatalog(catalog: Listing[], onOpenSeller = vi.fn()) {
+type CatalogOverrides = {
+  loading?: boolean;
+  listingsLoaded?: boolean;
+  listingsStale?: boolean;
+  listingsError?: string | null;
+  searchQuery?: string;
+  onRetry?: () => void;
+  onOpenSeller?: () => void;
+};
+
+function renderCatalog(catalog: Listing[], overrides: CatalogOverrides = {}) {
   return render(
     <CatalogPage
       catalog={catalog}
-      searchQuery=""
+      loading={overrides.loading}
+      listingsLoaded={overrides.listingsLoaded}
+      listingsStale={overrides.listingsStale}
+      listingsError={overrides.listingsError}
+      onRetry={overrides.onRetry}
+      searchQuery={overrides.searchQuery ?? ''}
       onSearchChange={noop}
       onOpenListing={noop}
       onOpenCreator={noop}
       onOpenHowItWorks={noop}
       onOpenAbout={noop}
       onOpenPublish={noop}
-      onOpenSeller={onOpenSeller}
+      onOpenSeller={overrides.onOpenSeller ?? noop}
     />,
   );
 }
@@ -127,12 +142,58 @@ describe('CatalogPage', () => {
 
   it('adds a List your own card that opens the seller page', () => {
     const onOpenSeller = vi.fn();
-    renderCatalog([listing({ title: 'First Listing', featured: true })], onOpenSeller);
+    renderCatalog([listing({ title: 'First Listing', featured: true })], { onOpenSeller });
 
     const card = screen.getByRole('button', { name: /List your own/ });
     expect(card).toBeVisible();
 
     fireEvent.click(card);
     expect(onOpenSeller).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps showing loading until the first successful catalog fetch', () => {
+    renderCatalog([], { loading: true, listingsLoaded: false });
+
+    expect(screen.getByText('Loading listings…')).toBeInTheDocument();
+    expect(screen.queryByText('No listings yet')).not.toBeInTheDocument();
+    expect(screen.queryByText('Storefront unreachable')).not.toBeInTheDocument();
+  });
+
+  it('renders an unreachable storefront with retry when the first fetch failed', () => {
+    const onRetry = vi.fn();
+    renderCatalog([], {
+      loading: false,
+      listingsLoaded: false,
+      listingsStale: true,
+      listingsError: 'Listing fetch timed out',
+      onRetry,
+    });
+
+    expect(screen.getByText('Storefront unreachable')).toBeInTheDocument();
+    expect(screen.getByText(/Listing fetch timed out/)).toBeInTheDocument();
+    expect(screen.queryByText('No listings yet')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Retry/ }));
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows a stale banner when a refresh fails after a successful load', () => {
+    renderCatalog([listing({ title: 'First Listing', featured: true })], {
+      listingsLoaded: true,
+      listingsStale: true,
+    });
+
+    expect(screen.getByRole('status')).toHaveTextContent(/showing the last known catalog/i);
+    expect(screen.getByText('First Listing')).toBeInTheDocument();
+  });
+
+  it('leaves the filtered-empty state unchanged', () => {
+    renderCatalog([listing({ title: 'First Listing', featured: true })], {
+      listingsLoaded: true,
+      searchQuery: 'nothing matches this',
+    });
+
+    expect(screen.getByText('No listings match those filters.')).toBeInTheDocument();
+    expect(screen.queryByText('No listings yet')).not.toBeInTheDocument();
   });
 });

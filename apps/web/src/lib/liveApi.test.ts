@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { fetchLiveRequests, uploadBlobWithRetry } from './liveApi';
+import { fetchLiveListings, fetchLiveRequests, uploadBlobWithRetry } from './liveApi';
 
 function mockResponse(status: number, body: unknown, retryAfter?: string) {
   return {
@@ -97,5 +97,56 @@ describe('fetchLiveRequests', () => {
     const result = await fetchLiveRequests();
 
     expect(result).toEqual({ ok: true, requests: [] });
+  });
+});
+
+describe('fetchLiveListings', () => {
+  it('returns ok with the listing rows on success', async () => {
+    const listings = [{ listingId: 'l1' }, { listingId: 'l2' }];
+    const fetchMock = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(mockResponse(200, { listings }));
+
+    const result = await fetchLiveListings();
+
+    expect(result).toEqual({ ok: true, listings });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns an empty ok list when the response has no listings field', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(mockResponse(200, {}));
+
+    expect(await fetchLiveListings()).toEqual({ ok: true, listings: [] });
+  });
+
+  it('reports failure with the status instead of an empty catalog on non-2xx responses', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(mockResponse(503, { error: 'down' }));
+
+    expect(await fetchLiveListings()).toEqual({
+      ok: false,
+      error: 'Storefront returned 503',
+    });
+  });
+
+  it('reports a network failure instead of an empty catalog when the storefront is unreachable', async () => {
+    vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(new Error('timeout'));
+
+    // A transient outage must never masquerade as "no listings" (an empty storefront).
+    expect(await fetchLiveListings()).toEqual({ ok: false, error: 'timeout' });
+  });
+
+  it('reports a JSON parse failure as a failed fetch', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => {
+        throw new SyntaxError('Unexpected token <');
+      },
+    } as unknown as Response);
+
+    expect(await fetchLiveListings()).toEqual({
+      ok: false,
+      error: 'Unexpected token <',
+    });
   });
 });

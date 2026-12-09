@@ -1774,8 +1774,10 @@ export async function approveRequestFromBrowserVault(
   } else {
     // Export-once recovery: rebuild a missing catalog entry from the storefront listing and
     // derive K_master deterministically from the creator identity.
-    const rows = await fetchLiveListings();
-    const row = rows?.find((candidate) => candidate.listingId === request.listingId);
+    const result = await fetchLiveListings();
+    const row = result.ok
+      ? result.listings.find((candidate) => candidate.listingId === request.listingId)
+      : undefined;
     if (!row || row.creatorId !== vaultWithKem.identity.creator_id) {
       throw new Error(
         `Master key (K_master) for "${request.listingId}" is not in this browser's seller backup.`,

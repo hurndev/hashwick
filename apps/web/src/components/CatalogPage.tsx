@@ -6,6 +6,7 @@ import {
   Globe,
   Loader2,
   Plus,
+  RefreshCw,
   Search,
   SlidersHorizontal,
   Zap,
@@ -21,6 +22,14 @@ interface CatalogPageProps {
   chain?: HashwickChain;
   catalog: Listing[];
   loading?: boolean;
+  /** True once the listing catalog has loaded successfully at least once. */
+  listingsLoaded?: boolean;
+  /** True when the latest catalog refresh failed after a successful load. */
+  listingsStale?: boolean;
+  /** Reason for the most recent failed catalog fetch, if any. */
+  listingsError?: string | null;
+  /** Re-run the catalog fetch from the unreachable state. */
+  onRetry?: () => void;
   searchQuery: string;
   onSearchChange: (value: string) => void;
   onOpenListing: (listingId: string) => void;
@@ -46,6 +55,10 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
   chain = 'bch',
   catalog,
   loading = false,
+  listingsLoaded = true,
+  listingsStale = false,
+  listingsError = null,
+  onRetry,
   searchQuery,
   onSearchChange,
   onOpenListing,
@@ -166,6 +179,16 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
           </button>
         </div>
       </section>
+
+      {listingsStale && listingsLoaded && (
+        <div
+          role="status"
+          className="rounded-xl border border-[var(--hw-warning)]/30 bg-[var(--hw-warning-soft)] px-4 py-2.5 text-sm text-[var(--hw-warning)]"
+        >
+          Storefront listings are unreachable — showing the last known catalog. Retrying
+          automatically.
+        </div>
+      )}
 
       <div className="relative md:hidden">
         <Search className="h-4 w-4 text-[var(--hw-ink-faint)] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -394,30 +417,47 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
           )}
 
           {catalog.length === 0 ? (
-            <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-10 sm:p-12 text-center space-y-3">
-              {loading ? (
-                <>
-                  <Loader2 className="mx-auto h-5 w-5 animate-spin text-[var(--hw-accent)]" />
-                  <p className="text-sm font-medium text-[var(--hw-ink-muted)]">
-                    Loading listings…
-                  </p>
-                </>
-              ) : (
-                <>
-                  <p className="text-base font-semibold text-[var(--hw-ink)]">No listings yet</p>
-                  <p className="text-sm text-[var(--hw-ink-muted)] max-w-md mx-auto">
-                    This storefront is empty. Connect a {ticker} wallet and add the first listing.
-                  </p>
+            loading ? (
+              <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-10 sm:p-12 text-center space-y-3">
+                <Loader2 className="mx-auto h-5 w-5 animate-spin text-[var(--hw-accent)]" />
+                <p className="text-sm font-medium text-[var(--hw-ink-muted)]">Loading listings…</p>
+              </div>
+            ) : !listingsLoaded ? (
+              <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-10 sm:p-12 text-center space-y-3">
+                <AlertTriangle className="mx-auto h-6 w-6 text-[var(--hw-warning)]" />
+                <p className="text-base font-semibold text-[var(--hw-ink)]">
+                  Storefront unreachable
+                </p>
+                <p className="text-sm text-[var(--hw-ink-muted)] max-w-md mx-auto">
+                  We couldn&apos;t load the listings
+                  {listingsError ? ` (${listingsError})` : ''}. This is not an empty storefront —
+                  please retry.
+                </p>
+                {onRetry && (
                   <button
-                    onClick={onOpenPublish}
+                    onClick={onRetry}
                     className="mt-1 inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] transition-colors cursor-pointer"
                   >
-                    <Plus className="h-4 w-4" />
-                    Add listing
+                    <RefreshCw className="h-4 w-4" />
+                    Retry
                   </button>
-                </>
-              )}
-            </div>
+                )}
+              </div>
+            ) : (
+              <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-10 sm:p-12 text-center space-y-3">
+                <p className="text-base font-semibold text-[var(--hw-ink)]">No listings yet</p>
+                <p className="text-sm text-[var(--hw-ink-muted)] max-w-md mx-auto">
+                  This storefront is empty. Connect a {ticker} wallet and add the first listing.
+                </p>
+                <button
+                  onClick={onOpenPublish}
+                  className="mt-1 inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] transition-colors cursor-pointer"
+                >
+                  <Plus className="h-4 w-4" />
+                  Add listing
+                </button>
+              </div>
+            )
           ) : filteredListings.length === 0 ? (
             <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-10 sm:p-12 text-center space-y-2">
               <p className="text-sm font-medium text-[var(--hw-ink)]">

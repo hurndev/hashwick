@@ -1431,16 +1431,31 @@ export async function unbanCreatorLive(
   return { banned: false, creatorId: json?.creatorId ?? creatorId };
 }
 
-export async function fetchLiveListings(): Promise<RemoteSignedListingRow[] | null> {
+/**
+ * Outcome of loading the public listing catalog. A failed or timed-out fetch is NOT the same as
+ * "no listings": callers must keep their last known data instead of rendering an empty storefront
+ * (which previously made a transient outage look like a marketplace with nothing for sale).
+ */
+export type LiveListingsResult =
+  | { ok: true; listings: RemoteSignedListingRow[] }
+  | { ok: false; error: string };
+
+export async function fetchLiveListings(): Promise<LiveListingsResult> {
   try {
     const res = await fetch(`${INDEXER_URL}/api/listings`, {
       signal: AbortSignal.timeout(8_000),
     });
-    if (!res.ok) return null;
-    const json = (await res.json()) as { listings: RemoteSignedListingRow[] };
-    return json.listings;
-  } catch {
-    return null;
+    if (!res.ok) return { ok: false, error: `Storefront returned ${res.status}` };
+    const json = (await res.json()) as { listings?: RemoteSignedListingRow[] };
+    return { ok: true, listings: json.listings ?? [] };
+  } catch (err) {
+    const message =
+      err instanceof DOMException && err.name === 'TimeoutError'
+        ? 'Listing fetch timed out'
+        : err instanceof Error
+          ? err.message
+          : 'Storefront unreachable';
+    return { ok: false, error: message };
   }
 }
 

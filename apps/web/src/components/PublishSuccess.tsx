@@ -69,8 +69,10 @@ export const PublishSuccess: React.FC<PublishSuccessProps> = ({
       try {
         const vault = await loadSellerVault();
         if (!vault || !active) return;
-        const rows = await fetchLiveListings();
-        const row = rows?.find((item) => item.listingId === listingId);
+        const listingsResult = await fetchLiveListings();
+        const row = listingsResult.ok
+          ? listingsResult.listings.find((item) => item.listingId === listingId)
+          : undefined;
         if (!row || !active) return;
         if (row.randomSamplingStatus === 'ready') {
           setSamplePhase('ready');

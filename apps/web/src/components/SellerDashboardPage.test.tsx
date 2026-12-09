@@ -59,7 +59,7 @@ vi.mock('../lib/liveApi', async (importOriginal) => {
     getCachedUsdPerCoin: vi.fn(() => undefined),
     publishCreatorProfileLive: vi.fn(),
     toggleOutboundDaemonLive: vi.fn(),
-    fetchLiveListings: vi.fn(async () => []),
+    fetchLiveListings: vi.fn(async () => ({ ok: true, listings: [] })),
     fetchKaspaFeeEstimateLive: vi.fn(async () => ({})),
     uploadBlobWithRetry: vi.fn(),
   };
