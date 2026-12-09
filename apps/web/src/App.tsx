@@ -454,16 +454,16 @@ export const App: React.FC = () => {
   }, [route, catalog, activeResumeSwap, directListing]);
 
   // Footer "Contact" link: open the About page scrolled down to the contact cards.
+  // The scroll runs directly in the effect: consuming the flag inside a timed
+  // callback would re-render, change this effect's deps, and run its cleanup,
+  // cancelling the timer before it ever fires.
   const [pendingContactScroll, setPendingContactScroll] = useState(false);
   useEffect(() => {
     if (route.page !== 'about' || !pendingContactScroll) return;
     setPendingContactScroll(false);
-    const timer = window.setTimeout(() => {
-      document
-        .getElementById('contact')
-        ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }, 50);
-    return () => window.clearTimeout(timer);
+    document
+      .getElementById('contact')
+      ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }, [route.page, pendingContactScroll]);
 
   const openAboutContact = () => {
