@@ -362,4 +362,42 @@ describe('runKaspaAnchorFlow', () => {
       checkpoints.some((c) => c.fundingSent === true && c.fundTxId === undefined),
     ).toBe(true);
   });
+
+  it('drops a stale insufficient funding checkpoint and re-asks at the current amount', async () => {
+    const plan = fundingPlan();
+    const stale: KaspaAnchorCheckpoint = {
+      anchorAddress: plan.anchorAddress,
+      // An earlier attempt planned with a much lower fee left a smaller approval on record.
+      fundAmountSompi: 12_000,
+      fundingSent: true,
+      fundTxId: 'ee'.repeat(32),
+    };
+    let walletFunded = false;
+    const sendFunding = vi.fn(async () => {
+      walletFunded = true;
+      return 'ff'.repeat(32);
+    });
+
+    const result = await runKaspaAnchorFlow({
+      plan,
+      anchor: ANCHOR,
+      feeAddress: FEE_ADDRESS,
+      network: 'testnet-10',
+      existing: stale,
+      sendFunding,
+      fetchUtxos: async () =>
+        walletFunded
+          ? [{ txid: 'ff'.repeat(32), vout: 0, satoshis: 100_000 }]
+          : [{ txid: 'ee'.repeat(32), vout: 0, satoshis: 8_000 }],
+      broadcast: vi.fn(async () => 'bb'.repeat(32)),
+    });
+
+    // The stale recorded funding cannot cover the current plan's fee, so the wallet is re-asked
+    // with the CURRENT fund amount and the stale outpoint is replaced by the fresh funding.
+    expect(sendFunding).toHaveBeenCalledTimes(1);
+    expect(sendFunding).toHaveBeenCalledWith(plan.anchorAddress, plan.fundAmountSompi);
+    expect(result.anchorTxId).toBe('bb'.repeat(32));
+    expect(result.fundTxId).toBe('ff'.repeat(32));
+    expect(result.fundAmountSompi).toBe(plan.fundAmountSompi);
+  });
 });

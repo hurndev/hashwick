@@ -317,42 +317,48 @@ export async function runKaspaAnchorFlow(params: {
         fundAmountSompi: params.plan.fundAmountSompi,
       };
 
-  // If the plan's displayed amount changed after a reload, keep the already-approved old amount so
-  // a resumed flow never asks the wallet for a different sum. The builder absorbs the difference.
-  const fundAmountSompi = checkpoint.fundAmountSompi;
-
   const fetchUtxos =
     params.fetchUtxos ??
     (async (address: string) => toFundingUtxos(await fetchEscrowUtxosLive(address)));
   const minimumFundingSompi = params.plan.storefrontFeeSompi + params.plan.relayFeeSompi;
 
-  if (!checkpoint.fundingSent) {
-    // A previous attempt may already have funded this deterministic derived address — for example
-    // when the wallet broadcast the payment but returned an unusable id, or when a crashed tab
-    // never persisted its checkpoint. Reuse that UTXO instead of paying again.
-    try {
-      const utxos = await fetchUtxos(checkpoint.anchorAddress);
-      const existing = utxos.find((utxo) => utxo.satoshis >= minimumFundingSompi);
-      if (existing) {
-        checkpoint = {
-          ...checkpoint,
-          fundingSent: true,
-          fundTxId: existing.txid.toLowerCase(),
-        };
-        params.onCheckpoint?.(checkpoint);
-      }
-    } catch {
-      // Best-effort reuse; on failure fall through and ask the wallet as usual.
-    }
+  // A previous attempt may already have funded this deterministic derived address — for example
+  // when the wallet broadcast the payment but returned an unusable id, or when a crashed tab
+  // never persisted its checkpoint. ALWAYS verify reusable funding against the CURRENT plan
+  // minimum: a checkpoint from an earlier attempt (planned with a different, lower fee) must
+  // never strand the flow waiting on a UTXO that can no longer cover the current anchor fee.
+  let reusable: KaspaFundingUtxo | null = null;
+  try {
+    const utxos = await fetchUtxos(checkpoint.anchorAddress);
+    reusable = utxos.find((utxo) => utxo.satoshis >= minimumFundingSompi) ?? null;
+  } catch {
+    // Best-effort reuse; on failure fall through and ask the wallet as usual.
   }
 
-  if (!checkpoint.fundingSent) {
+  if (reusable) {
+    checkpoint = {
+      ...checkpoint,
+      fundingSent: true,
+      fundTxId: reusable.txid.toLowerCase(),
+    };
+    params.onCheckpoint?.(checkpoint);
+  } else {
+    // No UTXO at the derived address covers this plan (including when an earlier checkpoint
+    // recorded funding that is now insufficient), so ask the wallet for the CURRENT fund amount.
+    // The stale recorded outpoint and amount are dropped: waiting on them again would time out.
+    checkpoint = {
+      anchorAddress: params.plan.anchorAddress,
+      fundAmountSompi: params.plan.fundAmountSompi,
+    };
     params.onProgress?.({
       phase: 'funding',
-      message: `Confirm ${fundAmountSompi} sompi to your derived anchor address ${shortenKaspaAddress(checkpoint.anchorAddress)} in your wallet…`,
+      message: `Confirm ${params.plan.fundAmountSompi} sompi to your derived anchor address ${shortenKaspaAddress(params.plan.anchorAddress)} in your wallet…`,
       checkpoint,
     });
-    const fundTxId = await params.sendFunding(checkpoint.anchorAddress, fundAmountSompi);
+    const fundTxId = await params.sendFunding(
+      params.plan.anchorAddress,
+      params.plan.fundAmountSompi,
+    );
     // The wallet's id is only a convenience for exact outpoint matching; the UTXO poll below is
     // the source of truth. Extract a 64-hex id when possible, but an unusable return value must
     // never block the flow or trigger a second payment: mark the funding as sent and keep polling.
@@ -368,7 +374,7 @@ export async function runKaspaAnchorFlow(params: {
 
   params.onProgress?.({
     phase: 'waiting',
-    message: `Waiting for the ${fundAmountSompi} sompi funding transaction to reach ${shortenKaspaAddress(checkpoint.anchorAddress)}…`,
+    message: `Waiting for the ${checkpoint.fundAmountSompi} sompi funding transaction to reach ${shortenKaspaAddress(checkpoint.anchorAddress)}…`,
     checkpoint,
   });
   const funding = await waitForKaspaAnchorFunding({
