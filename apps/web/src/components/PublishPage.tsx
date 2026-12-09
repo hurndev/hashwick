@@ -1599,27 +1599,17 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                   </label>
                 )}
 
-                {isKaspa && indexerInfo?.policy === 'fee' && (
-                  <div className="space-y-1.5 rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] p-4">
-                    <label className="block text-sm font-medium text-[var(--hw-ink-muted)]">
-                      Kaspa listing fee & on-chain anchor
-                    </label>
-                    <p className="text-sm text-[var(--hw-ink-muted)]">
-                      {`One wallet approval funds your own derived anchor address with the ${indexerInfo.minFeeSats} sompi storefront fee plus the anchor relay fee. Hashwick then builds the content-bound anchor from it, paying the storefront fee on-chain — the storefront never holds the key or the funds, and any leftover change stays yours.`}
-                    </p>
-                    {kaspaAnchorProgress && (
-                      <div className="space-y-2 rounded-lg border border-[var(--hw-accent)]/30 bg-[var(--hw-accent-soft)]/40 px-3 py-2 text-sm text-[var(--hw-ink-muted)]">
-                        <p className="break-all">{kaspaAnchorProgress.message}</p>
-                        {working && (
-                          <button
-                            type="button"
-                            onClick={handleCancelKaspaAnchor}
-                            className="rounded-lg border border-[var(--hw-border-strong)] px-3 py-1 text-xs font-medium text-[var(--hw-ink)] hover:bg-[var(--hw-surface)]"
-                          >
-                            Cancel waiting
-                          </button>
-                        )}
-                      </div>
+                {isKaspa && kaspaAnchorProgress && (
+                  <div className="space-y-2 rounded-xl border border-[var(--hw-accent)]/30 bg-[var(--hw-accent-soft)]/40 px-3 py-2 text-sm text-[var(--hw-ink-muted)]">
+                    <p className="break-all">{kaspaAnchorProgress.message}</p>
+                    {working && (
+                      <button
+                        type="button"
+                        onClick={handleCancelKaspaAnchor}
+                        className="rounded-lg border border-[var(--hw-border-strong)] px-3 py-1 text-xs font-medium text-[var(--hw-ink)] hover:bg-[var(--hw-surface)]"
+                      >
+                        Cancel waiting
+                      </button>
                     )}
                   </div>
                 )}

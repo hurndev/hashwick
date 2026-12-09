@@ -60,7 +60,7 @@ import {
   type LivePurchaseRequest,
 } from '../lib/liveApi';
 import { bytesToHex, hexToBytes, wasmCrypto } from '../lib/wasmCrypto';
-import { loadSellerVault, sha256HexBrowser } from '../lib/sellerVault';
+import { canonicalOfferBytesBrowser, loadSellerVault, sha256HexBrowser } from '../lib/sellerVault';
 import {
   notificationsEnabled,
   notificationsSupported,
@@ -524,6 +524,20 @@ export const ListingPage: React.FC<ListingPageProps> = ({
         throw new Error('Seller offer price does not match the requested total.');
       }
 
+      // Verify the offer's ML-DSA-65 creator signature locally — never trust the indexer's gate
+      // alone. This binds the per-sale claim key to the listing's creator identity; without it,
+      // anyone holding a prior K_master (e.g. an earlier buyer) could re-wrap the key into an
+      // offer with their own claim key and pocket later payments. The signature must be valid AND
+      // derive the exact creator id of the listing being purchased.
+      const sigCheck = await wasmCrypto.verifySignature(
+        signedOffer.creatorPublicKeyHex,
+        canonicalOfferBytesBrowser(signedOffer.body),
+        signedOffer.signatureHex,
+      );
+      if (!sigCheck.valid || sigCheck.creator_id !== listing.creatorId) {
+        throw new Error('Seller offer is not validly signed by this listing creator.');
+      }
+
       const t0 = performance.now();
       const verified = await wasmCrypto.verifyWrap({
         hTHex: signedOffer.body.hashLockHex,
@@ -590,6 +604,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
       isKaspa,
       instantRefundTimeout,
       connectedWallet?.address,
+      listing.creatorId,
       listing.priceBch,
       listing.protocol.ipfsCid,
       listing.protocol.masterKeyCommitment,
