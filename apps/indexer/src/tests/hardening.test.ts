@@ -261,6 +261,84 @@ test('stale unfunded requests expire without touching funded escrows', async () 
   rmSync(workDir, { recursive: true, force: true });
 });
 
+test('cancelled never-funded rows are purged; funded ledger rows are never deleted', async () => {
+  const workDir = mkdtempSync(join(tmpdir(), 'hashwick-purge-test-'));
+  const indexer = await startIndexerServer({
+    dbPath: ':memory:',
+    blobDir: join(workDir, 'blobs'),
+    network: 'chipnet',
+    name: 'Purge Test Indexer',
+    policy: 'free',
+    feeAddress: null,
+    minFeeSats: 0,
+    approvalRequired: false,
+    adminToken: 'test-admin',
+  });
+
+  const unfunded = indexer.store.createPurchaseRequest({
+    requestId: 'purge-me',
+    listingId,
+    creatorId,
+    buyerKemPubkeyHex: 'ab'.repeat(32),
+    purchaseMode: 'manual',
+    offerDeadlineAt: null,
+  });
+  indexer.store.expireStaleRequests(new Date(Date.now() + 1_000).toISOString());
+  assert.equal(indexer.store.getPurchaseRequest(unfunded.requestId)?.status, 'cancelled');
+
+  // Funded escrow records are the ledger: refunded/claimed rows must survive every purge.
+  const refunded = indexer.store.createPurchaseRequest({
+    requestId: 'funded-refunded',
+    listingId,
+    creatorId,
+    buyerKemPubkeyHex: 'ab'.repeat(32),
+    purchaseMode: 'manual',
+    offerDeadlineAt: null,
+  });
+  indexer.store.attachSealedOffer(refunded.requestId, 'offer', {
+    kem_ciphertext_hex: '00',
+    nonce_hex: '00',
+    ciphertext_hex: '00',
+  });
+  indexer.store.markRequestFunded(refunded.requestId, {
+    escrowAddress: 'bchtest:qpzw72zqs7ysy23q0q6qy9prmtxhg0fg5g9ugfex0f',
+    escrowTxId: '44'.repeat(32),
+    escrowVout: 0,
+    buyerPubkeyHex: '02' + '11'.repeat(32),
+    hashLockHex: '55'.repeat(32),
+    amountSats: 2_000,
+    refundTimeoutBlocks: 288,
+  });
+  indexer.store.markRequestRefunded(refunded.requestId);
+  assert.equal(indexer.store.getPurchaseRequest(refunded.requestId)?.status, 'refunded');
+
+  const purged = indexer.store.purgeCancelledUnfundedRequests(
+    new Date(Date.now() + 1_000).toISOString(),
+  );
+  assert.equal(purged, 1);
+  assert.equal(indexer.store.getPurchaseRequest(unfunded.requestId), null);
+  assert.ok(indexer.store.getPurchaseRequest(refunded.requestId), 'funded rows survive');
+
+  // A fresh cancellation is retained until the retention window elapses.
+  const fresh = indexer.store.createPurchaseRequest({
+    requestId: 'fresh-cancel',
+    listingId,
+    creatorId,
+    buyerKemPubkeyHex: 'ab'.repeat(32),
+    purchaseMode: 'manual',
+    offerDeadlineAt: null,
+  });
+  indexer.store.expireStaleRequests(new Date(Date.now() + 1_000).toISOString());
+  const purgedAgain = indexer.store.purgeCancelledUnfundedRequests(
+    new Date(Date.now() - 60_000).toISOString(),
+  );
+  assert.equal(purgedAgain, 0);
+  assert.ok(indexer.store.getPurchaseRequest(fresh.requestId), 'fresh rows are retained');
+
+  await indexer.close();
+  rmSync(workDir, { recursive: true, force: true });
+});
+
 test('blob responses force scriptable MIME types to safe opaque attachments', async () => {
   const workDir = mkdtempSync(join(tmpdir(), 'hashwick-blob-xss-'));
   const indexer = await startIndexerServer({

@@ -124,6 +124,11 @@ export interface IndexerServerOptions {
   orphanBlobTtlMs?: number;
   /** Cancel unfunded requested/offered requests older than this (default 7 days). */
   staleRequestTtlMs?: number;
+  /**
+   * Permanently delete cancelled never-funded request rows older than this (default 24 hours).
+   * `0` disables deletion. Funded escrows are never purged regardless of this setting.
+   */
+  cancelledUnfundedRetentionMs?: number;
   /** Optional static fiat rates override for offline dev or deterministic tests. */
   fiatRatesOverride?: Record<FiatCurrencyCode, number>;
   /** Optional hook resolving a listing's rev-1 anchor txid to its confirmed BCH block hash & height. */
@@ -354,6 +359,7 @@ export async function startIndexerServer(
   const heartbeatLimiter = new FixedWindowRateLimiter(opts.heartbeatRatePerMinute ?? 60, 60_000);
   const sellerListingsLimiter = new FixedWindowRateLimiter(60, 60_000);
   const staleRequestTtlMs = opts.staleRequestTtlMs ?? 7 * 24 * 60 * 60 * 1000;
+  const cancelledUnfundedRetentionMs = opts.cancelledUnfundedRetentionMs ?? 24 * 60 * 60 * 1000;
   const maxSsePerIp = opts.maxSsePerIp ?? 10;
   const maxSseTotal = opts.maxSseTotal ?? 500;
   const orphanBlobTtlMs = opts.orphanBlobTtlMs ?? 60 * 60 * 1000;
@@ -643,6 +649,15 @@ export async function startIndexerServer(
     const cutoff = new Date(Date.now() - staleRequestTtlMs).toISOString();
     store.expireStaleRequests(cutoff);
     store.expireExpiredInstantRequests();
+    // Cancelled mailboxes that never escrowed anything have no recovery value; reclaim them.
+    if (cancelledUnfundedRetentionMs > 0) {
+      const purgeCutoff = new Date(Date.now() - cancelledUnfundedRetentionMs).toISOString();
+      try {
+        store.purgeCancelledUnfundedRequests(purgeCutoff);
+      } catch {
+        // Never let a transient database error crash the indexer.
+      }
+    }
   }, 60_000);
   staleRequestCleanup.unref();
 
@@ -3327,8 +3342,18 @@ export async function startIndexerServer(
         const total = all.length;
         const effectiveLimit = limit ?? total;
         const pageItems = all.slice(offset, offset + effectiveLimit);
+        // The list view omits the (often multi-MB) sealed offer envelope by default: no
+        // first-party client reads it from the list — buyers fetch their own request by id —
+        // and shipping it to every dashboard/poller load made this endpoint unusably slow and
+        // trivially abusable. `full=1` restores complete records for consumers that need them.
+        const includeFullRecords = url.searchParams.get('full') === '1';
+        const listItems = includeFullRecords
+          ? pageItems
+          : pageItems.map((row) =>
+              row.sealedOfferEnvelope ? { ...row, sealedOfferEnvelope: null } : row,
+            );
         sendJson(res, 200, {
-          requests: pageItems,
+          requests: listItems,
           total,
           limit: effectiveLimit,
           offset,

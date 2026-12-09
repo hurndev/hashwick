@@ -1579,16 +1579,25 @@ export async function fetchPurchaseRequestLive(
   }
 }
 
-export async function fetchLiveRequests(): Promise<LivePurchaseRequest[]> {
+/**
+ * Outcome of loading the public request list. A failed or timed-out fetch is NOT the same as
+ * "no requests": callers must keep their last known data instead of rendering an empty state
+ * (which previously made a transient outage look like lost sales).
+ */
+export type LiveRequestsResult =
+  | { ok: true; requests: LivePurchaseRequest[] }
+  | { ok: false };
+
+export async function fetchLiveRequests(): Promise<LiveRequestsResult> {
   try {
     const res = await fetch(`${INDEXER_URL}/api/requests`, {
       signal: AbortSignal.timeout(8_000),
     });
-    if (!res.ok) return [];
+    if (!res.ok) return { ok: false };
     const json = (await res.json()) as { requests: LivePurchaseRequest[] };
-    return json.requests ?? [];
+    return { ok: true, requests: json.requests ?? [] };
   } catch {
-    return [];
+    return { ok: false };
   }
 }
 

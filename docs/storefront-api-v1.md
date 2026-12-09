@@ -159,6 +159,19 @@ Errors: `400` invalid fields, `404`/`LISTING_NOT_FOUND`, `403` listing not for s
 `LISTING_PAUSED` (inactivity auto-hide) or `INSTANT_UNAVAILABLE` (seller offline / not instant),
 and `429`/`RATE_LIMITED`.
 
+### `GET /api/requests`
+
+Public, paginated request list. Query params: `listingId`, `creatorId`, `status` (filters),
+`limit` (1–200), `offset`. Returns `{ "requests": [...], "total", "limit", "offset", "hasMore" }`.
+
+By default the list view omits the per-request `sealedOfferEnvelope` (it embeds the multi-MB
+post-quantum wrap proof and is only ever needed by the buyer of that request, who reads it via
+`GET /api/requests/:requestId`). Pass `full=1` to include complete records in the list.
+
+Housekeeping: unfunded requests are cancelled after 7 days (`staleRequestTtlMs`); cancelled
+never-funded rows are deleted after 24 hours (`cancelledUnfundedRetentionMs`, `0` disables).
+Funded escrow records are never deleted.
+
 ### `GET /api/requests/:requestId`
 
 Returns `{ "request": { ... } }`. Unknown ids return `404` with `code: "REQUEST_NOT_FOUND"`.

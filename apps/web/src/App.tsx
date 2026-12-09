@@ -219,6 +219,8 @@ export const App: React.FC = () => {
   const [liveListingRows, setLiveListingRows] = useState<RemoteSignedListingRow[]>([]);
   const [sellerListingRows, setSellerListingRows] = useState<RemoteSignedListingRow[]>([]);
   const [liveRequests, setLiveRequests] = useState<LivePurchaseRequest[]>([]);
+  // True when the last request-list fetch failed; liveRequests then holds last known data.
+  const [requestsStale, setRequestsStale] = useState(false);
   const [initialLoading, setInitialLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [liveError, setLiveError] = useState<string | null>(null);
@@ -283,7 +285,7 @@ export const App: React.FC = () => {
     if (showActivity) setRefreshing(true);
     try {
       const sellerVault = loadSellerVault();
-      const [status, chain, info, rows, requests, , sellerRows] = await Promise.all([
+      const [status, chain, info, rows, requestsResult, , sellerRows] = await Promise.all([
         fetchLiveWalletStatus(),
         fetchChainStatus(),
         fetchIndexerInfoLive(),
@@ -317,9 +319,18 @@ export const App: React.FC = () => {
           JSON.stringify(current) === JSON.stringify(sellerRows) ? current : sellerRows,
         );
       }
-      setLiveRequests((current) =>
-        JSON.stringify(current) === JSON.stringify(requests) ? current : requests,
-      );
+      // A failed request-list fetch must never look like "no requests": keep the last known
+      // data and flag it, so a transient outage cannot masquerade as zero sales.
+      if (requestsResult.ok) {
+        setRequestsStale(false);
+        setLiveRequests((current) =>
+          JSON.stringify(current) === JSON.stringify(requestsResult.requests)
+            ? current
+            : requestsResult.requests,
+        );
+      } else {
+        setRequestsStale(true);
+      }
       setLiveError(null);
     } catch (err) {
       setLiveError(err instanceof Error ? err.message : String(err));
@@ -683,6 +694,15 @@ export const App: React.FC = () => {
             className="mb-5 rounded-xl border border-[var(--hw-warning)]/30 bg-[var(--hw-warning-soft)] px-4 py-2.5 text-sm text-[var(--hw-warning)]"
           >
             Live storefront unavailable. Retrying automatically.
+          </div>
+        )}
+        {requestsStale && (
+          <div
+            role="status"
+            className="mb-5 rounded-xl border border-[var(--hw-warning)]/30 bg-[var(--hw-warning-soft)] px-4 py-2.5 text-sm text-[var(--hw-warning)]"
+          >
+            Storefront request list is unreachable — showing your last known sales and requests.
+            Retrying automatically.
           </div>
         )}
         {route.page === 'creator' && (

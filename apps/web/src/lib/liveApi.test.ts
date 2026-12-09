@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { uploadBlobWithRetry } from './liveApi';
+import { fetchLiveRequests, uploadBlobWithRetry } from './liveApi';
 
 function mockResponse(status: number, body: unknown, retryAfter?: string) {
   return {
@@ -58,5 +58,44 @@ describe('uploadBlobWithRetry', () => {
 
     expect(result.sha256).toBe('cd'.repeat(32));
     expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe('fetchLiveRequests', () => {
+  it('returns ok with the request list on success', async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(mockResponse(200, { requests: [{ requestId: 'r1' }] }));
+
+    const result = await fetchLiveRequests();
+
+    expect(result).toEqual({ ok: true, requests: [{ requestId: 'r1' }] });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports failure instead of an empty list when the storefront is unreachable', async () => {
+    vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(new Error('timeout'));
+
+    const result = await fetchLiveRequests();
+
+    // A transient outage must never masquerade as "no requests" (e.g. zero sales).
+    expect(result).toEqual({ ok: false });
+  });
+
+  it('reports failure on non-2xx responses', async () => {
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(mockResponse(503, { error: 'unavailable' }))
+      .mockResolvedValueOnce(mockResponse(429, { error: 'rate limited' }));
+
+    expect(await fetchLiveRequests()).toEqual({ ok: false });
+    expect(await fetchLiveRequests()).toEqual({ ok: false });
+  });
+
+  it('returns an empty ok list when the response has no requests field', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(mockResponse(200, {}));
+
+    const result = await fetchLiveRequests();
+
+    expect(result).toEqual({ ok: true, requests: [] });
   });
 });

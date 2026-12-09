@@ -210,6 +210,38 @@ test('API v1 discovery, health, headers, errors and pagination', async () => {
     const badReqJson = await json(badReqQuery);
     assert.equal(badReqJson.code, 'INVALID_QUERY');
 
+    // --- Request list view: offer envelopes are omitted by default -------------
+    // The sealed offer envelope embeds a multi-MB PQ wrap proof; only the buyer of that
+    // request ever opens it, via the per-id GET. The list must not ship it to every poller.
+    const reqIds: string[] = reqAll.requests.map((r: any) => r.requestId);
+    const envelope = {
+      kem_ciphertext_hex: 'ab'.repeat(64),
+      nonce_hex: 'cd'.repeat(24),
+      ciphertext_hex: 'ef'.repeat(128),
+    };
+    indexer.store.attachSealedOffer(reqIds[0], 'offer-slim-check', envelope);
+
+    const slimList = await json(await fetch(`${indexer.baseUrl}/api/requests`));
+    const slimRow = slimList.requests.find((r: any) => r.requestId === reqIds[0]);
+    assert.equal(slimRow.sealedOfferEnvelope, null, 'slim list omits sealedOfferEnvelope');
+
+    const fullList = await json(await fetch(`${indexer.baseUrl}/api/requests?full=1`));
+    const fullRow = fullList.requests.find((r: any) => r.requestId === reqIds[0]);
+    assert.deepEqual(
+      fullRow.sealedOfferEnvelope,
+      envelope,
+      'full=1 restores complete records',
+    );
+
+    const single = await json(
+      await fetch(`${indexer.baseUrl}/api/requests/${encodeURIComponent(reqIds[0])}`),
+    );
+    assert.deepEqual(
+      single.request.sealedOfferEnvelope,
+      envelope,
+      'per-id GET always includes the envelope',
+    );
+
     // --- Structured errors ---------------------------------------------------
     const malformed = await fetch(`${indexer.baseUrl}/api/listings`, {
       method: 'POST',

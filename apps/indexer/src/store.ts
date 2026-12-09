@@ -872,6 +872,21 @@ export class IndexerStore {
     return Number(result.changes);
   }
 
+  /**
+   * Permanently delete cancelled request rows that were never funded (no escrow tx).
+   * Funded escrows — claimed, refunded, or cancelled after funding — are the buyer/seller
+   * ledger and are never purged. Returns the number of rows removed.
+   */
+  purgeCancelledUnfundedRequests(olderThanIso: string): number {
+    const result = this.db
+      .prepare(
+        `DELETE FROM purchase_requests
+         WHERE status = 'cancelled' AND escrow_txid IS NULL AND updated_at < ?`,
+      )
+      .run(olderThanIso);
+    return Number(result.changes);
+  }
+
   markRequestFunded(
     requestId: string,
     params:
