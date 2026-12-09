@@ -199,7 +199,6 @@ export const PublishPage: React.FC<PublishPageProps> = ({
   const editBody = editingListing?.signedListing.body ?? null;
   const isKaspa = chain === 'kaspa';
   const ticker = chainTicker(chain);
-  const [kaspaFeeTxId, setKaspaFeeTxId] = useState('');
   const [initialDraft] = useState(() => (editingListing ? null : loadPublishDraft()));
   const [title, setTitle] = useState(editBody?.title ?? initialDraft?.title ?? '');
   const [payoutAddress, setPayoutAddress] = useState(
@@ -921,14 +920,8 @@ export const PublishPage: React.FC<PublishPageProps> = ({
         if (!anchor) {
           if (isKaspa) {
             // Every Kaspa create (fee or free, sampled or not) binds its content to an on-chain
-            // HWK1 anchor. A pasted plain fee txid or a bare wallet fee send cannot commit to the
-            // listing content, so those legacy shortcuts are refused.
-            const pastedTxId = kaspaFeeTxId.trim();
-            if (pastedTxId) {
-              throw new Error(
-                'Kaspa listings are anchored by this app. Clear the pasted fee transaction id and publish with a connected wallet — a plain fee payment cannot commit to the listing content.',
-              );
-            }
+            // HWK1 anchor built and signed by this app: a plain wallet fee send cannot commit to
+            // the listing content, so no pasted-fee shortcut exists.
             if (!connectedWallet) {
               onOpenWalletConnect?.();
               throw new Error(
@@ -1609,19 +1602,11 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                 {isKaspa && indexerInfo?.policy === 'fee' && (
                   <div className="space-y-1.5 rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] p-4">
                     <label className="block text-sm font-medium text-[var(--hw-ink-muted)]">
-                      Kaspa listing fee payment (required)
+                      Kaspa listing fee & on-chain anchor
                     </label>
                     <p className="text-sm text-[var(--hw-ink-muted)]">
-                      {`One wallet approval sends the ${indexerInfo.minFeeSats} sompi fee plus the anchor relay fee to your own derived address; Hashwick then publishes the content-bound anchor from it. The storefront never holds the key or the funds.`}
+                      {`One wallet approval funds your own derived anchor address with the ${indexerInfo.minFeeSats} sompi storefront fee plus the anchor relay fee. Hashwick then builds the content-bound anchor from it, paying the storefront fee on-chain — the storefront never holds the key or the funds, and any leftover change stays yours.`}
                     </p>
-                    <input
-                      type="text"
-                      value={kaspaFeeTxId}
-                      onChange={(event) => setKaspaFeeTxId(event.target.value)}
-                      disabled
-                      placeholder="Kaspa listings are anchored by this app"
-                      className="w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface)] px-3.5 py-2.5 font-mono-code text-sm text-[var(--hw-ink)] placeholder:text-[var(--hw-ink-faint)] focus:outline-none focus:border-[var(--hw-accent)] disabled:opacity-60"
-                    />
                     {kaspaAnchorProgress && (
                       <div className="space-y-2 rounded-lg border border-[var(--hw-accent)]/30 bg-[var(--hw-accent-soft)]/40 px-3 py-2 text-sm text-[var(--hw-ink-muted)]">
                         <p className="break-all">{kaspaAnchorProgress.message}</p>
