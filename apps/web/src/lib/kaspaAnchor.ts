@@ -29,6 +29,14 @@ export const KASPA_ANCHOR_FUNDING_BUFFER_SOMPI = 10_000n;
  */
 export const KASPA_ANCHOR_COMPUTE_MASS = 1_680;
 export const KASPA_ANCHOR_POLL_INTERVAL_MS = 2_000;
+
+/**
+ * Shorten long payment addresses for one-line labels (buttons, progress lines); the wallet's
+ * approval popup always shows the full address to confirm against.
+ */
+export function shortenKaspaAddress(address: string): string {
+  return address.length <= 24 ? address : `${address.slice(0, 14)}…${address.slice(-6)}`;
+}
 export const KASPA_ANCHOR_POLL_TIMEOUT_MS = 120_000;
 export const KASPA_ANCHOR_MAX_BROADCAST_ATTEMPTS = 3;
 
@@ -330,7 +338,7 @@ export async function runKaspaAnchorFlow(params: {
   if (!checkpoint.fundingSent) {
     params.onProgress?.({
       phase: 'funding',
-      message: `Confirm ${fundAmountSompi} sompi to your derived anchor address ${checkpoint.anchorAddress} in your wallet…`,
+      message: `Confirm ${fundAmountSompi} sompi to your derived anchor address ${shortenKaspaAddress(checkpoint.anchorAddress)} in your wallet…`,
       checkpoint,
     });
     const fundTxId = await params.sendFunding(checkpoint.anchorAddress, fundAmountSompi);
@@ -349,7 +357,7 @@ export async function runKaspaAnchorFlow(params: {
 
   params.onProgress?.({
     phase: 'waiting',
-    message: `Waiting for the ${fundAmountSompi} sompi funding transaction to reach ${checkpoint.anchorAddress}…`,
+    message: `Waiting for the ${fundAmountSompi} sompi funding transaction to reach ${shortenKaspaAddress(checkpoint.anchorAddress)}…`,
     checkpoint,
   });
   const funding = await waitForKaspaAnchorFunding({

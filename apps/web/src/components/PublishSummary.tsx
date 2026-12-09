@@ -156,20 +156,22 @@ export const PublishSummary: React.FC<PublishSummaryProps> = ({
         <button
           type="submit"
           disabled={working}
-          className="w-full inline-flex items-center justify-center gap-2 rounded-xl py-3 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-60 transition-colors cursor-pointer"
+          className="w-full inline-flex items-center justify-center gap-2 rounded-xl py-3 px-3 text-sm font-bold text-center leading-snug break-words bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-60 transition-colors cursor-pointer"
         >
-          {working ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
-          {working
-            ? workingLabel
-            : isEditing
-              ? connectedWallet || isKaspa
-                ? 'Save revision'
-                : 'Connect wallet to save'
-              : liveMode
-                ? connectedWallet || hasDevWallet || canPublishWithoutWallet
-                  ? 'Publish listing'
-                  : 'Connect wallet to publish'
-                : 'Preview listing'}
+          {working ? <Loader2 className="h-4 w-4 animate-spin shrink-0" /> : <Upload className="h-4 w-4 shrink-0" />}
+          <span className="min-w-0 break-words">
+            {working
+              ? workingLabel
+              : isEditing
+                ? connectedWallet || isKaspa
+                  ? 'Save revision'
+                  : 'Connect wallet to save'
+                : liveMode
+                  ? connectedWallet || hasDevWallet || canPublishWithoutWallet
+                    ? 'Publish listing'
+                    : 'Connect wallet to publish'
+                  : 'Preview listing'}
+          </span>
         </button>
       </div>
     </div>
