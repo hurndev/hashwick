@@ -169,6 +169,20 @@ describe('kaspaWalletConnector', () => {
     );
     expect(kaspaWalletConnector.getState()).toBeNull();
   });
+
+  it('maps wallet node-connection failures to an actionable message', async () => {
+    window.kasware = {
+      requestAccounts: async () => [KASPATEST_ESCROW],
+      sendKaspa: async () => {
+        throw new Error('RPC Server (remote error) -> WebSocket -> WebSocket is not connected');
+      },
+    };
+
+    await kaspaWalletConnector.connectKasware('testnet-10');
+    await expect(
+      kaspaWalletConnector.sendKaspa(KASPATEST_ESCROW, 1_000),
+    ).rejects.toThrow(/lost connection to its Kaspa node/i);
+  });
 });
 
 describe('computeEscrowAddressLive on Kaspa', () => {

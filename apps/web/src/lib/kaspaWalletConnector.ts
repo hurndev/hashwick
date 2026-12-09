@@ -124,6 +124,15 @@ function friendlyKaspaWalletError(err: unknown, action: string): Error {
   if (message.includes('network') && (message.includes('mismatch') || message.includes('different'))) {
     return new Error('Your Kaspa wallet is on a different network. Switch networks and try again.');
   }
+  if (
+    message.includes('websocket') ||
+    message.includes('rpc server') ||
+    message.includes('not connected')
+  ) {
+    return new Error(
+      `Your Kaspa wallet lost connection to its Kaspa node, so the ${action} could not be sent. Reload the wallet extension (or reconnect the wallet) and try again. If the wallet shows the payment as already sent, let it finish and resume publishing instead of paying twice.`,
+    );
+  }
   return new Error(raw || `Kaspa wallet failed while ${action}.`);
 }
 

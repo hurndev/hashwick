@@ -101,6 +101,11 @@ const PUBLISH_CATEGORIES = LISTING_CATEGORIES;
 
 const PUBLISH_DRAFT_STORAGE_KEY = 'hashwick.publish-draft.v1';
 
+/** Shorten long payment addresses for button labels; the wallet popup shows the full address. */
+function shortenAddress(address: string): string {
+  return address.length <= 24 ? address : `${address.slice(0, 14)}…${address.slice(-6)}`;
+}
+
 function publishDraftStorageKey(): string {
   return `${PUBLISH_DRAFT_STORAGE_KEY}:${getActiveChain()}:${getActiveNetwork()}`;
 }
@@ -959,8 +964,8 @@ export const PublishPage: React.FC<PublishPageProps> = ({
               });
               setWorkingLabel(
                 storefrontFeeSompi > 0
-                  ? `One wallet approval: send ${plan.fundAmountSompi} sompi to your derived anchor address ${plan.anchorAddress} (${storefrontFeeSompi} sompi fee + relay fee). Hashwick never holds the key or the funds.`
-                  : `One wallet approval: send ${plan.fundAmountSompi} sompi to your derived anchor address ${plan.anchorAddress}. Only the network relay fee is spent; the 2 KAS change is Kaspa's storage-mass-safe minimum, parks at your own derived address, and stays yours to reclaim. Hashwick never holds the key or the funds.`,
+                  ? `One wallet approval: send ${plan.fundAmountSompi} sompi to your derived anchor address ${shortenAddress(plan.anchorAddress)} (${storefrontFeeSompi} sompi fee + relay fee). Hashwick never holds the key or the funds.`
+                  : `One wallet approval: send ${plan.fundAmountSompi} sompi to your derived anchor address ${shortenAddress(plan.anchorAddress)}. Only the network relay fee is spent; the 2 KAS change is Kaspa's storage-mass-safe minimum, parks at your own derived address, and stays yours to reclaim. Hashwick never holds the key or the funds.`,
               );
               const controller = new AbortController();
               kaspaAnchorAbortRef.current = controller;
@@ -975,7 +980,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                   sendFunding: async (address, amountSompi) => {
                     setWalletConfirmationPending(true);
                     setWorkingLabel(
-                      `Confirm ${amountSompi} sompi to ${address} in ${connectedWallet.walletName}…`,
+                      `Confirm ${amountSompi} sompi to ${shortenAddress(address)} in ${connectedWallet.walletName}…`,
                     );
                     try {
                       return await kaspaWalletConnector.sendKaspa(address, amountSompi);
