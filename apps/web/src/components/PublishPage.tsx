@@ -64,7 +64,6 @@ import {
   type KaspaAnchorCheckpoint,
   type KaspaAnchorProgress,
 } from '../lib/kaspaAnchor';
-import { resolveKaspaPublishPath } from '../lib/kaspaPublishPath';
 import { wasmCrypto } from '../lib/wasmCrypto';
 import {
   clampSampleCountForPackage,
@@ -579,11 +578,6 @@ export const PublishPage: React.FC<PublishPageProps> = ({
   const randomSamplingSupported =
     pricingMode !== 'free' && eligibleForRandomFiles.length > 0;
   const effectiveRandomSamplingEnabled = randomSamplingEnabled && randomSamplingSupported;
-  /** New storefronts require the content-bound A′ flow for every Kaspa create, sampled or not. */
-  const kaspaBoundAnchorsForAll =
-    isKaspa &&
-    indexerInfo?.kaspaAnchorBinding === true &&
-    indexerInfo?.kaspaSyntheticAnchors !== true;
 
   const runPublishFlow = async (mode: 'publish' | 'review') => {
     setWorking(true);
@@ -806,26 +800,9 @@ export const PublishPage: React.FC<PublishPageProps> = ({
         randomSamplingSourceFiles = sliced.sourceFiles;
       }
 
-      // Decide how this Kaspa listing is anchored from the storefront's advertised capabilities.
-      // BCH never uses these paths.
-      const kaspaPublishPath = isKaspa
-        ? resolveKaspaPublishPath({
-            policy: indexerInfo?.policy,
-            kaspaAnchorBinding: indexerInfo?.kaspaAnchorBinding,
-            kaspaSyntheticAnchors: indexerInfo?.kaspaSyntheticAnchors,
-            randomSampling: Boolean(randomSamplingSpec),
-          })
-        : null;
-      const kaspaNeedsWallet = kaspaPublishPath === 'a-prime';
-
-      // Path 1: Browser Seller Vault (+ a connected wallet, except Kaspa's dev/synthetic/legacy
-      // free-policy and pasted-fee paths which do not need one).
-      const canPublishFromBrowserVault =
-        liveMode &&
-        (Boolean(connectedWallet) ||
-          (isKaspa &&
-            !kaspaNeedsWallet &&
-            (indexerInfo?.policy === 'free' || Boolean(kaspaFeeTxId.trim()))));
+      // Path 1: Browser Seller Vault. Every Kaspa create (fee or free, sampled or not) needs a
+      // connected wallet to fund and sign the content-bound A′ anchor; BCH also signs with one.
+      const canPublishFromBrowserVault = liveMode && Boolean(connectedWallet);
       if (canPublishFromBrowserVault) {
         const effectivePayout =
           payoutAddress.trim() ||
@@ -942,114 +919,85 @@ export const PublishPage: React.FC<PublishPageProps> = ({
         let anchor = checkpoint.anchor;
         if (!anchor) {
           if (isKaspa) {
+            // Every Kaspa create (fee or free, sampled or not) binds its content to an on-chain
+            // HWK1 anchor. A pasted plain fee txid or a bare wallet fee send cannot commit to the
+            // listing content, so those legacy shortcuts are refused.
+            const pastedTxId = kaspaFeeTxId.trim();
+            if (pastedTxId) {
+              throw new Error(
+                'Kaspa listings are anchored by this app. Clear the pasted fee transaction id and publish with a connected wallet — a plain fee payment cannot commit to the listing content.',
+              );
+            }
+            if (!connectedWallet) {
+              onOpenWalletConnect?.();
+              throw new Error(
+                'Connect KasWare or Kastle to fund the content-bound Kaspa anchor. The payment goes to your own derived address first, then Hashwick publishes the bound anchor from it.',
+              );
+            }
             const kaspaFeeAddress = indexerInfo?.feeAddress ?? '';
-            if (kaspaPublishPath === 'a-prime') {
-              // Parity flow: every Kaspa create (fee or free, sampled or not) binds its content to
-              // an on-chain HWK1 anchor. A pasted plain fee txid or a bare wallet fee send cannot
-              // commit to the listing, so both legacy shortcuts are refused.
-              const pastedTxId = kaspaFeeTxId.trim();
-              if (pastedTxId) {
-                throw new Error(
-                  'Kaspa listings are anchored by this app. Clear the pasted fee transaction id and publish with a connected wallet — a plain fee payment cannot commit to the listing content.',
-                );
-              }
-              if (!connectedWallet) {
-                onOpenWalletConnect?.();
-                throw new Error(
-                  'Connect KasWare or Kastle to fund the content-bound Kaspa anchor. The payment goes to your own derived address first, then Hashwick publishes the bound anchor from it.',
-                );
-              }
-              const storefrontFeeSompi =
-                indexerInfo?.policy === 'fee' && indexerInfo.feeAddress
-                  ? indexerInfo.minFeeSats
-                  : 0;
-              if (checkpoint.kaspaAnchor?.anchorTxId) {
-                anchor = { anchorTxId: checkpoint.kaspaAnchor.anchorTxId };
-              } else {
-                const kaspaNetwork = network === 'mainnet' ? 'mainnet' : 'testnet-10';
-                const anchorPayload = {
-                  creatorIdPrefixHex: prepared.creatorIdPrefixHex,
-                  listingSha256Hex: prepared.listingSha256,
-                };
-                const plan = await planKaspaAnchorFunding({
-                  rootSecretHex: resolveKaspaClaimKey(vault).privateKeyHex,
-                  creatorId: vault.identity.creator_id,
-                  listingId: prepared.listingId,
-                  network: kaspaNetwork,
-                  // Unused for a zero-fee anchor, which emits no storefront fee output.
-                  feeAddress: kaspaFeeAddress,
-                  storefrontFeeSompi,
-                  anchor: anchorPayload,
-                });
-                setWorkingLabel(
-                  storefrontFeeSompi > 0
-                    ? `One wallet approval: send ${plan.fundAmountSompi} sompi to your derived anchor address ${plan.anchorAddress} (${storefrontFeeSompi} sompi fee + relay fee). Hashwick never holds the key or the funds.`
-                    : `One wallet approval: send ${plan.fundAmountSompi} sompi to your derived anchor address ${plan.anchorAddress}. This only covers the network relay fee; the dust-threshold change returns to your own derived address, and Hashwick never holds the key or the funds.`,
-                );
-                const controller = new AbortController();
-                kaspaAnchorAbortRef.current = controller;
-                try {
-                  const anchored = await runKaspaAnchorFlow({
-                    plan,
-                    anchor: anchorPayload,
-                    feeAddress: kaspaFeeAddress,
-                    network: kaspaNetwork,
-                    ...(checkpoint.kaspaAnchor ? { existing: checkpoint.kaspaAnchor } : {}),
-                    signal: controller.signal,
-                    sendFunding: async (address, amountSompi) => {
-                      setWalletConfirmationPending(true);
-                      setWorkingLabel(
-                        `Confirm ${amountSompi} sompi to ${address} in ${connectedWallet.walletName}…`,
-                      );
-                      try {
-                        return await kaspaWalletConnector.sendKaspa(address, amountSompi);
-                      } finally {
-                        setWalletConfirmationPending(false);
-                      }
-                    },
-                    onProgress: (progress) => {
-                      setKaspaAnchorProgress(progress);
-                      setWorkingLabel(progress.message);
-                    },
-                    onCheckpoint: (kaspaAnchor) => {
-                      checkpoint = { ...checkpoint, kaspaAnchor };
-                      setPublishCheckpoint(checkpoint);
-                    },
-                  });
-                  anchor = { anchorTxId: anchored.anchorTxId };
-                } finally {
-                  kaspaAnchorAbortRef.current = null;
-                  setKaspaAnchorProgress(null);
-                  setWalletConfirmationPending(false);
-                }
-              }
-            } else if (indexerInfo?.policy === 'fee' && indexerInfo.feeAddress) {
-              // Legacy fee flow (old indexer or the synthetic dev override): paste a paid txid or
-              // send a bare fee payment. Sampled listings are routed to A′ above.
-              const pastedTxId = kaspaFeeTxId.trim();
-              if (pastedTxId) {
-                if (!/^[0-9a-f]{64}$/i.test(pastedTxId)) {
-                  throw new Error('Paste the 64-character Kaspa fee payment transaction id.');
-                }
-                anchor = { anchorTxId: pastedTxId };
-              } else if (connectedWallet) {
-                setWalletConfirmationPending(true);
-                setWorkingLabel(`Confirm the ${indexerInfo.minFeeSats} sompi listing fee in ${connectedWallet.walletName}…`);
-                const feeTxId = await kaspaWalletConnector.sendKaspa(
-                  indexerInfo.feeAddress,
-                  indexerInfo.minFeeSats,
-                );
-                setWalletConfirmationPending(false);
-                anchor = { anchorTxId: feeTxId };
-              } else {
-                onOpenWalletConnect?.();
-                throw new Error(
-                  'Connect KasWare or Kastle to pay the Kaspa listing fee, or paste a paid Kaspa fee transaction id.',
-                );
-              }
+            const storefrontFeeSompi =
+              indexerInfo?.policy === 'fee' && indexerInfo.feeAddress
+                ? indexerInfo.minFeeSats
+                : 0;
+            if (checkpoint.kaspaAnchor?.anchorTxId) {
+              anchor = { anchorTxId: checkpoint.kaspaAnchor.anchorTxId };
             } else {
-              // Dev synthetic override or legacy free Kaspa listing: no on-chain anchor.
-              anchor = {};
+              const kaspaNetwork = network === 'mainnet' ? 'mainnet' : 'testnet-10';
+              const anchorPayload = {
+                creatorIdPrefixHex: prepared.creatorIdPrefixHex,
+                listingSha256Hex: prepared.listingSha256,
+              };
+              const plan = await planKaspaAnchorFunding({
+                rootSecretHex: resolveKaspaClaimKey(vault).privateKeyHex,
+                creatorId: vault.identity.creator_id,
+                listingId: prepared.listingId,
+                network: kaspaNetwork,
+                // Unused for a zero-fee anchor, which emits no storefront fee output.
+                feeAddress: kaspaFeeAddress,
+                storefrontFeeSompi,
+                anchor: anchorPayload,
+              });
+              setWorkingLabel(
+                storefrontFeeSompi > 0
+                  ? `One wallet approval: send ${plan.fundAmountSompi} sompi to your derived anchor address ${plan.anchorAddress} (${storefrontFeeSompi} sompi fee + relay fee). Hashwick never holds the key or the funds.`
+                  : `One wallet approval: send ${plan.fundAmountSompi} sompi to your derived anchor address ${plan.anchorAddress}. This only covers the network relay fee; the dust-threshold change returns to your own derived address, and Hashwick never holds the key or the funds.`,
+              );
+              const controller = new AbortController();
+              kaspaAnchorAbortRef.current = controller;
+              try {
+                const anchored = await runKaspaAnchorFlow({
+                  plan,
+                  anchor: anchorPayload,
+                  feeAddress: kaspaFeeAddress,
+                  network: kaspaNetwork,
+                  ...(checkpoint.kaspaAnchor ? { existing: checkpoint.kaspaAnchor } : {}),
+                  signal: controller.signal,
+                  sendFunding: async (address, amountSompi) => {
+                    setWalletConfirmationPending(true);
+                    setWorkingLabel(
+                      `Confirm ${amountSompi} sompi to ${address} in ${connectedWallet.walletName}…`,
+                    );
+                    try {
+                      return await kaspaWalletConnector.sendKaspa(address, amountSompi);
+                    } finally {
+                      setWalletConfirmationPending(false);
+                    }
+                  },
+                  onProgress: (progress) => {
+                    setKaspaAnchorProgress(progress);
+                    setWorkingLabel(progress.message);
+                  },
+                  onCheckpoint: (kaspaAnchor) => {
+                    checkpoint = { ...checkpoint, kaspaAnchor };
+                    setPublishCheckpoint(checkpoint);
+                  },
+                });
+                anchor = { anchorTxId: anchored.anchorTxId };
+              } finally {
+                kaspaAnchorAbortRef.current = null;
+                setKaspaAnchorProgress(null);
+                setWalletConfirmationPending(false);
+              }
             }
           } else {
             const preparedTx =
@@ -1164,9 +1112,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
         onOpenWalletConnect?.();
         setPublishError(
           isKaspa
-            ? kaspaPublishPath === 'a-prime'
-              ? 'Connect KasWare or Kastle to publish a Kaspa listing. Every new Kaspa listing needs a content-bound on-chain anchor, and the payment goes to your own derived address first.'
-              : 'Connect KasWare or Kastle to publish a paid Kaspa listing, or choose a free listing.'
+            ? 'Connect KasWare or Kastle to publish a Kaspa listing. Every new Kaspa listing needs a content-bound on-chain anchor, and the payment goes to your own derived address first.'
             : 'Connect a BCH wallet (WizardConnect or WalletConnect) to sign the on-chain listing anchor.',
         );
         return;
@@ -1665,22 +1611,14 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                       Kaspa listing fee payment (required)
                     </label>
                     <p className="text-sm text-[var(--hw-ink-muted)]">
-                      {kaspaBoundAnchorsForAll || effectiveRandomSamplingEnabled
-                        ? `One wallet approval sends the ${indexerInfo.minFeeSats} sompi fee plus the anchor relay fee to your own derived address; Hashwick then publishes the content-bound anchor from it. The storefront never holds the key or the funds.`
-                        : connectedWallet
-                          ? `Pay the ${indexerInfo.minFeeSats} sompi fee with ${connectedWallet.walletName} when you publish, or paste an already-paid transaction id.`
-                          : `Connect KasWare or Kastle to pay the ${indexerInfo.minFeeSats} sompi fee, or paste an already-paid Kaspa transaction id.`}
+                      {`One wallet approval sends the ${indexerInfo.minFeeSats} sompi fee plus the anchor relay fee to your own derived address; Hashwick then publishes the content-bound anchor from it. The storefront never holds the key or the funds.`}
                     </p>
                     <input
                       type="text"
                       value={kaspaFeeTxId}
                       onChange={(event) => setKaspaFeeTxId(event.target.value)}
-                      disabled={kaspaBoundAnchorsForAll || effectiveRandomSamplingEnabled}
-                      placeholder={
-                        kaspaBoundAnchorsForAll || effectiveRandomSamplingEnabled
-                          ? 'Kaspa listings are anchored by this app'
-                          : 'Paste a 64-character paid Kaspa fee txid (optional)'
-                      }
+                      disabled
+                      placeholder="Kaspa listings are anchored by this app"
                       className="w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface)] px-3.5 py-2.5 font-mono-code text-sm text-[var(--hw-ink)] placeholder:text-[var(--hw-ink-faint)] focus:outline-none focus:border-[var(--hw-accent)] disabled:opacity-60"
                     />
                     {kaspaAnchorProgress && (

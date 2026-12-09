@@ -247,9 +247,6 @@ test('Kaspa chain mode: discovery, chain helpers, preimage cache, broadcast and 
       listingSubmitRatePerMinute: 1000,
       profileRatePerMinute: 1000,
       escrowClaimCacheTtlMs: 0,
-      // This test exercises the free-policy dev loop; the frictionless synthetic anchor override
-      // keeps free listings anchor-free (the production default now requires an on-chain anchor).
-      allowSyntheticKaspaAnchors: true,
     });
     const base = indexer.baseUrl;
 
@@ -550,18 +547,8 @@ test('Kaspa chain mode: discovery, chain helpers, preimage cache, broadcast and 
     ).json()) as { feerate: number };
     assert.equal(rateOnly.feerate, 1);
 
-    // 9. Free ML-DSA-65-signed listings need no BCH OP_RETURN anchor in Kaspa mode.
+    // 9. Creator profiles accept network-correct Kaspa tip addresses only.
     const creator = await pqCrypto.generateIdentity();
-    const freeListing = await signListing(
-      creator,
-      listingBody(creator.creator_id, { listingId: 'kaspa-free-listing' }),
-    );
-    const freeRes = await postJson(indexer, '/api/listings', { signedListing: freeListing });
-    assert.equal(freeRes.status, 201);
-    const freeSaved = (await freeRes.json()) as { listing: { anchorTxId: string } };
-    assert.match(freeSaved.listing.anchorTxId, /^kaspa-free-[0-9a-f]{32}$/);
-
-    // 10. Creator profiles accept network-correct Kaspa tip addresses only.
     const tipAddress = generateKaspaKeypair('testnet-10').address;
     const goodProfile = await signProfile(creator, profileBody(creator.creator_id, tipAddress));
     const profileRes = await postJson(
@@ -772,13 +759,13 @@ function restAnchorTx(transaction: KaspaTransaction, feeAddress: string): Record
   };
 }
 
-test('Kaspa fee listings require a payload-bound anchor unless the dev override is enabled', async () => {
+test('Kaspa fee listings require a payload-bound anchor', async () => {
   const workDir = mkdtempSync(join(tmpdir(), 'hashwick-kaspa-bound-'));
   const { state, client } = createKaspaMock();
   let indexer: RunningIndexer | null = null;
   try {
     const feeAddress = generateKaspaKeypair('testnet-10').address;
-    const start = (allowUnboundKaspaSamples: boolean) =>
+    const start = () =>
       startIndexerServer({
         dbPath: join(workDir, 'indexer.sqlite'),
         blobDir: join(workDir, 'blobs'),
@@ -792,17 +779,15 @@ test('Kaspa fee listings require a payload-bound anchor unless the dev override 
         approvalRequired: false,
         adminToken: 'kaspa-admin',
         listingSubmitRatePerMinute: 1000,
-        allowUnboundKaspaSamples,
       });
 
-    indexer = await start(false);
+    indexer = await start();
     const creator = await pqCrypto.generateIdentity();
 
     const info = (await (
       await fetch(`${indexer.baseUrl}/api/indexer-info`)
     ).json()) as IndexerInfo;
     assert.equal(info.kaspaAnchorBinding, true);
-    assert.equal(info.kaspaSyntheticAnchors, false);
 
     // Unbound fee anchor + randomSampling on create -> explicit payload-binding rejection.
     const unboundTxId = 'aa'.repeat(32);
@@ -944,66 +929,18 @@ test('Kaspa fee listings require a payload-bound anchor unless the dev override 
     assert.equal(revisionRes.status, 201);
     const revisionSaved = (await revisionRes.json()) as { listing: { anchorBound: boolean } };
     assert.equal(revisionSaved.listing.anchorBound, false);
-
-    // Dev override: sampled unbound anchors are accepted and the capability flag flips to false.
-    await indexer.close();
-    indexer = await start(true);
-    const overrideInfo = (await (
-      await fetch(`${indexer.baseUrl}/api/indexer-info`)
-    ).json()) as IndexerInfo;
-    assert.equal(overrideInfo.kaspaAnchorBinding, false);
-    assert.equal(overrideInfo.kaspaSyntheticAnchors, false);
-
-    const overrideTxId = 'ee'.repeat(32);
-    state.transactions.set(overrideTxId, {
-      transaction_id: overrideTxId,
-      payload: '',
-      outputs: [{ amount: 2_500, script_public_key_address: feeAddress }],
-    });
-    const override = await signListing(
-      creator,
-      sampledListingBody(creator.creator_id, { listingId: 'kaspa-sampled-override' }),
-    );
-    const overrideRes = await postJson(indexer, '/api/listings', {
-      signedListing: override,
-      anchorTxId: overrideTxId,
-    });
-    assert.equal(overrideRes.status, 201);
-    const overrideSaved = (await overrideRes.json()) as { listing: { anchorBound: boolean } };
-    assert.equal(overrideSaved.listing.anchorBound, false);
-
-    // The override also accepts non-sampled creates with a bare fee payment.
-    const overridePlainTxId = 'ef'.repeat(32);
-    state.transactions.set(overridePlainTxId, {
-      transaction_id: overridePlainTxId,
-      payload: '',
-      outputs: [{ amount: 2_500, script_public_key_address: feeAddress }],
-    });
-    const overridePlain = await signListing(
-      creator,
-      listingBody(creator.creator_id, { listingId: 'kaspa-plain-override' }),
-    );
-    const overridePlainRes = await postJson(indexer, '/api/listings', {
-      signedListing: overridePlain,
-      anchorTxId: overridePlainTxId,
-    });
-    assert.equal(overridePlainRes.status, 201);
-    const overridePlainSaved = (await overridePlainRes.json()) as {
-      listing: { anchorBound: boolean };
-    };
-    assert.equal(overridePlainSaved.listing.anchorBound, false);
   } finally {
     if (indexer) await indexer.close();
     rmSync(workDir, { recursive: true, force: true });
   }
 });
 
-test('Kaspa free listings require a payload-bound anchor unless synthetic anchors are enabled', async () => {
-  const workDir = mkdtempSync(join(tmpdir(), 'hashwick-kaspa-free-bound-'));
+test('Kaspa free listings require a payload-bound anchor', async () => {
+  const workDir = mkdtempSync(join(tmpdir(), 'hashwick-kaspa-nofee-bound-'));
   const { state, client } = createKaspaMock();
   let indexer: RunningIndexer | null = null;
   try {
-    const start = (allowSyntheticKaspaAnchors: boolean) =>
+    const start = () =>
       startIndexerServer({
         dbPath: join(workDir, 'indexer.sqlite'),
         blobDir: join(workDir, 'blobs'),
@@ -1017,21 +954,19 @@ test('Kaspa free listings require a payload-bound anchor unless synthetic anchor
         approvalRequired: false,
         adminToken: 'kaspa-admin',
         listingSubmitRatePerMinute: 1000,
-        allowSyntheticKaspaAnchors,
       });
 
-    indexer = await start(false);
+    indexer = await start();
     const creator = await pqCrypto.generateIdentity();
     const info = (await (
       await fetch(`${indexer.baseUrl}/api/indexer-info`)
     ).json()) as IndexerInfo;
     assert.equal(info.kaspaAnchorBinding, true);
-    assert.equal(info.kaspaSyntheticAnchors, false);
 
     // (a) Free-policy create with no txid is rejected: free listings still need an on-chain anchor.
     const noAnchor = await signListing(
       creator,
-      listingBody(creator.creator_id, { listingId: 'kaspa-free-no-anchor' }),
+      listingBody(creator.creator_id, { listingId: 'kaspa-nofee-no-anchor' }),
     );
     const noAnchorRes = await postJson(indexer, '/api/listings', { signedListing: noAnchor });
     assert.equal(noAnchorRes.status, 400);
@@ -1039,7 +974,7 @@ test('Kaspa free listings require a payload-bound anchor unless synthetic anchor
     assert.equal(noAnchorJson.code, 'ANCHOR_NOT_BOUND');
 
     // (b) A locally built zero-fee bound anchor (no fee output) is accepted as anchorBound=true.
-    const freeBoundBody = listingBody(creator.creator_id, { listingId: 'kaspa-free-bound' });
+    const freeBoundBody = listingBody(creator.creator_id, { listingId: 'kaspa-nofee-bound' });
     const freeBound = await signListing(creator, freeBoundBody);
     const funder = generateKaspaKeypair('testnet-10');
     const dummyFeeAddress = generateKaspaKeypair('testnet-10').address;
@@ -1069,29 +1004,6 @@ test('Kaspa free listings require a payload-bound anchor unless synthetic anchor
     assert.equal(freeBoundRes.status, 201);
     const freeBoundSaved = (await freeBoundRes.json()) as { listing: { anchorBound: boolean } };
     assert.equal(freeBoundSaved.listing.anchorBound, true);
-
-    // (e) With the synthetic dev override, a free create without a txid is accepted (no anchor).
-    await indexer.close();
-    indexer = await start(true);
-    const overrideInfo = (await (
-      await fetch(`${indexer.baseUrl}/api/indexer-info`)
-    ).json()) as IndexerInfo;
-    assert.equal(overrideInfo.kaspaAnchorBinding, true);
-    assert.equal(overrideInfo.kaspaSyntheticAnchors, true);
-
-    const synthetic = await signListing(
-      creator,
-      listingBody(creator.creator_id, { listingId: 'kaspa-free-synthetic' }),
-    );
-    const syntheticRes = await postJson(indexer, '/api/listings', {
-      signedListing: synthetic,
-    });
-    assert.equal(syntheticRes.status, 201);
-    const syntheticSaved = (await syntheticRes.json()) as {
-      listing: { anchorTxId: string; anchorBound: boolean };
-    };
-    assert.match(syntheticSaved.listing.anchorTxId, /^kaspa-free-[0-9a-f]{32}$/);
-    assert.equal(syntheticSaved.listing.anchorBound, false);
   } finally {
     if (indexer) await indexer.close();
     rmSync(workDir, { recursive: true, force: true });

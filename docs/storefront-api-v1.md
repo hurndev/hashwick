@@ -28,7 +28,6 @@ read the optional additive fields below.
   "maxUploadBytes": 2147483648,
   "moderatorKemPubkeyHex": null,
   "kaspaAnchorBinding": true,
-  "kaspaSyntheticAnchors": false,
   "apiVersion": 1,
   "protocolVersion": "1.2",
   "capabilities": {
@@ -52,17 +51,11 @@ read the optional additive fields below.
 `chainDefaults` is chain-aware: Kaspa storefronts report `unitLabel: "daa"`,
 `ticker: "KAS"`, and `minorUnitName: "sompi"`.
 
-`kaspaAnchorBinding` is `true` on storefronts that enforce the Kaspa HWK1 payload requirement for
-every **new** listing — fee or free, sampled or not (see
-[Kaspa listing anchors](#kaspa-listing-anchors-and-anchorbound)). It is `false` only when the
-operator set `HASHWICK_ALLOW_UNBOUND_SAMPLES=true` in a trusted dev environment; clients should
-still produce bound anchors because older/newer storefronts accept them.
-
-`kaspaSyntheticAnchors` is `true` only when the operator set
-`HASHWICK_ALLOW_SYNTHETIC_ANCHORS=true`, which accepts free-policy Kaspa creates without an
-on-chain anchor (`kaspa-free-*`). It exists so the local `dev:kaspa:indexer` loop stays
-frictionless; production storefronts report `false` or omit it. When both flags are present the
-synthetic override takes precedence for free listings.
+`kaspaAnchorBinding` is always `true` on current storefronts: every **new** Kaspa listing — fee or
+free, sampled or not — must carry an on-chain HWK1 anchor whose payload commits to the listing (see
+[Kaspa listing anchors](#kaspa-listing-anchors-and-anchorbound)). There are no operator overrides;
+older indexers may omit the field, and clients should still produce bound anchors because both
+older and newer storefronts accept them.
 
 ### `GET /api/health`
 
@@ -144,11 +137,9 @@ Listing rows may include the optional additive boolean `anchorBound`:
 
 `anchorBound` is `true` only when the storefront verified that the listing's on-chain Kaspa anchor
 payload committed to this listing (`HWK1 || creatorIdPrefix || listingSha256`). It is `false` (and
-older indexers omit the field entirely) for BCH anchors, legacy Kaspa listings created before the
-parity gate, free-policy `kaspa-free-*` synthetic anchors (dev override only), and storefronts
-running the unbound-samples dev override. Buyers should treat missing/false as "legacy/unbound" and
-keep verifying random samples exactly as before; this is an indicator, not a new read-side
-requirement.
+older indexers omit the field entirely) for BCH anchors and for legacy Kaspa listings created
+before the parity gate. Buyers should treat missing/false as "legacy/unbound" and keep verifying
+random samples exactly as before; this is an indicator, not a new read-side requirement.
 
 ### Kaspa listing anchors and `anchorBound`
 
@@ -167,7 +158,8 @@ sighash, so the signature commits the seller to the listing before the accepting
 sampling seed) exists.
 
 - Applies to **every create** — fee or free, sampled or not. A bare fee payment or a pasted plain
-  fee txid no longer satisfies the gate because it carries no content binding.
+  fee txid does not satisfy the gate because it carries no content binding. This requirement is
+  unconditional; there are no operator overrides.
 - Fee policy: the anchor must also pay the storefront fee output. Free policy: the anchor has **no
   fee output**; its only output (when the change clears the dust threshold) is the seller's own
   change.
@@ -175,14 +167,11 @@ sampling seed) exists.
   `randomSampling`, so existing/legacy listings remain publishable and purchasable (grandfathered).
 - BCH anchors (`OP_RETURN · HWK1`) are unchanged.
 - On failure the storefront returns `400` with `code: "ANCHOR_NOT_BOUND"` and a message telling
-  the seller to update/re-publish. A free-policy create without a txid returns the same family of
-  error unless the synthetic override is enabled.
-- Dev overrides, both off by default and unsuitable for production:
-  - `HASHWICK_ALLOW_UNBOUND_SAMPLES=true` skips the whole payload check
-    (`/api/indexer-info` then reports `kaspaAnchorBinding: false`).
-  - `HASHWICK_ALLOW_SYNTHETIC_ANCHORS=true` accepts free-policy creates without a txid and assigns
-    a synthetic `kaspa-free-*` id (`/api/indexer-info` then reports `kaspaSyntheticAnchors: true`).
-    The bundled `dev:kaspa:indexer` script sets this to keep local publishing frictionless.
+  the seller to publish with a client that binds the listing to an on-chain HWK1 anchor. A
+  free-policy create without a txid returns the same family of error.
+- Storefronts no longer accept synthetic anchor-free Kaspa listings. Legacy rows persisted by an
+  older DB with a `kaspa-free-*` anchor have no on-chain transaction, so they no longer resolve a
+  sampling seed and random sampling stays `awaiting_block` for them.
 
 ### `GET /api/creators/:creatorId/profile`
 

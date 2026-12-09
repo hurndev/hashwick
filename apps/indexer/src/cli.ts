@@ -92,8 +92,6 @@ const running = await startIndexerServer(
     feeAddress,
     minFeeSats: Number(process.env.HASHWICK_MIN_FEE_SATS ?? 250_000),
     approvalRequired: process.env.HASHWICK_APPROVAL_REQUIRED === 'true',
-    allowUnboundKaspaSamples: process.env.HASHWICK_ALLOW_UNBOUND_SAMPLES === 'true',
-    allowSyntheticKaspaAnchors: process.env.HASHWICK_ALLOW_SYNTHETIC_ANCHORS === 'true',
     adminToken,
     ...(provider ? { provider } : {}),
     ...(kaspaClient ? { kaspaClient } : {}),
