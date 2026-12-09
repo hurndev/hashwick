@@ -415,6 +415,24 @@ export const App: React.FC = () => {
     return null;
   }, [route, catalog, activeResumeSwap, directListing]);
 
+  // Footer "Contact" link: open the About page scrolled down to the contact cards.
+  const [pendingContactScroll, setPendingContactScroll] = useState(false);
+  useEffect(() => {
+    if (route.page !== 'about' || !pendingContactScroll) return;
+    setPendingContactScroll(false);
+    const timer = window.setTimeout(() => {
+      document
+        .getElementById('contact')
+        ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 50);
+    return () => window.clearTimeout(timer);
+  }, [route.page, pendingContactScroll]);
+
+  const openAboutContact = () => {
+    setPendingContactScroll(true);
+    navigate({ page: 'about' });
+  };
+
   const handleSearchChange = (value: string) => {
     setSearchQuery(value);
     if (route.page !== 'catalog' && value.trim()) {
@@ -883,6 +901,12 @@ export const App: React.FC = () => {
               className="hover:text-[var(--hw-ink)] transition-colors cursor-pointer"
             >
               How It Works
+            </button>
+            <button
+              onClick={openAboutContact}
+              className="hover:text-[var(--hw-ink)] transition-colors cursor-pointer"
+            >
+              Contact
             </button>
           </div>
           <span className="text-sm text-[var(--hw-ink-faint)]">

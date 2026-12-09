@@ -283,7 +283,7 @@ export const AboutPage: React.FC<AboutPageProps> = ({
       </section>
 
       {/* Community & Contact */}
-      <section className="space-y-5">
+      <section id="contact" className="space-y-5 scroll-mt-20">
         <h2 className="font-wordmark text-xl font-bold tracking-[-0.02em] text-[var(--hw-ink)]">
           Get in touch
         </h2>
