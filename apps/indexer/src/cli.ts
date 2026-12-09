@@ -70,18 +70,16 @@ const feePolicyEnv = process.env.HASHWICK_FEE_POLICY as
   | 'free'
   | 'burn'
   | undefined;
-const policy: 'fee' | 'free' | 'burn' =
-  feePolicyEnv ??
-  (chain === 'kaspa'
-    ? process.env.HASHWICK_FEE_ADDRESS
-      ? 'fee'
-      : 'free'
-    : 'fee');
-const feeAddress =
-  chain === 'kaspa'
-    ? (process.env.HASHWICK_FEE_ADDRESS ?? null)
-    : (process.env.HASHWICK_FEE_ADDRESS ??
-      'bchtest:qres82q8hjp9z5a4dcggnl5xh7q5mqhh6sdq8nwsj3');
+// Listing fees are ON by default: unauthenticated free uploads are an abuse vector, so an
+// operator must set the receiving address (or explicitly opt out with HASHWICK_FEE_POLICY=free).
+const policy: 'fee' | 'free' | 'burn' = feePolicyEnv ?? 'fee';
+const feeAddress = process.env.HASHWICK_FEE_ADDRESS?.trim() ?? null;
+if (policy !== 'free' && !feeAddress) {
+  console.error(
+    '[hashwick-indexer] Refusing to start: listing fees are enabled by default, so set HASHWICK_FEE_ADDRESS to the address that receives them. To allow free uploads instead, explicitly set HASHWICK_FEE_POLICY=free.',
+  );
+  process.exit(1);
+}
 
 const running = await startIndexerServer(
   {

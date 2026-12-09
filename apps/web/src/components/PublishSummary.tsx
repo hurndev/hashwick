@@ -46,6 +46,8 @@ export const PublishSummary: React.FC<PublishSummaryProps> = ({
   const isKaspa = chain === 'kaspa';
   const canPublishWithoutWallet = isKaspa && (submissionFeeBch === 0 || isEditing);
   const needsWallet = liveMode && !connectedWallet && !hasDevWallet && !canPublishWithoutWallet;
+  // The fee note (and its row) only make sense when a fee is actually charged; editing is free.
+  const showsFeeInfo = isEditing || submissionFeeBch > 0;
   return (
   <div className="lg:col-span-5 lg:sticky lg:top-24">
     <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-6 space-y-5">
@@ -60,12 +62,14 @@ export const PublishSummary: React.FC<PublishSummaryProps> = ({
             </span>
           </div>
         )}
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-[var(--hw-ink-muted)]">Submission fee</span>
-          <span className="font-mono-code font-semibold text-[var(--hw-ink)]">
-            {isEditing ? 'Free (revision)' : `${submissionFeeBch} ${ticker}`}
-          </span>
-        </div>
+        {showsFeeInfo && (
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[var(--hw-ink-muted)]">Submission fee</span>
+            <span className="font-mono-code font-semibold text-[var(--hw-ink)]">
+              {isEditing ? 'Free (revision)' : `${submissionFeeBch} ${ticker}`}
+            </span>
+          </div>
+        )}
         {!isFreeRelease && (
           <div className="flex items-center justify-between gap-2">
             <span className="text-[var(--hw-ink-muted)]">Manual refund window</span>
@@ -91,16 +95,18 @@ export const PublishSummary: React.FC<PublishSummaryProps> = ({
         </button>
       )}
 
-      <p className="pt-3 border-t border-[var(--hw-border)] text-sm text-[var(--hw-ink-muted)] leading-relaxed flex items-start gap-2">
-        <Shield className="h-4 w-4 shrink-0 mt-0.5 text-[var(--hw-verified)]" />
-        <span>
-          {isEditing
-            ? `Revisions are free apart from the standard ${ticker} network fee. Your files stay unchanged.`
-            : isKaspa
-              ? 'Kaspa listings confirm in seconds. No on-chain anchor is required unless the storefront charges a submission fee.'
-              : 'One-time anti-spam fee paid in the BCH anchor transaction.'}
-        </span>
-      </p>
+      {(isEditing || submissionFeeBch > 0) && (
+        <p className="pt-3 border-t border-[var(--hw-border)] text-sm text-[var(--hw-ink-muted)] leading-relaxed flex items-start gap-2">
+          <Shield className="h-4 w-4 shrink-0 mt-0.5 text-[var(--hw-verified)]" />
+          <span>
+            {isEditing
+              ? `Revisions are free apart from the standard ${ticker} network fee. Your files stay unchanged.`
+              : isKaspa
+                ? 'Kaspa listings confirm in seconds. The one-time anti-spam fee is paid in the listing anchor.'
+                : 'One-time anti-spam fee paid in the BCH anchor transaction.'}
+          </span>
+        </p>
+      )}
 
       {walletConfirmationPending && connectedWallet && (
         <div
