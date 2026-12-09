@@ -1009,3 +1009,85 @@ test('Kaspa free listings require a payload-bound anchor', async () => {
     rmSync(workDir, { recursive: true, force: true });
   }
 });
+
+test('Kaspa anchor lookups retry freshly broadcast transactions before rejecting', async () => {
+  const workDir = mkdtempSync(join(tmpdir(), 'hashwick-kaspa-lookup-retry-'));
+  const { state, client } = createKaspaMock();
+  let indexer: RunningIndexer | null = null;
+  try {
+    const feeAddress = generateKaspaKeypair('testnet-10').address;
+    const start = (kaspaTxLookupTimeoutMs: number) =>
+      startIndexerServer({
+        dbPath: join(workDir, 'indexer.sqlite'),
+        blobDir: join(workDir, 'blobs'),
+        chain: 'kaspa',
+        network: 'testnet-10',
+        kaspaClient: client,
+        name: 'Kaspa Lookup Retry Storefront',
+        policy: 'fee',
+        feeAddress,
+        minFeeSats: 2_500,
+        approvalRequired: false,
+        adminToken: 'kaspa-admin',
+        listingSubmitRatePerMinute: 1000,
+        kaspaTxLookupTimeoutMs,
+      });
+
+    indexer = await start(10_000);
+    const creator = await pqCrypto.generateIdentity();
+
+    // A bound anchor that only becomes visible to the explorer 1.5s after the create arrives,
+    // mirroring a transaction the wallet broadcast moments before the listing submit.
+    const body = listingBody(creator.creator_id, { listingId: 'kaspa-lookup-retry' });
+    const signed = await signListing(creator, body);
+    const funder = generateKaspaKeypair('testnet-10');
+    const built = buildKaspaAnchorTx({
+      utxos: [
+        {
+          outpoint: { transactionId: 'dd'.repeat(32), index: 0 },
+          utxoEntry: { amount: 10_000_000n, scriptPublicKey: `20${funder.publicKeyHex}ac` },
+        },
+      ],
+      privateKeyHex: funder.privateKeyHex,
+      feeAddress,
+      storefrontFeeSompi: 2_500n,
+      anchor: {
+        creatorIdPrefixHex: creator.creator_id_prefix_hex,
+        listingSha256Hex: sha256Hex(canonicalJson(signed)),
+      },
+      changeAddress: funder.address,
+      feeSompi: 5_000n,
+    });
+    setTimeout(
+      () => state.transactions.set(built.txid, restAnchorTx(built.transaction, feeAddress)),
+      1_500,
+    );
+    const res = await postJson(indexer, '/api/listings', {
+      signedListing: signed,
+      anchorTxId: built.txid,
+    });
+    assert.equal(res.status, 201);
+    const saved = (await res.json()) as { listing: { anchorBound: boolean } };
+    assert.equal(saved.listing.anchorBound, true);
+
+    // Once the bounded window is exhausted, a genuinely unknown txid still rejects instantly.
+    await indexer.close();
+    indexer = await start(0);
+    const ghost = await signListing(
+      creator,
+      listingBody(creator.creator_id, { listingId: 'kaspa-lookup-ghost' }),
+    );
+    const ghostRes = await postJson(indexer, '/api/listings', {
+      signedListing: ghost,
+      anchorTxId: 'ee'.repeat(32),
+    });
+    assert.equal(ghostRes.status, 400);
+    assert.match(
+      ((await ghostRes.json()) as { error: string }).error,
+      /anchorTxId does not exist/,
+    );
+  } finally {
+    if (indexer) await indexer.close();
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});

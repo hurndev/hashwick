@@ -136,6 +136,13 @@ export interface IndexerServerOptions {
   anchorBlockLookup?: (
     anchorTxId: string,
   ) => Promise<{ blockHash: string; blockHeight: number; confirmations: number } | null>;
+  /**
+   * How long a listing's just-broadcast Kaspa anchor txid keeps being retried before the create
+   * is rejected as nonexistent. The public REST explorer can lag the accepting node by a few
+   * seconds, so a single lookup of a freshly submitted anchor can miss an on-chain transaction.
+   * Default 30 seconds; tests set 0 for instant rejection.
+   */
+  kaspaTxLookupTimeoutMs?: number;
 }
 
 export interface RunningIndexer {
@@ -320,6 +327,32 @@ async function readBody(req: IncomingMessage, maxBytes: number): Promise<Buffer>
     chunks.push(buf);
   }
   return Buffer.concat(chunks);
+}
+
+/** Bounded window for re-checking just-broadcast Kaspa txids (see fetchKaspaTransactionWithRetry). */
+const KASPA_TX_LOOKUP_TIMEOUT_MS = 30_000;
+const KASPA_TX_LOOKUP_POLL_MS = 2_000;
+
+/**
+ * Look up a Kaspa transaction with a bounded retry. The public REST explorer can lag the node
+ * that accepted the broadcast by a few seconds, so a freshly submitted txid can 404 on its first
+ * lookup even though the transaction is already on-chain. Returns the transaction once visible,
+ * or null once the deadline passes — callers treat null as "does not exist".
+ */
+async function fetchKaspaTransactionWithRetry(
+  kaspaClient: KaspaRestClient,
+  txId: string,
+  timeoutMs: number,
+): Promise<Awaited<ReturnType<KaspaRestClient['getTransaction']>> | null> {
+  const deadlineMs = Date.now() + Math.max(0, timeoutMs);
+  for (;;) {
+    try {
+      return await kaspaClient.getTransaction(txId);
+    } catch {
+      if (Date.now() >= deadlineMs) return null;
+    }
+    await new Promise<void>((resolve) => setTimeout(resolve, KASPA_TX_LOOKUP_POLL_MS));
+  }
 }
 
 function writeSseEvent(res: ServerResponse, event: string, data: unknown): void {
@@ -2189,10 +2222,15 @@ export async function startIndexerServer(
             txid = suppliedAnchorTxId;
             let anchorPayloadHex: string | null = null;
             if (opts.kaspaClient) {
-              let anchorTx: Awaited<ReturnType<KaspaRestClient['getTransaction']>>;
-              try {
-                anchorTx = await opts.kaspaClient.getTransaction(txid);
-              } catch {
+              // The anchor was typically broadcast moments before this create arrives, so keep
+              // re-checking within the bounded window: the explorer lagging the accepting node
+              // must not reject a listing whose anchor is already on-chain.
+              const anchorTx = await fetchKaspaTransactionWithRetry(
+                opts.kaspaClient,
+                txid,
+                opts.kaspaTxLookupTimeoutMs ?? KASPA_TX_LOOKUP_TIMEOUT_MS,
+              );
+              if (!anchorTx) {
                 sendJson(res, 400, {
                   error: 'anchorTxId does not exist on the configured Kaspa network',
                 });
