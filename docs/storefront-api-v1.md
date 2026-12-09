@@ -262,7 +262,7 @@ Kaspa UTXOs include `blockDaaScore` and `scriptPublicKeyHex`.
 ### `POST /api/chain/escrow-status`
 
 ```json
-{ "escrowAddress": "…", "fundTxId": "optional txid", "refundTimeoutBlocks": 144 }
+{ "escrowAddress": "…", "fundTxId": "optional txid", "refundTimeoutBlocks": 144, "hashLockHex": "optional 32-byte hex" }
 ```
 
 Returns confirmation progress and refund readiness:
@@ -274,9 +274,22 @@ Returns confirmation progress and refund readiness:
   "blocksRemaining": 132,
   "canRefund": false,
   "spent": false,
+  "claimPending": false,
+  "claimTxId": null,
+  "preimageHex": null,
   "utxos": []
 }
 ```
+
+When the funded escrow output is spent, the indexer classifies the spend on-chain:
+`claimPending` is `true` for an unconfirmed (mempool) seller claim, `claimTxId` is the claim
+transaction id (pending or confirmed), and `preimageHex` carries the extracted preimage so any
+client can recover the decryption key without a second round-trip. A known claim always sets
+`canRefund: false`, closing the buyer-refund vs. seller-claim race. A refund spend is not a claim
+(`claimTxId`/`preimageHex` stay `null`). All three fields are optional for older clients; a
+transient provider failure falls back to the previous `canRefund`/`spent` values. Passing
+`hashLockHex` lets the indexer verify the preimage and conditions its brief in-memory detection
+cache; older clients may omit it.
 
 Kaspa responses include `virtualDaaScore` and use DAA scores.
 

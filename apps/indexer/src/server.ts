@@ -54,9 +54,11 @@ import {
   parseAnchorTxHex,
   type BchNetwork,
   type KaspaNetwork,
+  type KaspaRestTransaction,
   type KaspaTransaction,
 } from '@hashwick/contracts';
 import { deriveHashLockEscrowAddress } from '@hashwick/contracts/browser';
+import { binToHex, cashAddressToLockingBytecode, decodeTransaction, hexToBin } from '@bitauth/libauth';
 import { schnorr, secp256k1 } from '@noble/curves/secp256k1';
 import type { ElectrumNetworkProvider, NetworkProvider } from 'cashscript';
 import { BlobQuotaExceededError, BlobStore } from './blobs.js';
@@ -85,6 +87,13 @@ export interface IndexerServerOptions {
   provider?: NetworkProvider;
   /** Optional Kaspa REST client enabling Kaspa chain helpers when `chain === 'kaspa'`. */
   kaspaClient?: KaspaRestClient;
+  /**
+   * How long to cache an escrow claim detection (claim/refund classification) per escrow
+   * address + funding txid. `0` disables the cache (used by deterministic tests).
+   * Default 12000ms so the polled `/api/chain/escrow-status` endpoint does not hammer the
+   * chain provider.
+   */
+  escrowClaimCacheTtlMs?: number;
   /** Bind address (default '127.0.0.1'; set '0.0.0.0' for Docker/public deployment). */
   host?: string;
   /** Heartbeat freshness TTL in ms before a seller automatically falls back to Manual (default 45000). */
@@ -348,6 +357,197 @@ export async function startIndexerServer(
   const maxSsePerIp = opts.maxSsePerIp ?? 10;
   const maxSseTotal = opts.maxSseTotal ?? 500;
   const orphanBlobTtlMs = opts.orphanBlobTtlMs ?? 60 * 60 * 1000;
+  const escrowClaimCacheTtlMs = opts.escrowClaimCacheTtlMs ?? 12_000;
+
+  interface EscrowClaimDetection {
+    claimPending: boolean;
+    claimTxId: string | null;
+    preimageHex: string | null;
+  }
+
+  // Short-lived per escrow-address + funding-txid detection cache. The escrow-status endpoint
+  // is polled by both clients; caching the claim/refund classification avoids hammering
+  // Electrum/Kaspa REST on every poll. Values are promises so concurrent polls share one lookup.
+  const escrowClaimCache = new Map<
+    string,
+    { expiresAt: number; value: Promise<EscrowClaimDetection | null> }
+  >();
+
+  const debugChain = (message: string, error: unknown): void => {
+    if (process.env.HASHWICK_DEBUG !== 'true') return;
+    const detail = error instanceof Error ? error.message : String(error);
+    console.debug(`[indexer] ${message}: ${detail}`);
+  };
+
+  /** Electrum script hash = reversed SHA-256 of the address locking bytecode. */
+  const bchScriptHash = (address: string): string | null => {
+    const decoded = cashAddressToLockingBytecode(address);
+    if (typeof decoded === 'string') return null;
+    const hash = createHash('sha256').update(decoded.bytecode).digest();
+    hash.reverse();
+    return hash.toString('hex');
+  };
+
+  /**
+   * Classify a spent BCH escrow: find the transaction that spends `fundTxId` via Electrum history,
+   * then reuse the canonical preimage extractor. A spend without a matching 32-byte push is a
+   * buyer refund. Returns `null` when the spend cannot be located (provider lag/failure).
+   */
+  const detectBchEscrowClaim = async (
+    escrowAddress: string,
+    fundTxId: string,
+    hashLockHex: string | null,
+  ): Promise<EscrowClaimDetection | null> => {
+    const provider = opts.provider;
+    if (!provider || !('performRequest' in provider)) return null;
+    const scriptHash = bchScriptHash(escrowAddress);
+    if (!scriptHash) return null;
+    const normalizedFundTxId = fundTxId.toLowerCase();
+    const history = (await (provider as ElectrumNetworkProvider).performRequest(
+      'blockchain.scripthash.get_history',
+      scriptHash,
+    )) as Array<{ tx_hash?: string; height?: number }>;
+
+    for (const entry of history ?? []) {
+      const candidateTxId = entry?.tx_hash;
+      if (!candidateTxId || candidateTxId.toLowerCase() === normalizedFundTxId) continue;
+      let rawHex: string | null = null;
+      try {
+        rawHex = await provider.getRawTransaction(candidateTxId);
+      } catch {
+        continue;
+      }
+      if (!rawHex) continue;
+      let decoded: ReturnType<typeof decodeTransaction>;
+      try {
+        decoded = decodeTransaction(hexToBin(rawHex));
+      } catch {
+        continue;
+      }
+      if (typeof decoded === 'string') continue;
+      const spendsFund = decoded.inputs.some(
+        (input) => binToHex(input.outpointTransactionHash).toLowerCase() === normalizedFundTxId,
+      );
+      if (!spendsFund) continue;
+
+      const preimage = extractPreimageFromClaimTx(rawHex, hashLockHex);
+      if (!preimage) {
+        // A spend that does not reveal a preimage is the buyer's CSV refund, not a seller claim.
+        return { claimPending: false, claimTxId: null, preimageHex: null };
+      }
+      return {
+        claimPending: (entry.height ?? 0) <= 0,
+        claimTxId: candidateTxId,
+        preimageHex: Buffer.from(preimage).toString('hex'),
+      };
+    }
+    return null;
+  };
+
+  /**
+   * Classify a spent Kaspa escrow by scanning full transactions for the address and matching the
+   * funding outpoint. Acceptance distinguishes a mempool claim (`claimPending`) from a confirmed one.
+   */
+  const detectKaspaEscrowClaim = async (
+    escrowAddress: string,
+    fundTxId: string,
+    hashLockHex: string | null,
+  ): Promise<EscrowClaimDetection | null> => {
+    const client = opts.kaspaClient;
+    if (!client) return null;
+    const normalizedFundTxId = fundTxId.toLowerCase();
+    const transactions: KaspaRestTransaction[] =
+      await client.getFullTransactionsForAddress(escrowAddress);
+
+    for (const tx of transactions ?? []) {
+      const candidateTxId = tx.transaction_id;
+      if (!candidateTxId || candidateTxId.toLowerCase() === normalizedFundTxId) continue;
+      const spendsFund = (tx.inputs ?? []).some((input) => {
+        const previous = (input.previous_outpoint_hash ?? input.transaction_id ?? '')
+          .replace(/^0x/i, '')
+          .toLowerCase();
+        return previous === normalizedFundTxId;
+      });
+      if (!spendsFund) continue;
+
+      let preimage = extractPreimageFromKaspaTx(tx, hashLockHex);
+      if (!preimage) {
+        // The claim transaction may already be pruned from the node; the SQLite cache survives.
+        const cached = store.getCachedClaimPreimage(candidateTxId);
+        if (cached && (!hashLockHex || cached.hashLockHex === hashLockHex.toLowerCase())) {
+          try {
+            preimage = hexToBin(cached.preimageHex);
+          } catch {
+            preimage = null;
+          }
+        }
+      }
+      if (!preimage) {
+        // A spend that does not reveal a preimage is the buyer's refund, not a seller claim.
+        return { claimPending: false, claimTxId: null, preimageHex: null };
+      }
+
+      let accepted = Boolean(tx.is_accepted) || Boolean(tx.accepting_block_hash);
+      if (!accepted) {
+        try {
+          const acceptance = await client.getTransactionAcceptance([candidateTxId]);
+          accepted = Boolean(
+            acceptance.find((entry) => entry.transactionId === candidateTxId)?.accepted,
+          );
+        } catch {
+          // Acceptance lookup unavailable: treat the claim as pending and retry on the next poll.
+        }
+      }
+      return {
+        claimPending: !accepted,
+        claimTxId: candidateTxId,
+        preimageHex: Buffer.from(preimage).toString('hex'),
+      };
+    }
+    return null;
+  };
+
+  const detectEscrowClaimCached = async (
+    cacheKey: string,
+    detect: () => Promise<EscrowClaimDetection | null>,
+  ): Promise<EscrowClaimDetection | null> => {
+    if (escrowClaimCacheTtlMs <= 0) {
+      try {
+        return await detect();
+      } catch (error) {
+        debugChain(`claim detection failed for ${cacheKey}`, error);
+        return null;
+      }
+    }
+    const now = Date.now();
+    const cached = escrowClaimCache.get(cacheKey);
+    if (cached && cached.expiresAt > now) return cached.value;
+    if (escrowClaimCache.size > 1024) {
+      for (const [key, entry] of escrowClaimCache) {
+        if (entry.expiresAt <= now) escrowClaimCache.delete(key);
+      }
+    }
+    const value = detect()
+      .then((result) => {
+        if (result) {
+          escrowClaimCache.set(cacheKey, {
+            expiresAt: Date.now() + escrowClaimCacheTtlMs,
+            value: Promise.resolve(result),
+          });
+        } else {
+          // Do not cache "unknown": retry on the next poll so mempool claims are seen quickly.
+          escrowClaimCache.delete(cacheKey);
+        }
+        return result;
+      })
+      .catch((error) => {
+        escrowClaimCache.delete(cacheKey);
+        debugChain(`claim detection failed for ${cacheKey}`, error);
+        return null;
+      });
+    escrowClaimCache.set(cacheKey, { expiresAt: now + escrowClaimCacheTtlMs, value });
+    return value;
+  };
 
   // Short-lived domain verification cache so repeated UI checks don't hammer creator domains.
   const domainVerifyCache = new Map<string, { body: unknown; expiresAt: number }>();
@@ -1020,13 +1220,20 @@ export async function startIndexerServer(
           return;
         }
         const raw = await readBody(req, 64 * 1024);
-        const { escrowAddress, fundTxId, refundTimeoutBlocks } = JSON.parse(
+        const { escrowAddress, fundTxId, refundTimeoutBlocks, hashLockHex } = JSON.parse(
           raw.toString('utf8'),
         ) as {
           escrowAddress: string;
           fundTxId?: string;
           refundTimeoutBlocks: number;
+          /** Optional: lets the indexer verify which candidate spend is a claim vs. a refund. */
+          hashLockHex?: string;
         };
+        if (hashLockHex !== undefined && !/^[0-9a-f]{64}$/i.test(hashLockHex)) {
+          sendJson(res, 400, { error: 'hashLockHex must be a 32-byte hex string' });
+          return;
+        }
+        const normalizedHashLockHex = hashLockHex ? hashLockHex.toLowerCase() : null;
         if (chain === 'kaspa') {
           if (!opts.kaspaClient) {
             sendJson(res, 503, { error: 'Chain provider not configured on this indexer', code: 'CHAIN_UNAVAILABLE' });
@@ -1084,13 +1291,42 @@ export async function startIndexerServer(
             }
           }
 
+          let claimPending = false;
+          let claimTxId: string | null = null;
+          let preimageHex: string | null = null;
+          if (fundTxId && !targetUtxo) {
+            // The funded UTXO is gone: classify the spend on-chain (never trust seller reports).
+            const detection = await detectEscrowClaimCached(
+              `kaspa:${escrowAddress.toLowerCase()}:${fundTxId.toLowerCase()}:${normalizedHashLockHex ?? ''}`,
+              () => detectKaspaEscrowClaim(escrowAddress, fundTxId, normalizedHashLockHex),
+            );
+            if (detection) {
+              claimPending = detection.claimPending;
+              claimTxId = detection.claimTxId;
+              preimageHex = detection.preimageHex;
+              if (claimTxId && preimageHex && normalizedHashLockHex) {
+                try {
+                  store.cacheClaimPreimage(claimTxId, normalizedHashLockHex, preimageHex);
+                } catch {
+                  // Cache failures must not break the status response.
+                }
+              }
+            }
+          }
+          const claimKnown = claimTxId !== null;
+
           sendJson(res, 200, {
             blockHeight: virtualDaaScore,
             virtualDaaScore,
             confirmations,
             blocksRemaining,
-            canRefund: Boolean(targetUtxo) && confirmations >= refundTimeoutBlocks,
+            // A known claim (pending or confirmed) always blocks the refund race.
+            canRefund:
+              !claimKnown && Boolean(targetUtxo) && confirmations >= refundTimeoutBlocks,
             spent,
+            claimPending,
+            claimTxId,
+            preimageHex,
             utxos: utxos.map((u) => ({
               txid: u.outpoint.transactionId,
               vout: u.outpoint.index,
@@ -1131,12 +1367,39 @@ export async function startIndexerServer(
           }
         }
         const blocksRemaining = Math.max(0, refundTimeoutBlocks - confirmations);
+        let claimPending = false;
+        let claimTxId: string | null = null;
+        let preimageHex: string | null = null;
+        if (fundTxId && !targetUtxo) {
+          // The funded UTXO is gone: classify the spend on-chain (never trust seller reports).
+          const detection = await detectEscrowClaimCached(
+            `bch:${escrowAddress.toLowerCase()}:${fundTxId.toLowerCase()}:${normalizedHashLockHex ?? ''}`,
+            () => detectBchEscrowClaim(escrowAddress, fundTxId, normalizedHashLockHex),
+          );
+          if (detection) {
+            claimPending = detection.claimPending;
+            claimTxId = detection.claimTxId;
+            preimageHex = detection.preimageHex;
+            if (claimTxId && preimageHex && normalizedHashLockHex) {
+              try {
+                store.cacheClaimPreimage(claimTxId, normalizedHashLockHex, preimageHex);
+              } catch {
+                // Cache failures must not break the status response.
+              }
+            }
+          }
+        }
+        const claimKnown = claimTxId !== null;
         sendJson(res, 200, {
           blockHeight,
           confirmations,
           blocksRemaining,
-          canRefund: Boolean(targetUtxo) && confirmations >= refundTimeoutBlocks,
+          // A known claim (pending or confirmed) always blocks the refund race.
+          canRefund: !claimKnown && Boolean(targetUtxo) && confirmations >= refundTimeoutBlocks,
           spent: Boolean(fundTxId) && !targetUtxo,
+          claimPending,
+          claimTxId,
+          preimageHex,
           utxos: utxos.map((u) => ({
             txid: u.txid,
             vout: u.vout,

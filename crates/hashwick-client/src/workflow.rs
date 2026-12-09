@@ -445,38 +445,32 @@ pub fn sync_swap(
                 decode_32(&remote_hex, "preimageTHex")?
             }
         };
-        if hex::encode(sha256(&preimage)) != hash_lock {
-            return Err(ClientError::VerificationFailed(format!(
-                "claim preimage does not hash to the offer hash lock {hash_lock}"
-            )));
-        }
-        let wrapped_key = decode_32(&offer.body.wrapped_key_hex, "wrappedKeyHex")?;
-        let h_master = decode_32(&swap.master_key_commitment, "masterKeyCommitment")?;
-        let k_master = unwrap_master_key(&wrapped_key, &preimage, &h_master).map_err(|error| {
-            ClientError::VerificationFailed(format!(
-                "unwrapped K_master failed SHA-256 commitment check: {error}"
-            ))
-        })?;
-
-        swap.claim_tx_id = claim_tx_id.or_else(|| request.claim_tx_id.clone());
-        swap.preimage_t_hex = Some(hex::encode(preimage));
-        swap.k_master_hex = Some(hex::encode(k_master));
-        swap.updated_at = Utc::now().to_rfc3339();
+        let claim_tx_id = claim_tx_id.or_else(|| request.claim_tx_id.clone());
+        apply_claim_preimage(&mut swap, &offer, &preimage, claim_tx_id)?;
         claim_processed = true;
         notes.push("claim preimage extracted locally and K_master unwrapped".to_string());
     }
 
     // 4. Optional maturity data for the refund timer.
-    let escrow_status = if swap.escrow_tx_id.is_some()
-        && matches!(
-            request.status,
-            PurchaseRequestStatus::Funded | PurchaseRequestStatus::WaitingConfirm
-        ) {
+    let wants_escrow_status = matches!(
+        request.status,
+        PurchaseRequestStatus::Funded | PurchaseRequestStatus::WaitingConfirm
+    ) || (swap.k_master_hex.is_none()
+        && request.status == PurchaseRequestStatus::Claimed);
+    let escrow_status = if swap.escrow_tx_id.is_some() && wants_escrow_status {
         if let (Some(escrow_address), Some(timeout)) =
             (swap.escrow_address.as_deref(), swap.refund_timeout_blocks)
         {
-            match client.chain_escrow_status(escrow_address, swap.escrow_tx_id.as_deref(), timeout)
-            {
+            let hash_lock = swap
+                .signed_offer
+                .as_ref()
+                .map(|offer| offer.body.hash_lock_hex.trim().to_ascii_lowercase());
+            match client.chain_escrow_status(
+                escrow_address,
+                swap.escrow_tx_id.as_deref(),
+                timeout,
+                hash_lock.as_deref(),
+            ) {
                 Ok(status) => Some(status),
                 Err(error) => {
                     notes.push(format!("escrow status unavailable: {error}"));
@@ -489,6 +483,26 @@ pub fn sync_swap(
     } else {
         None
     };
+
+    // 4b. Seller reported nothing, but the shared indexer detected the claim on-chain.
+    // Recover `K_master` from the status preimage (or the claim tx) and never offer a refund.
+    if swap.k_master_hex.is_none() {
+        if let (Some(status), Some(offer)) = (escrow_status.as_ref(), swap.signed_offer.clone()) {
+            if status.claim_pending || status.claim_tx_id.is_some() {
+                match recover_claim_from_status(client, &mut swap, &offer, status) {
+                    Ok(true) => {
+                        notes.push(
+                            "seller claim detected on-chain; K_master recovered from claim"
+                                .to_string(),
+                        );
+                        claim_processed = true;
+                    }
+                    Ok(false) => {}
+                    Err(error) => notes.push(format!("claim key recovery failed: {error}")),
+                }
+            }
+        }
+    }
 
     vault.upsert_swap(swap.clone());
     vault.save()?;
@@ -777,7 +791,14 @@ pub fn execute_refund(
         &escrow_address,
         swap.escrow_tx_id.as_deref(),
         refund_timeout_blocks,
+        Some(offer.body.hash_lock_hex.as_str()),
     )?;
+    if status.claim_pending || status.claim_tx_id.is_some() {
+        return Err(ClientError::InvalidInput(
+            "escrow claim detected — the seller has claimed; recover the key instead of refunding"
+                .to_string(),
+        ));
+    }
     if status.spent {
         return Err(ClientError::InvalidInput(
             "escrow is already spent (claimed or refunded)".to_string(),
@@ -929,6 +950,68 @@ pub fn execute_refund(
 // ---------------------------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------------------------
+
+/// Verify an on-chain/claim preimage against the offer hash lock and unwrap/commit `K_master`.
+/// Shared by the seller claim-notice path and on-chain claim detection.
+fn apply_claim_preimage(
+    swap: &mut HashwickSwapBackup,
+    offer: &SignedWrappedOffer,
+    preimage: &[u8; 32],
+    claim_tx_id: Option<String>,
+) -> Result<(), ClientError> {
+    let hash_lock = offer.body.hash_lock_hex.trim().to_ascii_lowercase();
+    if hex::encode(sha256(preimage)) != hash_lock {
+        return Err(ClientError::VerificationFailed(format!(
+            "claim preimage does not hash to the offer hash lock {hash_lock}"
+        )));
+    }
+    let wrapped_key = decode_32(&offer.body.wrapped_key_hex, "wrappedKeyHex")?;
+    let h_master = decode_32(&swap.master_key_commitment, "masterKeyCommitment")?;
+    let k_master = unwrap_master_key(&wrapped_key, preimage, &h_master).map_err(|error| {
+        ClientError::VerificationFailed(format!(
+            "unwrapped K_master failed SHA-256 commitment check: {error}"
+        ))
+    })?;
+    swap.claim_tx_id = claim_tx_id.or_else(|| swap.claim_tx_id.clone());
+    swap.preimage_t_hex = Some(hex::encode(preimage));
+    swap.k_master_hex = Some(hex::encode(k_master));
+    swap.updated_at = Utc::now().to_rfc3339();
+    Ok(())
+}
+
+/// Recover `K_master` from claim detection in `POST /api/chain/escrow-status`.
+///
+/// The indexer may see the seller's claim before (or instead of) a seller-reported claim notice.
+/// Prefer the status preimage, then fall back to extracting it from the claim transaction. Returns
+/// `Ok(false)` when no preimage is available yet (the caller retries on the next sync).
+fn recover_claim_from_status(
+    client: &StorefrontClient,
+    swap: &mut HashwickSwapBackup,
+    offer: &SignedWrappedOffer,
+    status: &EscrowChainStatus,
+) -> Result<bool, ClientError> {
+    let hash_lock = offer.body.hash_lock_hex.trim().to_ascii_lowercase();
+    let claim_tx_id = status
+        .claim_tx_id
+        .clone()
+        .or_else(|| swap.claim_tx_id.clone());
+    let mut preimage = status
+        .preimage_hex
+        .as_deref()
+        .and_then(|value| decode_32(value, "preimageHex").ok())
+        .filter(|candidate| hex::encode(sha256(candidate)) == hash_lock);
+    if preimage.is_none() {
+        if let Some(txid) = claim_tx_id.as_deref() {
+            let remote_hex = client.chain_extract_preimage(Some(txid), None, &hash_lock)?;
+            preimage = Some(decode_32(&remote_hex, "preimageTHex")?);
+        }
+    }
+    let Some(preimage) = preimage else {
+        return Ok(false);
+    };
+    apply_claim_preimage(swap, offer, &preimage, claim_tx_id)?;
+    Ok(true)
+}
 
 fn derive_offer_escrow(
     swap: &HashwickSwapBackup,
@@ -1143,5 +1226,80 @@ fn kaspa_network(network: HashwickNetwork) -> KaspaNetwork {
     match network {
         HashwickNetwork::Mainnet => KaspaNetwork::Mainnet,
         HashwickNetwork::Chipnet | HashwickNetwork::Testnet10 => KaspaNetwork::Testnet10,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hashwick_crypto::{master_key_commitment, wrap_master_key};
+
+    #[test]
+    fn claim_preimage_unwraps_and_commits_master_key() {
+        let preimage = [0x42u8; 32];
+        let k_master = [0x24u8; 32];
+        let (hash_lock, wrapped_key) = wrap_master_key(&k_master, &preimage);
+        let commitment = master_key_commitment(&k_master);
+
+        let mut swap = HashwickSwapBackup {
+            schema: "hashwick.swap.v1".to_string(),
+            storefront_url: "http://127.0.0.1:1".to_string(),
+            chain: HashwickChain::Bch,
+            network: HashwickNetwork::Chipnet,
+            request_id: "req".to_string(),
+            listing_id: "listing".to_string(),
+            creator_id: "creator".to_string(),
+            listing_title: "Listing".to_string(),
+            master_key_commitment: hex::encode(commitment),
+            buyer_kem_pubkey_hex: String::new(),
+            buyer_kem_secret_key_hex: String::new(),
+            buyer_escrow_private_key_hex: String::new(),
+            buyer_escrow_pubkey_hex: String::new(),
+            cancel_token_hex: None,
+            signed_offer: None,
+            escrow_address: None,
+            escrow_tx_id: None,
+            escrow_vout: None,
+            amount_sats: None,
+            refund_timeout_blocks: Some(144),
+            buyer_change_pkh_hex: None,
+            claim_tx_id: None,
+            preimage_t_hex: None,
+            k_master_hex: None,
+            created_at: "2026-01-01T00:00:00.000Z".to_string(),
+            updated_at: "2026-01-01T00:00:00.000Z".to_string(),
+        };
+        let offer = SignedWrappedOffer {
+            body: hashwick_protocol::WrappedOfferBody {
+                version: 1,
+                offer_id: "offer".to_string(),
+                listing_id: "listing".to_string(),
+                revision: 1,
+                hash_lock_hex: hex::encode(hash_lock),
+                wrapped_key_hex: hex::encode(wrapped_key),
+                pi_wrap_hex: String::new(),
+                seller_bch_pubkey_hex: String::new(),
+                payout_address: None,
+                seller_kem_pubkey_hex: None,
+                quantity: Some(1),
+                price_sats: 10_000,
+                purchase_mode: Some(FulfillmentMode::Manual),
+                refund_timeout_blocks: 144,
+                expires_at: "2027-01-01T00:00:00.000Z".to_string(),
+            },
+            creator_public_key_hex: String::new(),
+            signature_hex: String::new(),
+        };
+
+        apply_claim_preimage(&mut swap, &offer, &preimage, Some("ab".repeat(32))).unwrap();
+        assert_eq!(
+            swap.preimage_t_hex.as_deref(),
+            Some(hex::encode(preimage).as_str())
+        );
+        assert_eq!(
+            swap.k_master_hex.as_deref(),
+            Some(hex::encode(k_master).as_str())
+        );
+        assert_eq!(swap.claim_tx_id.as_deref(), Some("ab".repeat(32).as_str()));
     }
 }

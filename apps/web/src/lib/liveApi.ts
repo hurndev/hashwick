@@ -146,6 +146,12 @@ export interface LiveEscrowStatus {
   blocksRemaining: number;
   canRefund: boolean;
   spent: boolean;
+  /** True when an unconfirmed (mempool) seller claim spend is known. */
+  claimPending?: boolean;
+  /** The claim transaction id when a seller claim is known (pending or confirmed). */
+  claimTxId?: string | null;
+  /** The revealed preimage when the indexer could extract it from the claim. */
+  preimageHex?: string | null;
   utxos: Array<{
     txid: string;
     vout: number;
@@ -878,6 +884,8 @@ export async function fetchEscrowStatusLive(params: {
   escrowAddress: string;
   fundTxId?: string;
   refundTimeoutBlocks: number;
+  /** Optional hash lock so the indexer can verify the preimage it recovers. */
+  hashLockHex?: string;
 }): Promise<LiveEscrowStatus | null> {
   const urls = [`${INDEXER_URL}/api/chain/escrow-status`];
   if (WALLET_BRIDGE_URL) urls.push(`${WALLET_BRIDGE_URL}/api/wallet/escrow-status`);

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { NetworkProvider } from 'cashscript';
+import type { ElectrumNetworkProvider, NetworkProvider } from 'cashscript';
 import {
   canonicalDirectInvoiceBytes,
   canonicalHeartbeatBytes,
@@ -122,6 +122,43 @@ export interface OutboundSellerWorkerOptions {
   catalogSyncIntervalMs?: number;
   /** Optional predicate selecting which local catalog items this worker serves automatically. */
   autoListingFilter?: (listingId: string) => boolean;
+  /** Base delay between claim rebroadcast attempts (default 30s). */
+  claimRebroadcastIntervalMs?: number;
+  /** Maximum exponential-backoff delay between claim rebroadcasts (default 10 minutes). */
+  claimRebroadcastMaxBackoffMs?: number;
+  /** How often the claim tracker checks confirmations/deadlines (default 15s). */
+  claimTrackerCheckIntervalMs?: number;
+  /** Warn + force a rebroadcast when a BCH claim has this many blocks until refund (default 12). */
+  claimDeadlineMarginBlocks?: number;
+  /** Warn + force a rebroadcast when a Kaspa claim has this many DAA left (default 1200). */
+  claimDeadlineMarginDaa?: number;
+}
+
+/**
+ * A broadcast claim tracked until it confirms. Persisted in `DaemonStore` so a restart can
+ * resume rebroadcasting and reporting; the in-memory copy holds the report single-flight.
+ */
+interface PendingClaim {
+  requestId: string;
+  offerId: string;
+  chain: HashwickChain;
+  escrowAddress: string;
+  escrowTxId: string;
+  refundTimeoutBlocks: number;
+  claimTxId: string;
+  claimTxHex: string;
+  preimageTHex?: string;
+  useBlindSealedClaim: boolean;
+  fundingConfirmations: number | null;
+  fundingDaaScore: number | null;
+  lastBroadcastAtMs: number;
+  attemptCount: number;
+  nextAttemptAtMs: number;
+  reported: boolean;
+  warned: boolean;
+  /** Confirmed (or refund window elapsed): stop rebroadcasting, keep retrying the indexer report. */
+  confirmed: boolean;
+  reportInFlight: Promise<PurchaseRequestRecord | null> | null;
 }
 
 /**
@@ -139,8 +176,11 @@ export class OutboundSellerWorker {
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private catalogSyncTimer: ReturnType<typeof setInterval> | null = null;
+  private claimTimer: ReturnType<typeof setInterval> | null = null;
   private sseAbort: AbortController | null = null;
   private readonly inFlight = new Set<string>();
+  private readonly pendingClaims = new Map<string, PendingClaim>();
+  private claimTickInFlight = false;
   private readonly presenceClientId = `daemon-${randomUUID()}`;
   /** Listings this worker discovered from the indexer (safe to prune when they disappear). */
   private readonly autoSyncedIds = new Set<string>();
@@ -395,6 +435,7 @@ export class OutboundSellerWorker {
     // before the first heartbeat so already-published catalog items flip to Instant at once.
     await this.syncCreatorCatalog().catch(() => {});
     await this.sendHeartbeat(false);
+    await this.resumeClaimTracking().catch(() => {});
 
     const hbMs = this.opts.heartbeatIntervalMs ?? 15_000;
     this.heartbeatTimer = setInterval(() => {
@@ -414,6 +455,13 @@ export class OutboundSellerWorker {
     }, catalogMs);
     this.catalogSyncTimer.unref();
 
+    // Claim reliability: keep rebroadcasting until confirmed, and warn near the refund deadline.
+    const claimMs = this.opts.claimTrackerCheckIntervalMs ?? 15_000;
+    this.claimTimer = setInterval(() => {
+      void this.tickClaimTracking().catch(() => {});
+    }, claimMs);
+    this.claimTimer.unref();
+
     void this.syncPendingRequests().catch(() => {});
     void this.runSseLoop();
   }
@@ -432,6 +480,10 @@ export class OutboundSellerWorker {
     if (this.catalogSyncTimer) {
       clearInterval(this.catalogSyncTimer);
       this.catalogSyncTimer = null;
+    }
+    if (this.claimTimer) {
+      clearInterval(this.claimTimer);
+      this.claimTimer = null;
     }
     if (this.sseAbort) {
       this.sseAbort.abort();
@@ -661,6 +713,7 @@ export class OutboundSellerWorker {
     this.opts.store.createSession({
       offerId,
       listingId: item.listingId,
+      requestId: request.requestId,
       preimageTHex: proven.preimage_t_hex,
       hashLockHex: proven.h_t_hex,
       wrappedKeyHex: proven.e_hex,
@@ -702,6 +755,384 @@ export class OutboundSellerWorker {
       throw new Error(data.error ?? `Failed to submit sealed offer (${res.status})`);
     }
     return data.request;
+  }
+
+  /** Base delay between claim rebroadcasts (30s), doubling up to the configured cap. */
+  private claimRebroadcastIntervalMs(): number {
+    return Math.max(1_000, this.opts.claimRebroadcastIntervalMs ?? 30_000);
+  }
+
+  private claimRebroadcastMaxBackoffMs(): number {
+    return Math.max(
+      this.claimRebroadcastIntervalMs(),
+      this.opts.claimRebroadcastMaxBackoffMs ?? 10 * 60_000,
+    );
+  }
+
+  private claimDeadlineMargin(): number {
+    return this.chain === 'kaspa'
+      ? Math.max(0, this.opts.claimDeadlineMarginDaa ?? 1_200)
+      : Math.max(0, this.opts.claimDeadlineMarginBlocks ?? 12);
+  }
+
+  /** Register a freshly broadcast (or resumed) claim for confirmation tracking + report retry. */
+  private registerPendingClaim(params: {
+    requestId: string;
+    offerId: string;
+    escrowAddress: string;
+    escrowTxId: string;
+    refundTimeoutBlocks: number;
+    claimTxId: string;
+    claimTxHex: string;
+    preimageTHex?: string;
+    useBlindSealedClaim: boolean;
+    fundingConfirmations?: number | null;
+    fundingDaaScore?: number | null;
+    reported?: boolean;
+    attemptCount?: number;
+  }): PendingClaim {
+    const existing = this.pendingClaims.get(params.requestId);
+    if (existing) return existing;
+    const now = Date.now();
+    const attemptCount = Math.max(1, params.attemptCount ?? 1);
+    const entry: PendingClaim = {
+      requestId: params.requestId,
+      offerId: params.offerId,
+      chain: this.chain,
+      escrowAddress: params.escrowAddress,
+      escrowTxId: params.escrowTxId,
+      refundTimeoutBlocks: params.refundTimeoutBlocks,
+      claimTxId: params.claimTxId,
+      claimTxHex: params.claimTxHex,
+      ...(params.preimageTHex ? { preimageTHex: params.preimageTHex } : {}),
+      useBlindSealedClaim: params.useBlindSealedClaim,
+      fundingConfirmations: params.fundingConfirmations ?? null,
+      fundingDaaScore: params.fundingDaaScore ?? null,
+      lastBroadcastAtMs: now,
+      attemptCount,
+      nextAttemptAtMs: now + this.claimRebroadcastIntervalMs(),
+      reported: params.reported ?? false,
+      warned: false,
+      confirmed: false,
+      reportInFlight: null,
+    };
+    this.pendingClaims.set(params.requestId, entry);
+    this.opts.store.updateClaimTracking(params.offerId, {
+      escrowAddress: params.escrowAddress || null,
+      escrowTxId: params.escrowTxId || null,
+      claimReported: entry.reported,
+      claimLastBroadcastMs: entry.lastBroadcastAtMs,
+      claimAttemptCount: entry.attemptCount,
+      claimNextAttemptMs: entry.nextAttemptAtMs,
+      claimFundingConfirmations: entry.fundingConfirmations,
+      claimFundingDaaScore: entry.fundingDaaScore,
+    });
+    return entry;
+  }
+
+  /** Fetch the latest request record (used when retrying a report after a restart). */
+  private async fetchRequestRecord(requestId: string): Promise<PurchaseRequestRecord | null> {
+    try {
+      const res = await fetch(
+        `${this.opts.indexerUrl}/api/requests/${encodeURIComponent(requestId)}`,
+      );
+      if (!res.ok) return null;
+      const body = (await res.json()) as { request?: PurchaseRequestRecord };
+      return body.request ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Report a tracked claim to the indexer exactly once, single-flighting concurrent attempts.
+   * Failures are retried by `tickClaimTracking` so the buyer eventually receives the claim txid.
+   */
+  private reportTrackedClaim(
+    entry: PendingClaim,
+    knownRequest?: PurchaseRequestRecord,
+  ): Promise<PurchaseRequestRecord | null> {
+    if (entry.reported) return Promise.resolve(knownRequest ?? null);
+    if (entry.reportInFlight) return entry.reportInFlight;
+    const run = (async () => {
+      const request = knownRequest ?? (await this.fetchRequestRecord(entry.requestId));
+      if (!request) {
+        throw new Error(`request ${entry.requestId} not available for claim reporting`);
+      }
+      const useBlind = entry.useBlindSealedClaim || Boolean(request.sealedFundingEnvelope);
+      const updated = await this.reportClaimToIndexer(
+        request,
+        entry.offerId,
+        entry.claimTxId,
+        entry.claimTxHex,
+        useBlind,
+        entry.preimageTHex,
+      );
+      entry.reported = true;
+      this.opts.store.updateClaimTracking(entry.offerId, { claimReported: true });
+      return updated;
+    })()
+      .catch((err) => {
+        const message = err instanceof Error ? err.message : String(err);
+        console.warn(
+          `[outbound-seller] claim report for ${entry.requestId} failed (will retry): ${message}`,
+        );
+        return null;
+      })
+      .finally(() => {
+        entry.reportInFlight = null;
+      });
+    entry.reportInFlight = run;
+    return run;
+  }
+
+  /** Restore claim tracking from the daemon store after a restart. */
+  async resumeClaimTracking(): Promise<void> {
+    for (const session of this.opts.store.listClaimSessions()) {
+      if (!session.requestId || !session.claimTxId || !session.claimTxHex) continue;
+      const request = session.claimReported
+        ? null
+        : await this.fetchRequestRecord(session.requestId);
+      this.registerPendingClaim({
+        requestId: session.requestId,
+        offerId: session.offerId,
+        escrowAddress: session.escrowAddress ?? '',
+        escrowTxId: session.escrowTxId ?? '',
+        refundTimeoutBlocks: session.refundTimeoutBlocks,
+        claimTxId: session.claimTxId,
+        claimTxHex: session.claimTxHex,
+        preimageTHex: session.preimageTHex,
+        useBlindSealedClaim: Boolean(request?.sealedFundingEnvelope),
+        fundingConfirmations: session.claimFundingConfirmations ?? null,
+        fundingDaaScore: session.claimFundingDaaScore ?? null,
+        reported: Boolean(session.claimReported),
+        attemptCount: session.claimAttemptCount ?? 1,
+      });
+    }
+  }
+
+  private async bchTransactionConfirmations(txid: string): Promise<number | null> {
+    const provider = this.opts.provider;
+    if (!provider || !('performRequest' in provider)) return null;
+    try {
+      const info = (await (provider as ElectrumNetworkProvider).performRequest(
+        'blockchain.transaction.get',
+        txid,
+        true,
+      )) as { confirmations?: number };
+      return Math.max(0, Number(info?.confirmations ?? 0));
+    } catch {
+      return null;
+    }
+  }
+
+  private async kaspaClaimAccepted(txid: string): Promise<boolean | null> {
+    const client = this.opts.kaspaClient;
+    if (!client) return null;
+    try {
+      const acceptance = await client.getTransactionAcceptance([txid]);
+      return Boolean(acceptance.find((entry) => entry.transactionId === txid)?.accepted);
+    } catch {
+      return null;
+    }
+  }
+
+  private async kaspaRemainingDaa(entry: PendingClaim): Promise<number | null> {
+    const client = this.opts.kaspaClient;
+    if (!client || entry.fundingDaaScore === null) return null;
+    try {
+      const dag = await client.getBlockDagInfo();
+      const remaining =
+        entry.refundTimeoutBlocks - (Number(dag.virtualDaaScore) - entry.fundingDaaScore);
+      return remaining;
+    } catch {
+      return null;
+    }
+  }
+
+  private async bchRemainingBlocks(entry: PendingClaim): Promise<number | null> {
+    const fundingConfirmations = entry.escrowTxId
+      ? await this.bchTransactionConfirmations(entry.escrowTxId)
+      : null;
+    if (fundingConfirmations === null) return null;
+    entry.fundingConfirmations = fundingConfirmations;
+    return entry.refundTimeoutBlocks - fundingConfirmations;
+  }
+
+  /** True when the claim tx itself is mined (BCH) or accepted (Kaspa). */
+  private async isClaimConfirmed(entry: PendingClaim): Promise<boolean | null> {
+    if (entry.chain === 'kaspa') return this.kaspaClaimAccepted(entry.claimTxId);
+    const confirmations = await this.bchTransactionConfirmations(entry.claimTxId);
+    return confirmations === null ? null : confirmations >= 1;
+  }
+
+  private async broadcastPendingClaim(entry: PendingClaim): Promise<void> {
+    if (entry.chain === 'kaspa') {
+      const client = this.opts.kaspaClient;
+      if (!client) throw new Error('A KaspaRestClient is required to rebroadcast a claim');
+      const transaction = JSON.parse(entry.claimTxHex) as Parameters<
+        KaspaRestClient['submitTransaction']
+      >[0];
+      try {
+        await client.submitTransaction(transaction);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        if (!/already|known|duplicate|accepted/i.test(message)) throw err;
+      }
+      return;
+    }
+    const provider = this.opts.provider;
+    if (!provider) throw new Error('A BCH NetworkProvider is required to rebroadcast a claim');
+    try {
+      await provider.sendRawTransaction(entry.claimTxHex);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (!/already (known|broadcast|have|in block chain)|txn-already-known|duplicate/i.test(message)) {
+        throw err;
+      }
+    }
+  }
+
+  private scheduleNextClaimAttempt(entry: PendingClaim, nowMs: number): void {
+    const base = this.claimRebroadcastIntervalMs();
+    const cap = this.claimRebroadcastMaxBackoffMs();
+    const backoff = Math.min(cap, base * 2 ** Math.min(entry.attemptCount - 1, 16));
+    entry.nextAttemptAtMs = nowMs + backoff;
+    this.opts.store.updateClaimTracking(entry.offerId, {
+      claimAttemptCount: entry.attemptCount,
+      claimLastBroadcastMs: entry.lastBroadcastAtMs,
+      claimNextAttemptMs: entry.nextAttemptAtMs,
+      claimFundingConfirmations: entry.fundingConfirmations,
+      claimFundingDaaScore: entry.fundingDaaScore,
+    });
+  }
+
+  /**
+   * One deterministic claim-reliability pass: stop on confirmation, warn near the refund deadline,
+   * and rebroadcast with exponential backoff until then. Public so tests can drive it directly
+   * without sleeping.
+   */
+  async tickClaimTracking(nowMs = Date.now()): Promise<void> {
+    if (this.claimTickInFlight) return;
+    this.claimTickInFlight = true;
+    try {
+      for (const entry of [...this.pendingClaims.values()]) {
+        await this.tickOneClaim(entry, nowMs);
+      }
+    } finally {
+      this.claimTickInFlight = false;
+    }
+  }
+
+  private async tickOneClaim(entry: PendingClaim, nowMs: number): Promise<void> {
+    try {
+      // Settlement detected earlier: only retry the indexer report, never rebroadcast again.
+      if (entry.confirmed) {
+        if (entry.reported) {
+          this.pendingClaims.delete(entry.requestId);
+          return;
+        }
+        if (nowMs >= entry.nextAttemptAtMs) {
+          await this.reportTrackedClaim(entry);
+          if (entry.reported) {
+            this.pendingClaims.delete(entry.requestId);
+            this.opts.store.markClaimConfirmed(entry.offerId);
+            return;
+          }
+          entry.nextAttemptAtMs = nowMs + this.claimRebroadcastIntervalMs();
+          this.opts.store.updateClaimTracking(entry.offerId, {
+            claimNextAttemptMs: entry.nextAttemptAtMs,
+          });
+        }
+        return;
+      }
+
+      const confirmed = await this.isClaimConfirmed(entry);
+      if (confirmed === true) {
+        if (!entry.reported) await this.reportTrackedClaim(entry);
+        if (entry.reported) {
+          this.pendingClaims.delete(entry.requestId);
+          this.opts.store.markClaimConfirmed(entry.offerId);
+          console.info(
+            `[outbound-seller] claim ${entry.claimTxId} for ${entry.requestId} confirmed`,
+          );
+          return;
+        }
+        entry.confirmed = true;
+        entry.nextAttemptAtMs = nowMs + this.claimRebroadcastIntervalMs();
+        this.opts.store.updateClaimTracking(entry.offerId, {
+          claimNextAttemptMs: entry.nextAttemptAtMs,
+        });
+        console.warn(
+          `[outbound-seller] claim ${entry.claimTxId} for ${entry.requestId} confirmed but the indexer report is still pending; rebroadcast stopped, report will be retried`,
+        );
+        return;
+      }
+
+      // Retry the indexer report independently of the rebroadcast schedule.
+      if (!entry.reported && nowMs >= entry.nextAttemptAtMs) {
+        await this.reportTrackedClaim(entry);
+      }
+
+      const remaining =
+        entry.chain === 'kaspa'
+          ? await this.kaspaRemainingDaa(entry)
+          : await this.bchRemainingBlocks(entry);
+
+      if (remaining !== null) {
+        const margin = this.claimDeadlineMargin();
+        if (remaining <= 0) {
+          if (!entry.reported) await this.reportTrackedClaim(entry);
+          if (!entry.reported) {
+            entry.confirmed = true;
+            entry.nextAttemptAtMs = nowMs + this.claimRebroadcastIntervalMs();
+            this.opts.store.updateClaimTracking(entry.offerId, {
+              claimNextAttemptMs: entry.nextAttemptAtMs,
+            });
+            console.warn(
+              `[outbound-seller] refund window elapsed for ${entry.requestId} before claim ${entry.claimTxId} confirmed; stopping rebroadcast, claim report will be retried`,
+            );
+            return;
+          }
+          this.pendingClaims.delete(entry.requestId);
+          this.opts.store.markClaimConfirmed(entry.offerId);
+          console.warn(
+            `[outbound-seller] refund window elapsed for ${entry.requestId} before claim ${entry.claimTxId} confirmed; stopping rebroadcast`,
+          );
+          return;
+        }
+        if (remaining <= margin && !entry.warned) {
+          console.warn(
+            `[outbound-seller] WARNING: claim ${entry.claimTxId} for ${entry.requestId} is close to the refund deadline (${remaining} ${entry.chain === 'kaspa' ? 'DAA' : 'blocks'} left); rebroadcasting now`,
+          );
+          entry.warned = true;
+          entry.nextAttemptAtMs = nowMs;
+        }
+      }
+
+      if (nowMs < entry.nextAttemptAtMs) return;
+
+      const previousAttempts = entry.attemptCount;
+      try {
+        await this.broadcastPendingClaim(entry);
+        entry.attemptCount += 1;
+        entry.lastBroadcastAtMs = nowMs;
+        this.scheduleNextClaimAttempt(entry, nowMs);
+        console.info(
+          `[outbound-seller] rebroadcast claim ${entry.claimTxId} for ${entry.requestId} (attempt ${entry.attemptCount})`,
+        );
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        console.warn(
+          `[outbound-seller] claim rebroadcast for ${entry.requestId} failed: ${message}`,
+        );
+        entry.attemptCount = Math.max(previousAttempts, 1);
+        this.scheduleNextClaimAttempt(entry, nowMs);
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      console.warn(`[outbound-seller] claim tracker error for ${entry.requestId}: ${message}`);
+    }
   }
 
   private async reportClaimToIndexer(
@@ -817,13 +1248,22 @@ export class OutboundSellerWorker {
     }
 
     if (session.status === 'claimed' && session.claimTxId && session.claimTxHex) {
-      const updated = await this.reportClaimToIndexer(
-        request,
-        session.offerId,
-        session.claimTxId,
-        session.claimTxHex,
-        isPrivateFunding,
-      );
+      const entry = this.registerPendingClaim({
+        requestId: request.requestId,
+        offerId: session.offerId,
+        escrowAddress: session.escrowAddress ?? '',
+        escrowTxId: session.escrowTxId ?? escrowTxId ?? '',
+        refundTimeoutBlocks: session.refundTimeoutBlocks,
+        claimTxId: session.claimTxId,
+        claimTxHex: session.claimTxHex,
+        preimageTHex: session.preimageTHex,
+        useBlindSealedClaim: isPrivateFunding,
+        fundingConfirmations: session.claimFundingConfirmations ?? null,
+        fundingDaaScore: session.claimFundingDaaScore ?? null,
+        reported: Boolean(session.claimReported),
+        attemptCount: session.claimAttemptCount ?? 1,
+      });
+      const updated = (await this.reportTrackedClaim(entry, request)) ?? request;
       return {
         status: 'claimed',
         claimTxId: session.claimTxId,
@@ -927,6 +1367,10 @@ export class OutboundSellerWorker {
       }
     }
 
+    // BCH has no RBF. Never build a replacement transaction for a claim: the default claim fee
+    // (~450 sats/input, comfortably above min-relay) is adequate from the start, and reliability
+    // comes from rebroadcasting this exact tx until it confirms (`tickClaimTracking`) rather than
+    // CPFP. If fees ever spike, the maker can raise `feeSats` here as a one-shot before broadcast.
     const claimTx = await buildClaimEscrowTx({
       provider,
       escrow,
@@ -940,14 +1384,17 @@ export class OutboundSellerWorker {
     }).send();
 
     this.opts.store.markClaimed(session.offerId, claimTx.txid, claimTx.hex);
-
-    const updated = await this.reportClaimToIndexer(
-      request,
-      session.offerId,
-      claimTx.txid,
-      claimTx.hex,
-      isPrivateFunding,
-    );
+    const entry = this.registerPendingClaim({
+      requestId: request.requestId,
+      offerId: session.offerId,
+      escrowAddress: escrow.address,
+      escrowTxId: escrowTxId ?? claimUtxos[0].txid,
+      refundTimeoutBlocks: session.refundTimeoutBlocks,
+      claimTxId: claimTx.txid,
+      claimTxHex: claimTx.hex,
+      useBlindSealedClaim: isPrivateFunding,
+    });
+    const updated = (await this.reportTrackedClaim(entry, request)) ?? request;
     return {
       status: 'claimed',
       claimTxId: claimTx.txid,
@@ -1128,15 +1575,25 @@ export class OutboundSellerWorker {
     const claimTxHex = JSON.stringify(kaspaTxToRestModel(finalClaim.transaction));
 
     this.opts.store.markClaimed(session.offerId, finalClaim.txid, claimTxHex);
-
-    const updated = await this.reportClaimToIndexer(
-      request,
-      session.offerId,
-      finalClaim.txid,
+    const fundingDaaScores = claimUtxos
+      .map((utxo) => utxo.utxoEntry.blockDaaScore)
+      .filter((score): score is bigint => score !== undefined && score !== null)
+      .map((score) => Number(score));
+    const fundingDaaScore =
+      fundingDaaScores.length > 0 ? Math.min(...fundingDaaScores) : null;
+    const entry = this.registerPendingClaim({
+      requestId: request.requestId,
+      offerId: session.offerId,
+      escrowAddress: escrow.escrowAddress,
+      escrowTxId: escrowTxId ?? claimUtxos[0].outpoint.transactionId,
+      refundTimeoutBlocks: session.refundTimeoutBlocks,
+      claimTxId: finalClaim.txid,
       claimTxHex,
-      isPrivateFunding,
-      session.preimageTHex,
-    );
+      preimageTHex: session.preimageTHex,
+      useBlindSealedClaim: isPrivateFunding,
+      fundingDaaScore,
+    });
+    const updated = (await this.reportTrackedClaim(entry, request)) ?? request;
     return {
       status: 'claimed',
       claimTxId: finalClaim.txid,

@@ -84,6 +84,9 @@ import { DirectSupportPanel } from './DirectSupportPanel';
 import { downloadBlob, downloadJsonFile } from '../lib/download';
 import { reassembleRandomSampling } from '../lib/randomSampling';
 
+/** Bounded automatic attempts to recover the key from a freshly-detected seller claim. */
+const MAX_CLAIM_RECOVERY_ATTEMPTS = 8;
+
 interface ListingPageProps {
   listing: Listing;
   chain?: HashwickChain;
@@ -151,6 +154,10 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     resumeSwap?.lastNote ?? null,
   );
   const [escrowStatus, setEscrowStatus] = useState<LiveEscrowStatus | null>(null);
+  const [claimRecoveryError, setClaimRecoveryError] = useState<string | null>(null);
+  const [claimRecoveryBusy, setClaimRecoveryBusy] = useState(false);
+  const claimRecoveryRef = useRef<{ key: string; attempts: number }>({ key: '', attempts: 0 });
+  const claimRecoveryInFlightRef = useRef(false);
   const [underpaidUtxos, setUnderpaidUtxos] = useState<
     Array<{ txid: string; vout: number; satoshis: number }>
   >([]);
@@ -369,6 +376,92 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     },
     [fulfillment.kind, fulfillment.refundTimeoutBlocks, instantRefundTimeout, listing, onVaultChange],
   );
+
+  /**
+   * Seller-side claim detected (mempool or confirmed): stop any refund path and recover the
+   * decryption key. Prefers the indexer-provided preimage, otherwise extracts it from the claim
+   * tx and retries on later polls. Bounded so a broken provider cannot spin forever.
+   */
+  const attemptClaimRecovery = useCallback(
+    async (status: LiveEscrowStatus) => {
+      const swap = liveSwap;
+      if (!swap || swap.kMasterHex || claimRecoveryInFlightRef.current) return;
+      const claimTxId = status.claimTxId ?? swap.claimTxId ?? null;
+      const claimKey = claimTxId ?? '';
+      if (!claimKey) return;
+      if (claimRecoveryRef.current.key !== claimKey) {
+        claimRecoveryRef.current = { key: claimKey, attempts: 0 };
+      }
+      if (claimRecoveryRef.current.attempts >= MAX_CLAIM_RECOVERY_ATTEMPTS) return;
+      claimRecoveryRef.current.attempts += 1;
+      claimRecoveryInFlightRef.current = true;
+      setClaimRecoveryBusy(true);
+      try {
+        let preimageHex =
+          status.preimageHex && /^[0-9a-f]{64}$/i.test(status.preimageHex)
+            ? status.preimageHex.toLowerCase()
+            : (swap.preimageTHex ?? null);
+        if (
+          preimageHex &&
+          (await sha256HexBrowser(hexToBytes(preimageHex))) !== swap.hTHex.toLowerCase()
+        ) {
+          preimageHex = null;
+        }
+        if (!preimageHex) {
+          preimageHex = await extractPreimageLive({
+            ...(claimTxId ? { claimTxId } : {}),
+            hashLockHex: swap.hTHex,
+          });
+        }
+        const kMasterHex = await wasmCrypto.unwrapKey(swap.eHex, preimageHex, swap.hMasterHex);
+        const nextSwap: LiveSwapArtifacts = {
+          ...swap,
+          claimTxId: claimKey,
+          preimageTHex: preimageHex,
+          kMasterHex,
+        };
+        setLiveSwap(nextSwap);
+        setWaitingConfirmReason(null);
+        setWasmError(null);
+        setClaimRecoveryError(null);
+        transitionTo('unlocked');
+        persistSwap(nextSwap, 'unlocked', 'Seller claimed — decryption key recovered');
+        if (onRefreshLive) void onRefreshLive();
+        notifyOnce({
+          key: `claim-recovered-${claimKey}`,
+          title: 'Seller claimed — key recovered',
+          body: 'Your decryption key was recovered automatically. Open this purchase to download your file.',
+        });
+      } catch (err) {
+        setClaimRecoveryError(err instanceof Error ? err.message : String(err));
+      } finally {
+        claimRecoveryInFlightRef.current = false;
+        setClaimRecoveryBusy(false);
+      }
+    },
+    [liveSwap, onRefreshLive, persistSwap, transitionTo],
+  );
+
+  const handleRetryClaimRecovery = useCallback(() => {
+    claimRecoveryRef.current = { key: claimRecoveryRef.current.key, attempts: 0 };
+    setClaimRecoveryError(null);
+    if (escrowStatus) {
+      void attemptClaimRecovery(escrowStatus);
+      return;
+    }
+    if (!liveSwap?.escrowAddress) return;
+    void fetchEscrowStatusLive({
+      escrowAddress: liveSwap.escrowAddress,
+      fundTxId: liveSwap.fundTxId,
+      refundTimeoutBlocks,
+      hashLockHex: liveSwap.hTHex,
+    }).then((status) => {
+      if (status) {
+        setEscrowStatus(status);
+        if (status.claimPending || status.claimTxId) void attemptClaimRecovery(status);
+      }
+    });
+  }, [attemptClaimRecovery, escrowStatus, liveSwap, refundTimeoutBlocks]);
 
   // Unseal a blind ML-KEM-768 offer envelope from the indexer mailbox, verify PQ pi_wrap in WASM,
   // download encrypted C before paying, and compute deterministic P2SH32 escrow address.
@@ -981,8 +1074,14 @@ export const ListingPage: React.FC<ListingPageProps> = ({
         escrowAddress: liveSwap.escrowAddress,
         fundTxId: liveSwap.fundTxId ?? underpaidUtxos[0]?.txid,
         refundTimeoutBlocks,
+        hashLockHex: liveSwap.hTHex,
       });
-      if (!cancelled && st) setEscrowStatus(st);
+      if (!cancelled && st) {
+        setEscrowStatus(st);
+        if (st.claimPending || st.claimTxId) {
+          void attemptClaimRecovery(st);
+        }
+      }
     };
     void pollStatus();
     const timer = window.setInterval(() => void pollStatus(), 12_000);
@@ -991,6 +1090,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
       window.clearInterval(timer);
     };
   }, [
+    attemptClaimRecovery,
     stage,
     underpaidUtxos,
     liveSwap,
@@ -1020,7 +1120,10 @@ export const ListingPage: React.FC<ListingPageProps> = ({
         runtime.persistSwap(current, 'waiting_confirm', note);
         return;
       }
-      if (found.status === 'claimed' && (found.sealedClaimEnvelope || found.claimTxHex)) {
+      if (
+        found.status === 'claimed' &&
+        (found.sealedClaimEnvelope || found.claimTxHex || found.claimTxId)
+      ) {
         try {
           let claimTxId = found.claimTxId ?? undefined;
           let claimTxHex = found.claimTxHex ?? undefined;
@@ -1059,11 +1162,12 @@ export const ListingPage: React.FC<ListingPageProps> = ({
               return;
             }
           }
-          if (!claimTxHex) {
-            throw new Error('Claim notification missing raw claim transaction.');
+          if (!claimTxHex && !claimTxId) {
+            throw new Error('Claim notification missing claim transaction id and raw claim transaction.');
           }
           const preimageTHex = await extractPreimageLive({
-            claimTxHex,
+            ...(claimTxHex ? { claimTxHex } : {}),
+            ...(claimTxId ? { claimTxId } : {}),
             hashLockHex: current.hTHex,
           });
           if (cancelled) return;
@@ -1629,6 +1733,23 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     setRefundBusy(true);
     setWasmError(null);
     try {
+      // Re-fetch immediately before building: a stale UI must never race a seller claim.
+      const preflight = await fetchEscrowStatusLive({
+        escrowAddress: liveSwap.escrowAddress,
+        fundTxId: liveSwap.fundTxId ?? underpaidUtxos[0]?.txid,
+        refundTimeoutBlocks,
+        hashLockHex: liveSwap.hTHex,
+      });
+      if (preflight) {
+        setEscrowStatus(preflight);
+        if (preflight.claimPending || preflight.claimTxId) {
+          void attemptClaimRecovery(preflight);
+          setWasmError(
+            'The seller has already claimed this escrow — a refund was not broadcast. Recovering your decryption key instead.',
+          );
+          return;
+        }
+      }
       const res = await claimRefundLive({
         buyerPrivateKeyHex: liveSwap.buyerPrivkeyHex,
         sellerPubkeyHex: liveSwap.sellerPubkeyHex,
@@ -1968,6 +2089,8 @@ export const ListingPage: React.FC<ListingPageProps> = ({
             reviewBusy={reviewBusy}
             waitingConfirmReason={waitingConfirmReason}
             escrowStatus={escrowStatus}
+            claimRecoveryError={claimRecoveryError}
+            claimRecoveryBusy={claimRecoveryBusy}
             refundBusy={refundBusy}
             refundAddressInput={refundAddressInput}
             decryptProgress={decryptProgress}
@@ -1991,6 +2114,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
             onFundOnChainOrSimulate={() => void handleFundOnChainOrSimulate()}
             onRetryWalletBroadcast={() => void handleRetryWalletBroadcast()}
             onClaimRefund={() => void handleClaimRefund()}
+            onRetryClaimRecovery={handleRetryClaimRecovery}
             onDownloadDecrypted={handleDownloadDecrypted}
             onDownloadArtifact={(artifact) => void handleDownloadArtifact(artifact)}
             onDownloadContainer={() => void handleDownloadContainer()}

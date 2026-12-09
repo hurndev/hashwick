@@ -31,6 +31,8 @@ interface MockKaspaState {
   virtualDaaScore: number;
   utxos: Array<Record<string, unknown>>;
   transactions: Map<string, Record<string, unknown>>;
+  fullTransactions: Array<Record<string, unknown>>;
+  fullTransactionsError: string | null;
   accepted: Set<string>;
   broadcastTxId: string;
   priceUsd: number;
@@ -45,6 +47,8 @@ function createKaspaMock(): {
     virtualDaaScore: 100_000,
     utxos: [],
     transactions: new Map(),
+    fullTransactions: [],
+    fullTransactionsError: null,
     accepted: new Set(),
     broadcastTxId: 'cd'.repeat(32),
     priceUsd: 0.123,
@@ -73,6 +77,12 @@ function createKaspaMock(): {
     }
     if (method === 'GET' && /^\/addresses\/[^/]+\/utxos$/.test(path)) {
       return jsonResponse(state.utxos);
+    }
+    if (method === 'GET' && /^\/addresses\/[^/]+\/full-transactions$/.test(path)) {
+      if (state.fullTransactionsError) {
+        return jsonResponse({ error: state.fullTransactionsError }, 503);
+      }
+      return jsonResponse(state.fullTransactions);
     }
     if (method === 'POST' && path === '/transactions/acceptance') {
       const body = JSON.parse(String(init?.body ?? '{}')) as { transactionIds?: string[] };
@@ -230,6 +240,7 @@ test('Kaspa chain mode: discovery, chain helpers, preimage cache, broadcast and 
       chainRatePerMinute: 1000,
       listingSubmitRatePerMinute: 1000,
       profileRatePerMinute: 1000,
+      escrowClaimCacheTtlMs: 0,
     });
     const base = indexer.baseUrl;
 
@@ -346,6 +357,106 @@ test('Kaspa chain mode: discovery, chain helpers, preimage cache, broadcast and 
     ).json()) as { spent: boolean; canRefund: boolean };
     assert.equal(spent.spent, true);
     assert.equal(spent.canRefund, false);
+
+    // 5b. On-chain claim detection (pending, confirmed, refund, provider failure).
+    const detectedPreimage = 'ab'.repeat(32);
+    const detectedHashLock = createHash('sha256')
+      .update(Buffer.from(detectedPreimage, 'hex'))
+      .digest('hex');
+    const detectedClaimTxId = 'ef'.repeat(32);
+    state.fullTransactions = [
+      {
+        transaction_id: detectedClaimTxId,
+        inputs: [
+          {
+            previous_outpoint_hash: fundTxId,
+            index: 0,
+            signature_script: `20${detectedPreimage}`,
+          },
+        ],
+        is_accepted: false,
+        accepting_block_hash: null,
+      },
+    ];
+    const mempoolClaim = (await (
+      await postJson(indexer, '/api/chain/escrow-status', {
+        escrowAddress: derived.escrowAddress,
+        fundTxId,
+        refundTimeoutBlocks: 400,
+        hashLockHex: detectedHashLock,
+      })
+    ).json()) as {
+      claimPending: boolean;
+      claimTxId: string | null;
+      preimageHex: string | null;
+      canRefund: boolean;
+    };
+    assert.equal(mempoolClaim.claimPending, true);
+    assert.equal(mempoolClaim.claimTxId, detectedClaimTxId);
+    assert.equal(mempoolClaim.preimageHex, detectedPreimage);
+    assert.equal(mempoolClaim.canRefund, false);
+
+    state.fullTransactions[0].is_accepted = true;
+    const confirmedClaim = (await (
+      await postJson(indexer, '/api/chain/escrow-status', {
+        escrowAddress: derived.escrowAddress,
+        fundTxId,
+        refundTimeoutBlocks: 400,
+        hashLockHex: detectedHashLock,
+      })
+    ).json()) as {
+      claimPending: boolean;
+      claimTxId: string | null;
+      preimageHex: string | null;
+      canRefund: boolean;
+    };
+    assert.equal(confirmedClaim.claimPending, false);
+    assert.equal(confirmedClaim.claimTxId, detectedClaimTxId);
+    assert.equal(confirmedClaim.preimageHex, detectedPreimage);
+    assert.equal(confirmedClaim.canRefund, false);
+
+    state.fullTransactions = [
+      {
+        transaction_id: '12'.repeat(32),
+        inputs: [
+          { previous_outpoint_hash: fundTxId, index: 0, signature_script: '' },
+        ],
+        is_accepted: true,
+      },
+    ];
+    const refundSpend = (await (
+      await postJson(indexer, '/api/chain/escrow-status', {
+        escrowAddress: derived.escrowAddress,
+        fundTxId,
+        refundTimeoutBlocks: 400,
+        hashLockHex: detectedHashLock,
+      })
+    ).json()) as {
+      claimPending: boolean;
+      claimTxId: string | null;
+      spent: boolean;
+      canRefund: boolean;
+    };
+    assert.equal(refundSpend.claimPending, false);
+    assert.equal(refundSpend.claimTxId, null);
+    assert.equal(refundSpend.spent, true);
+    assert.equal(refundSpend.canRefund, false);
+
+    state.fullTransactionsError = 'kaspa rest unavailable';
+    const degraded = await postJson(indexer, '/api/chain/escrow-status', {
+      escrowAddress: derived.escrowAddress,
+      fundTxId,
+      refundTimeoutBlocks: 400,
+      hashLockHex: detectedHashLock,
+    });
+    assert.equal(degraded.status, 200);
+    const degradedJson = (await degraded.json()) as {
+      claimPending: boolean;
+      claimTxId: string | null;
+    };
+    assert.equal(degradedJson.claimPending, false);
+    assert.equal(degradedJson.claimTxId, null);
+    state.fullTransactionsError = null;
 
     // 6. Preimage extraction from a REST tx, then from the permanent SQLite cache after pruning.
     const claimPreimage = 'ab'.repeat(32);

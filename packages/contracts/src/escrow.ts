@@ -281,15 +281,21 @@ function extractScriptPushes(script: Uint8Array): Uint8Array[] {
 /**
  * Extract the revealed 32-byte `preimage t` from a raw BCH `claim()` transaction hex by scanning
  * input scriptSig pushes for a 32-byte value whose SHA-256 equals `expectedHashLock`.
+ *
+ * When `expectedHashLock` is `null`/`undefined`, the first top-level 32-byte push is returned
+ * unverified. Callers use this only to *classify* an unknown spend (claim vs. refund) before the
+ * escrow hash lock is known; once it is known, always pass it so the preimage is verified.
  */
 export function extractPreimageFromClaimTx(
   rawTxHex: string,
-  expectedHashLock: string | Uint8Array,
+  expectedHashLock: string | Uint8Array | null | undefined,
 ): Uint8Array | null {
   const targetHex =
-    typeof expectedHashLock === 'string'
-      ? expectedHashLock.toLowerCase()
-      : binToHex(expectedHashLock);
+    expectedHashLock == null
+      ? null
+      : typeof expectedHashLock === 'string'
+        ? expectedHashLock.toLowerCase()
+        : binToHex(expectedHashLock);
 
   const decoded = decodeTransaction(hexToBin(rawTxHex));
   if (typeof decoded === 'string') {
@@ -299,6 +305,7 @@ export function extractPreimageFromClaimTx(
   for (const input of decoded.inputs) {
     for (const push of extractScriptPushes(input.unlockingBytecode)) {
       if (push.length === 32) {
+        if (targetHex === null) return push;
         const digest = createHash('sha256').update(push).digest('hex');
         if (digest === targetHex) {
           return push;

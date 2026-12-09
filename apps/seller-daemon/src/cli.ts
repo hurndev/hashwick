@@ -73,6 +73,13 @@ const indexerUrl = process.env.HASHWICK_INDEXER_URL ?? 'http://127.0.0.1:4787';
 const electrumHost = process.env.HASHWICK_ELECTRUM_HOST?.trim();
 const defaultMode = process.env.HASHWICK_DELIVERY_MODE === 'next-block' ? 'next-block' : 'instant';
 
+/** Parse a positive integer env var, falling back on missing/invalid values. */
+function positiveIntEnv(raw: string | undefined, fallback: number): number {
+  if (raw === undefined || raw.trim() === '') return fallback;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : fallback;
+}
+
 // Resolved once at boot from HASHWICK_CHAIN / HASHWICK_NETWORK or the indexer's /api/indexer-info.
 let chain: HashwickChain = 'bch';
 let network: HashwickNetwork = 'chipnet';
@@ -388,6 +395,26 @@ async function main() {
     sellerKemEncapsKeyHex: cfg.sellerKem?.encaps_key_hex,
     sellerKemDecapsKeyHex: cfg.sellerKem?.decaps_key_hex,
     defaultMode,
+    claimRebroadcastIntervalMs: positiveIntEnv(
+      process.env.HASHWICK_CLAIM_REBROADCAST_MS,
+      30_000,
+    ),
+    claimRebroadcastMaxBackoffMs: positiveIntEnv(
+      process.env.HASHWICK_CLAIM_MAX_BACKOFF_MS,
+      10 * 60_000,
+    ),
+    claimTrackerCheckIntervalMs: positiveIntEnv(
+      process.env.HASHWICK_CLAIM_CHECK_MS,
+      15_000,
+    ),
+    claimDeadlineMarginBlocks: positiveIntEnv(
+      process.env.HASHWICK_CLAIM_DEADLINE_BLOCKS,
+      12,
+    ),
+    claimDeadlineMarginDaa: positiveIntEnv(
+      process.env.HASHWICK_CLAIM_DEADLINE_DAA,
+      1_200,
+    ),
   } as const;
 
   let worker: OutboundSellerWorker;

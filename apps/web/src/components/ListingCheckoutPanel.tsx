@@ -79,6 +79,8 @@ export interface ListingCheckoutPanelProps {
   reviewBusy: boolean;
   waitingConfirmReason: string | null;
   escrowStatus: LiveEscrowStatus | null;
+  claimRecoveryError?: string | null;
+  claimRecoveryBusy?: boolean;
   refundBusy: boolean;
   refundAddressInput: string;
   decryptProgress: { processedBytes: number; totalBytes: number } | null;
@@ -102,6 +104,7 @@ export interface ListingCheckoutPanelProps {
   onFundOnChainOrSimulate: () => void;
   onRetryWalletBroadcast: () => void;
   onClaimRefund: () => void;
+  onRetryClaimRecovery?: () => void;
   onDownloadDecrypted: () => void;
   onDownloadArtifact?: (artifact: ListingArtifactItem) => void;
   onDownloadContainer?: () => void;
@@ -185,6 +188,8 @@ export const ListingCheckoutPanel: React.FC<ListingCheckoutPanelProps> = (props)
     reviewBusy,
     waitingConfirmReason,
     escrowStatus,
+    claimRecoveryError = null,
+    claimRecoveryBusy = false,
     refundBusy,
     refundAddressInput,
     decryptProgress,
@@ -208,6 +213,7 @@ export const ListingCheckoutPanel: React.FC<ListingCheckoutPanelProps> = (props)
     onFundOnChainOrSimulate,
     onRetryWalletBroadcast,
     onClaimRefund,
+    onRetryClaimRecovery,
     onDownloadDecrypted,
     onDownloadArtifact,
     onDownloadContainer,
@@ -225,6 +231,11 @@ export const ListingCheckoutPanel: React.FC<ListingCheckoutPanelProps> = (props)
   } = props;
   const ticker = chainTicker(chain);
   const isKaspa = chain === 'kaspa';
+  // A known seller claim (mempool or confirmed) always wins over the refund path.
+  const claimDetected = Boolean(
+    escrowStatus?.claimPending || escrowStatus?.claimTxId || liveSwap?.claimTxId,
+  );
+  const claimBusyLabel = 'Seller claimed — recovering your decryption key…';
 
   if (stage === 'browse') return null;
 
@@ -485,30 +496,65 @@ export const ListingCheckoutPanel: React.FC<ListingCheckoutPanelProps> = (props)
                             </div>
                           )}
                           <div className="space-y-2 pt-0.5">
-                            <input
-                              type="text"
-                              value={refundAddressInput}
-                              onChange={(e) => onRefundAddressChange(e.target.value)}
-                              placeholder={
-                                isKaspa
-                                  ? 'Refund address (kaspatest:q... or kaspa:q...)'
-                                  : 'Refund address (bchtest:q... or bitcoincash:q...)'
-                              }
-                              className="w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-3 py-2 font-mono-code text-xs text-[var(--hw-ink)]"
-                            />
-                            <button
-                              type="button"
-                              onClick={() => void onClaimRefund()}
-                              disabled={refundBusy || (escrowStatus ? !escrowStatus.canRefund : false)}
-                              className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-bold border border-[var(--hw-warning)]/40 bg-[var(--hw-bg)] text-[var(--hw-warning)] hover:border-[var(--hw-warning)] disabled:opacity-50 cursor-pointer"
-                            >
-                              <RotateCcw className="h-3.5 w-3.5" />
-                              {refundBusy
-                                ? 'Signing & Refunding…'
-                                : escrowStatus?.canRefund
-                                  ? `Reclaim ${receivedBch} ${ticker}`
-                                  : `Reclaim after ${formatBlocksRemaining(escrowStatus?.blocksRemaining ?? refundTimeoutBlocks, chain)}`}
-                            </button>
+                            {claimDetected ? (
+                              <div className="rounded-lg bg-[var(--hw-verified-soft)] border border-[var(--hw-verified)]/30 px-3 py-2 text-sm text-[var(--hw-verified)] space-y-2">
+                                <div className="flex items-center gap-2 font-semibold">
+                                  <KeyRound className="h-4 w-4 shrink-0" />
+                                  {claimBusyLabel}
+                                </div>
+                                {claimRecoveryError ? (
+                                  <>
+                                    <p className="text-[var(--hw-warning)]">{claimRecoveryError}</p>
+                                    {onRetryClaimRecovery && (
+                                      <button
+                                        type="button"
+                                        onClick={onRetryClaimRecovery}
+                                        disabled={claimRecoveryBusy}
+                                        className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--hw-border-strong)] bg-[var(--hw-bg)] px-3 py-1.5 text-xs font-semibold text-[var(--hw-ink)] disabled:opacity-50 cursor-pointer"
+                                      >
+                                        {claimRecoveryBusy ? (
+                                          <Loader2 className="h-3 w-3 animate-spin" />
+                                        ) : (
+                                          <KeyRound className="h-3 w-3" />
+                                        )}
+                                        Retry key recovery
+                                      </button>
+                                    )}
+                                  </>
+                                ) : (
+                                  <p className="text-[var(--hw-ink-muted)]">
+                                    Refunds are disabled. Your file unlocks automatically.
+                                  </p>
+                                )}
+                              </div>
+                            ) : (
+                              <>
+                                <input
+                                  type="text"
+                                  value={refundAddressInput}
+                                  onChange={(e) => onRefundAddressChange(e.target.value)}
+                                  placeholder={
+                                    isKaspa
+                                      ? 'Refund address (kaspatest:q... or kaspa:q...)'
+                                      : 'Refund address (bchtest:q... or bitcoincash:q...)'
+                                  }
+                                  className="w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-3 py-2 font-mono-code text-xs text-[var(--hw-ink)]"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => void onClaimRefund()}
+                                  disabled={refundBusy || (escrowStatus ? !escrowStatus.canRefund : false)}
+                                  className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-bold border border-[var(--hw-warning)]/40 bg-[var(--hw-bg)] text-[var(--hw-warning)] hover:border-[var(--hw-warning)] disabled:opacity-50 cursor-pointer"
+                                >
+                                  <RotateCcw className="h-3.5 w-3.5" />
+                                  {refundBusy
+                                    ? 'Signing & Refunding…'
+                                    : escrowStatus?.canRefund
+                                      ? `Reclaim ${receivedBch} ${ticker}`
+                                      : `Reclaim after ${formatBlocksRemaining(escrowStatus?.blocksRemaining ?? refundTimeoutBlocks, chain)}`}
+                                </button>
+                              </>
+                            )}
                           </div>
                         </div>
                       ) : (
@@ -724,6 +770,39 @@ export const ListingCheckoutPanel: React.FC<ListingCheckoutPanelProps> = (props)
                       </div>
                     )}
 
+                    {claimDetected && (
+                      <div className="rounded-xl border border-[var(--hw-verified)]/30 bg-[var(--hw-verified-soft)] px-3.5 py-2.5 text-sm text-[var(--hw-verified)] space-y-2">
+                        <div className="flex items-center gap-2 font-semibold">
+                          {claimRecoveryBusy ? (
+                            <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+                          ) : (
+                            <KeyRound className="h-4 w-4 shrink-0" />
+                          )}
+                          {claimBusyLabel}
+                        </div>
+                        <p className="text-[var(--hw-ink-muted)]">
+                          The refund race is closed. Your decryption key is recovered from the
+                          seller's claim and unlocks the file automatically.
+                        </p>
+                        {claimRecoveryError && (
+                          <div className="space-y-2">
+                            <p className="text-[var(--hw-warning)]">{claimRecoveryError}</p>
+                            {onRetryClaimRecovery && (
+                              <button
+                                type="button"
+                                onClick={onRetryClaimRecovery}
+                                disabled={claimRecoveryBusy}
+                                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--hw-border-strong)] bg-[var(--hw-bg)] px-3 py-1.5 text-xs font-semibold text-[var(--hw-ink)] disabled:opacity-50 cursor-pointer"
+                              >
+                                <KeyRound className="h-3 w-3" />
+                                Retry key recovery
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
                     {wasmError && (
                       <div className="rounded-xl border border-[var(--hw-warning)]/30 bg-[var(--hw-warning-soft)] px-3.5 py-2.5 text-sm text-[var(--hw-warning)]">
                         {wasmError}
@@ -745,16 +824,20 @@ export const ListingCheckoutPanel: React.FC<ListingCheckoutPanelProps> = (props)
                           <button
                             onClick={() => void onClaimRefund()}
                             disabled={
-                              refundBusy || (escrowStatus ? !escrowStatus.canRefund : false)
+                              claimDetected ||
+                              refundBusy ||
+                              (escrowStatus ? !escrowStatus.canRefund : false)
                             }
                             className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-semibold border border-[var(--hw-border-strong)] bg-[var(--hw-surface-subtle)] text-[var(--hw-ink)] hover:border-[var(--hw-warning)] disabled:opacity-50 cursor-pointer"
                           >
                             <RotateCcw className="h-3.5 w-3.5 text-[var(--hw-warning)]" />
-                            {refundBusy
-                              ? 'Signing & Refunding…'
-                              : escrowStatus?.canRefund
-                                ? 'Claim Refund'
-                                : `Refund (${escrowStatus?.blocksRemaining ?? refundTimeoutBlocks} blocks)`}
+                            {claimDetected
+                              ? 'Refund disabled — seller claimed'
+                              : refundBusy
+                                ? 'Signing & Refunding…'
+                                : escrowStatus?.canRefund
+                                  ? 'Claim Refund'
+                                  : `Refund (${escrowStatus?.blocksRemaining ?? refundTimeoutBlocks} blocks)`}
                           </button>
                         </>
                       ) : (
@@ -777,7 +860,7 @@ export const ListingCheckoutPanel: React.FC<ListingCheckoutPanelProps> = (props)
                       )}
                     </div>
 
-                    {liveSwap?.isOnChainChipnet && escrowStatus?.canRefund && (
+                    {liveSwap?.isOnChainChipnet && escrowStatus?.canRefund && !claimDetected && (
                       <div className="pt-1">
                         <label className="mb-1 block text-sm text-[var(--hw-ink-muted)]">
                           Refund destination address (optional — defaults to local wallet)

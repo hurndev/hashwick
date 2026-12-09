@@ -1315,6 +1315,30 @@ fn kaspa_offer_funding_claim_and_refund_broadcast() {
             }]
         }),
     );
+    {
+        let mut state = server.state.lock().unwrap();
+        state.escrow_status["claimPending"] = json!(true);
+        state.escrow_status["claimTxId"] = json!("ab".repeat(32));
+    }
+    let claim_guard = execute_refund(
+        &client,
+        &info,
+        &mut vault,
+        refund_request_id,
+        &refund_buyer.address,
+        true,
+    )
+    .expect_err("refund must be refused when a seller claim is known");
+    assert!(
+        format!("{claim_guard}").contains("claim detected"),
+        "unexpected refund error: {claim_guard}"
+    );
+    {
+        let mut state = server.state.lock().unwrap();
+        state.escrow_status["claimPending"] = json!(false);
+        state.escrow_status["claimTxId"] = Value::Null;
+    }
+
     let dry = execute_refund(
         &client,
         &info,

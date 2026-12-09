@@ -1197,13 +1197,17 @@ function extractSignatureScriptPushes(script: Uint8Array): Uint8Array[] | null {
 /**
  * Scan a Kaspa signature script for a 32-byte push whose SHA-256 equals `hashLockHex`.
  * Returns the preimage bytes, or null when none matches / the script is malformed.
+ *
+ * Pass `null` to return the first top-level 32-byte push without verifying it. This is used
+ * only to classify an unknown spend (claim vs. refund) when the escrow hash lock is not yet
+ * known; always pass the hash lock when it is available.
  */
 export function extractPreimageFromKaspaSignatureScript(
   signatureScriptHex: string,
-  hashLockHex: string,
+  hashLockHex: string | null | undefined,
 ): Uint8Array | null {
-  const target = hashLockHex.trim().toLowerCase();
-  if (!/^[0-9a-f]{64}$/.test(target)) {
+  const target = hashLockHex == null ? null : hashLockHex.trim().toLowerCase();
+  if (target !== null && !/^[0-9a-f]{64}$/.test(target)) {
     throw new Error('hashLockHex must be a 32-byte hex string');
   }
   let script: Uint8Array;
@@ -1215,7 +1219,10 @@ export function extractPreimageFromKaspaSignatureScript(
   const pushes = extractSignatureScriptPushes(script);
   if (!pushes) return null;
   for (const push of pushes) {
-    if (push.length === 32 && kaspaBytesToHex(sha256(push)) === target) return push;
+    if (push.length === 32) {
+      if (target === null) return push;
+      if (kaspaBytesToHex(sha256(push)) === target) return push;
+    }
   }
   return null;
 }
@@ -1226,7 +1233,7 @@ export function extractPreimageFromKaspaSignatureScript(
  */
 export function extractPreimageFromKaspaTx(
   tx: { inputs?: Array<{ signature_script?: string; signatureScript?: string }> },
-  hashLockHex: string,
+  hashLockHex: string | null | undefined,
 ): Uint8Array | null {
   for (const input of tx.inputs ?? []) {
     const signatureScript = input.signature_script ?? input.signatureScript;

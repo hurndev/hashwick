@@ -452,10 +452,45 @@ impl Shell {
             ));
         }
 
+        // Seller claim detection (mempool or confirmed): refunds are disabled and the decryption
+        // key is recovered automatically by `sync_swap` from the indexer-provided preimage.
+        let escrow_status = update.as_ref().and_then(|update| update.escrow_status.clone());
+        let claim_detected = escrow_status
+            .as_ref()
+            .map(|status| status.claim_pending || status.claim_tx_id.is_some())
+            .unwrap_or(false);
+        if claim_detected && swap.k_master_hex.is_none() && !cockpit.cancelled {
+            let claim_section = common::section(container, "Seller Claim");
+            render_escrow_status(&claim_section, &swap.chain, escrow_status.as_ref());
+            claim_section.append(&common::hint(
+                "The seller has claimed this escrow. Refunds are disabled; your decryption key is recovered automatically.",
+            ));
+            if let Some(status) = escrow_status.as_ref() {
+                if let Some(txid) = status.claim_tx_id.as_deref() {
+                    common::kv_row(&claim_section, "Claim TxID", txid, true, true);
+                }
+                if status.claim_pending {
+                    claim_section.append(&common::hint(
+                        "The claim is in the mempool — waiting for confirmation.",
+                    ));
+                }
+            }
+            let recover = gtk4::Button::with_label("Recover Key");
+            let recover_shell = self.clone();
+            let recover_request = swap.request_id.clone();
+            recover.connect_clicked(move |_| {
+                recover_shell.request_sync(&recover_request);
+            });
+            claim_section.append(&recover);
+        }
+
         // Refund.
-        if swap.escrow_tx_id.is_some() && swap.k_master_hex.is_none() && !cockpit.cancelled {
+        if swap.escrow_tx_id.is_some()
+            && swap.k_master_hex.is_none()
+            && !claim_detected
+            && !cockpit.cancelled
+        {
             let refund_section = common::section(container, "Refund");
-            let escrow_status = update.as_ref().and_then(|update| update.escrow_status.clone());
             render_escrow_status(&refund_section, &swap.chain, escrow_status.as_ref());
 
             let address_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
@@ -605,7 +640,11 @@ fn render_escrow_status(
     )));
     remaining.add_css_class("monospace");
     row.append(&remaining);
-    if status.spent {
+    if status.claim_pending {
+        row.append(&common::pill("seller claim pending", "hw-pill-warn"));
+    } else if status.claim_tx_id.is_some() {
+        row.append(&common::pill("seller claimed", "hw-pill-ok"));
+    } else if status.spent {
         row.append(&common::pill("escrow spent", "hw-pill-bad"));
     } else if status.can_refund {
         row.append(&common::pill("refund matured", "hw-pill-ok"));

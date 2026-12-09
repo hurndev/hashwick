@@ -31,6 +31,7 @@ import {
 import {
   cancelPurchaseRequestLive,
   claimRefundLive,
+  extractPreimageLive,
   fetchEscrowStatusLive,
   fetchEscrowUtxosLive,
   fetchPurchaseRequestLive,
@@ -40,6 +41,8 @@ import {
 import { isEscrowLockedSwap, isRequestOffered } from '../lib/requestStatus';
 import { chainTicker, type HashwickChain, type HashwickNetwork } from '../lib/chainConfig';
 import { downloadJsonFile } from '../lib/download';
+import { hexToBytes, wasmCrypto } from '../lib/wasmCrypto';
+import { sha256HexBrowser } from '../lib/sellerVault';
 import { BackButton } from './BackButton';
 import { CopyableHash } from './CopyableHash';
 
@@ -82,6 +85,7 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
   >({});
   const [checkingId, setCheckingId] = useState<string | null>(null);
   const [refundBusyId, setRefundBusyId] = useState<string | null>(null);
+  const [recoveringId, setRecoveringId] = useState<string | null>(null);
   const [backupPassword, setBackupPassword] = useState('');
   const [backupBusy, setBackupBusy] = useState<'download' | 'restore' | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -174,9 +178,13 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
         escrowAddress: swap.escrowAddress,
         fundTxId: swap.fundTxId,
         refundTimeoutBlocks: swap.refundTimeoutBlocks,
+        hashLockHex: swap.hashLockHex,
       });
       if (st) {
         setStatusMap((prev) => ({ ...prev, [swap.id]: st }));
+        if (st.claimPending || st.claimTxId) {
+          void recoverClaimKey(swap, st);
+        }
       } else {
         setError('Chain status endpoint unavailable right now.');
       }
@@ -187,11 +195,85 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
     }
   };
 
+  /**
+   * A seller claim (mempool or confirmed) is final for the buyer: stop refunds and unwrap the
+   * decryption key from the revealed preimage. Reuses the same WASM unwrap path as checkout.
+   */
+  async function recoverClaimKey(swap: StoredBuyerSwap, status: LiveEscrowStatus) {
+    if (swap.status === 'unlocked' || swap.kMasterHex) return;
+    if (!(status.claimPending || status.claimTxId || swap.claimTxId)) return;
+    setRecoveringId(swap.id);
+    try {
+      let preimageHex =
+        status.preimageHex && /^[0-9a-f]{64}$/i.test(status.preimageHex)
+          ? status.preimageHex.toLowerCase()
+          : (swap.preimageTHex ?? null);
+      if (
+        preimageHex &&
+        (await sha256HexBrowser(hexToBytes(preimageHex))) !== swap.hashLockHex.toLowerCase()
+      ) {
+        preimageHex = null;
+      }
+      const claimTxId = status.claimTxId ?? swap.claimTxId ?? null;
+      if (!preimageHex) {
+        if (!claimTxId) {
+          throw new Error(
+            'A seller claim was detected but the claim transaction is not available yet — retry in a moment.',
+          );
+        }
+        preimageHex = await extractPreimageLive({
+          claimTxId,
+          hashLockHex: swap.hashLockHex,
+        });
+      }
+      const kMasterHex = await wasmCrypto.unwrapKey(
+        swap.wrappedKeyHex,
+        preimageHex,
+        swap.hMasterHex,
+      );
+      upsertBuyerSwap({
+        ...swap,
+        status: 'unlocked',
+        claimTxId: claimTxId ?? undefined,
+        preimageTHex: preimageHex,
+        kMasterHex,
+        lastNote: 'Seller claimed — decryption key recovered',
+      });
+      reloadVault();
+      setError(null);
+      setNotice(
+        'Seller claimed — your decryption key was recovered. Open the purchase to download your file.',
+      );
+      void onRefreshLive();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRecoveringId(null);
+    }
+  }
+
   const handleClaimRefund = async (swap: StoredBuyerSwap) => {
     setRefundBusyId(swap.id);
     setError(null);
     setNotice(null);
     try {
+      // Re-fetch immediately before building: never broadcast a refund into a known claim.
+      const preflight = await fetchEscrowStatusLive({
+        escrowAddress: swap.escrowAddress,
+        fundTxId: swap.fundTxId,
+        refundTimeoutBlocks: swap.refundTimeoutBlocks,
+        hashLockHex: swap.hashLockHex,
+      });
+      if (preflight) {
+        setStatusMap((prev) => ({ ...prev, [swap.id]: preflight }));
+        if (preflight.claimPending || preflight.claimTxId) {
+          setError(
+            'The seller has already claimed this escrow — the refund was not broadcast. Recovering your decryption key instead.',
+          );
+          void recoverClaimKey(swap, preflight);
+          return;
+        }
+      }
       const effectiveRefundAddress =
         vault.defaultRefundAddress.trim() ||
         refundAddrDraft.trim() ||
@@ -591,6 +673,9 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
                     Boolean(swap.fundTxId) ||
                     Boolean(st && st.utxos.length > 0));
                 const unspentSats = st?.utxos.reduce((sum, u) => sum + u.satoshis, 0) ?? 0;
+                const claimKnown = Boolean(
+                  st?.claimPending || st?.claimTxId || swap.claimTxId,
+                );
                 return (
                   <div
                     key={swap.id}
@@ -671,20 +756,26 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
                         </span>
                         <span
                           className={
-                            st.spent
+                            claimKnown
                               ? 'text-[var(--hw-verified)] font-semibold'
-                              : st.canRefund
-                                ? 'text-[var(--hw-warning)] font-semibold'
-                                : 'text-[var(--hw-ink-faint)]'
+                              : st.spent
+                                ? 'text-[var(--hw-verified)] font-semibold'
+                                : st.canRefund
+                                  ? 'text-[var(--hw-warning)] font-semibold'
+                                  : 'text-[var(--hw-ink-faint)]'
                           }
                         >
-                          {st.spent
-                            ? 'Escrow spent on-chain'
-                            : unspentSats === 0
-                              ? 'No funds locked at this escrow'
-                              : st.canRefund
-                                ? 'CSV timeout elapsed — ready to refund'
-                                : `${st.blocksRemaining} blocks until refund`}
+                          {claimKnown
+                            ? st?.claimPending
+                              ? 'Seller claim detected (pending) — recovering key'
+                              : 'Seller claimed — recovering key'
+                            : st.spent
+                              ? 'Escrow spent on-chain'
+                              : unspentSats === 0
+                                ? 'No funds locked at this escrow'
+                                : st.canRefund
+                                  ? 'CSV timeout elapsed — ready to refund'
+                                  : `${st.blocksRemaining} blocks until refund`}
                         </span>
                       </div>
                     )}
@@ -703,18 +794,39 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
                           )}
                           Check On-Chain Status
                         </button>
-                        {isRefundCandidate && (
-                          <button
-                            onClick={() => void handleClaimRefund(swap)}
-                            disabled={refundBusyId === swap.id || (st ? !st.canRefund : false)}
-                            className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-sm font-semibold border border-[var(--hw-warning)]/40 bg-[var(--hw-warning-soft)] text-[var(--hw-warning)] hover:opacity-90 disabled:opacity-50 cursor-pointer"
-                          >
-                            <RotateCcw className="h-3.5 w-3.5" />
-                            {refundBusyId === swap.id
-                              ? 'Signing & Broadcasting Refund…'
-                              : 'Claim Unilateral Refund'}
-                          </button>
-                        )}
+                        {isRefundCandidate &&
+                          (claimKnown ? (
+                            <button
+                              onClick={() => {
+                                if (st) void recoverClaimKey(swap, st);
+                                else void handleCheckStatus(swap);
+                              }}
+                              disabled={recoveringId === swap.id || swap.status === 'unlocked'}
+                              className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-sm font-semibold border border-[var(--hw-verified)]/40 bg-[var(--hw-verified-soft)] text-[var(--hw-verified)] hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                            >
+                              {recoveringId === swap.id ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <KeyRound className="h-3.5 w-3.5" />
+                              )}
+                              {recoveringId === swap.id
+                                ? 'Recovering Decryption Key…'
+                                : 'Recover Decryption Key'}
+                            </button>
+                          ) : (
+                            <button
+                              onClick={() => void handleClaimRefund(swap)}
+                              disabled={
+                                refundBusyId === swap.id || (st ? !st.canRefund : false)
+                              }
+                              className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-sm font-semibold border border-[var(--hw-warning)]/40 bg-[var(--hw-warning-soft)] text-[var(--hw-warning)] hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                            >
+                              <RotateCcw className="h-3.5 w-3.5" />
+                              {refundBusyId === swap.id
+                                ? 'Signing & Broadcasting Refund…'
+                                : 'Claim Unilateral Refund'}
+                            </button>
+                          ))}
                       </div>
                     )}
                   </div>

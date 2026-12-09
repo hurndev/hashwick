@@ -18,6 +18,8 @@ export interface DaemonCatalogItem {
 export interface SwapSessionRow {
   offerId: string;
   listingId: string;
+  /** Purchase request this session belongs to (persisted so claim tracking can resume). */
+  requestId?: string | null;
   preimageTHex: string;
   hashLockHex: string;
   wrappedKeyHex: string;
@@ -32,6 +34,17 @@ export interface SwapSessionRow {
   status: 'offered' | 'claimed' | 'failed';
   claimTxId: string | null;
   claimTxHex: string | null;
+  /** Escrow address + funding outpoint captured when the claim was broadcast. */
+  escrowAddress?: string | null;
+  escrowTxId?: string | null;
+  /** True once the claim was reported to the indexer exactly once. */
+  claimReported?: boolean;
+  claimLastBroadcastMs?: number | null;
+  claimAttemptCount?: number;
+  claimNextAttemptMs?: number | null;
+  /** BCH: funding confirmations at claim build time. Kaspa: funding DAA score at claim build time. */
+  claimFundingConfirmations?: number | null;
+  claimFundingDaaScore?: number | null;
   createdAt: string;
 }
 
@@ -69,6 +82,16 @@ export class DaemonStore {
         seller_bch_pubkey_hex TEXT,
         payout_address TEXT,
         payout_index INTEGER,
+        request_id TEXT,
+        escrow_address TEXT,
+        escrow_txid TEXT,
+        claim_reported INTEGER NOT NULL DEFAULT 0,
+        claim_last_broadcast_ms INTEGER,
+        claim_attempt_count INTEGER NOT NULL DEFAULT 0,
+        claim_next_attempt_ms INTEGER,
+        claim_funding_confirmations INTEGER,
+        claim_funding_daa_score INTEGER,
+        claim_confirmed INTEGER NOT NULL DEFAULT 0,
         status TEXT NOT NULL,
         claim_txid TEXT,
         claim_tx_hex TEXT,
@@ -91,18 +114,25 @@ export class DaemonStore {
     const sessionColumns = this.db.prepare(`PRAGMA table_info(sessions)`).all() as Array<{
       name: string;
     }>;
-    if (!sessionColumns.some((c) => c.name === 'seller_bch_privkey_hex')) {
-      this.db.exec(`ALTER TABLE sessions ADD COLUMN seller_bch_privkey_hex TEXT`);
-    }
-    if (!sessionColumns.some((c) => c.name === 'seller_bch_pubkey_hex')) {
-      this.db.exec(`ALTER TABLE sessions ADD COLUMN seller_bch_pubkey_hex TEXT`);
-    }
-    if (!sessionColumns.some((c) => c.name === 'payout_address')) {
-      this.db.exec(`ALTER TABLE sessions ADD COLUMN payout_address TEXT`);
-    }
-    if (!sessionColumns.some((c) => c.name === 'payout_index')) {
-      this.db.exec(`ALTER TABLE sessions ADD COLUMN payout_index INTEGER`);
-    }
+    const addSessionColumn = (name: string, definition: string): void => {
+      if (!sessionColumns.some((c) => c.name === name)) {
+        this.db.exec(`ALTER TABLE sessions ADD COLUMN ${name} ${definition}`);
+      }
+    };
+    addSessionColumn('seller_bch_privkey_hex', 'TEXT');
+    addSessionColumn('seller_bch_pubkey_hex', 'TEXT');
+    addSessionColumn('payout_address', 'TEXT');
+    addSessionColumn('payout_index', 'INTEGER');
+    addSessionColumn('request_id', 'TEXT');
+    addSessionColumn('escrow_address', 'TEXT');
+    addSessionColumn('escrow_txid', 'TEXT');
+    addSessionColumn('claim_reported', 'INTEGER NOT NULL DEFAULT 0');
+    addSessionColumn('claim_last_broadcast_ms', 'INTEGER');
+    addSessionColumn('claim_attempt_count', 'INTEGER NOT NULL DEFAULT 0');
+    addSessionColumn('claim_next_attempt_ms', 'INTEGER');
+    addSessionColumn('claim_funding_confirmations', 'INTEGER');
+    addSessionColumn('claim_funding_daa_score', 'INTEGER');
+    addSessionColumn('claim_confirmed', 'INTEGER NOT NULL DEFAULT 0');
   }
 
   /** Atomically allocate the next monotonic non-hardened BIP32 receive index for xpub payouts. */
@@ -193,14 +223,15 @@ export class DaemonStore {
     this.db
       .prepare(
         `INSERT INTO sessions (
-          offer_id, listing_id, preimage_t_hex, hash_lock_hex, wrapped_key_hex,
+          offer_id, listing_id, request_id, preimage_t_hex, hash_lock_hex, wrapped_key_hex,
           price_sats, refund_timeout_blocks, seller_bch_privkey_hex, seller_bch_pubkey_hex,
           payout_address, payout_index, status, claim_txid, claim_tx_hex, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'offered', NULL, NULL, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'offered', NULL, NULL, ?)`,
       )
       .run(
         row.offerId,
         row.listingId,
+        row.requestId ?? null,
         row.preimageTHex,
         row.hashLockHex,
         row.wrappedKeyHex,
@@ -229,9 +260,12 @@ export class DaemonStore {
   }
 
   private mapSession(row: Record<string, unknown>): SwapSessionRow {
+    const optionalNumber = (value: unknown): number | null =>
+      value === null || value === undefined ? null : Number(value);
     return {
       offerId: String(row.offer_id),
       listingId: String(row.listing_id),
+      requestId: row.request_id ? String(row.request_id) : null,
       preimageTHex: String(row.preimage_t_hex),
       hashLockHex: String(row.hash_lock_hex),
       wrappedKeyHex: String(row.wrapped_key_hex),
@@ -247,6 +281,14 @@ export class DaemonStore {
       status: String(row.status) as 'offered' | 'claimed' | 'failed',
       claimTxId: row.claim_txid ? String(row.claim_txid) : null,
       claimTxHex: row.claim_tx_hex ? String(row.claim_tx_hex) : null,
+      escrowAddress: row.escrow_address ? String(row.escrow_address) : null,
+      escrowTxId: row.escrow_txid ? String(row.escrow_txid) : null,
+      claimReported: Number(row.claim_reported ?? 0) !== 0,
+      claimLastBroadcastMs: optionalNumber(row.claim_last_broadcast_ms),
+      claimAttemptCount: Number(row.claim_attempt_count ?? 0),
+      claimNextAttemptMs: optionalNumber(row.claim_next_attempt_ms),
+      claimFundingConfirmations: optionalNumber(row.claim_funding_confirmations),
+      claimFundingDaaScore: optionalNumber(row.claim_funding_daa_score),
       createdAt: String(row.created_at),
     };
   }
@@ -255,5 +297,61 @@ export class DaemonStore {
     this.db
       .prepare(`UPDATE sessions SET status = 'claimed', claim_txid = ?, claim_tx_hex = ? WHERE offer_id = ?`)
       .run(claimTxId, claimTxHex, offerId);
+  }
+
+  /** Mark a tracked claim as mined/accepted so restarts do not resume rebroadcasting it. */
+  markClaimConfirmed(offerId: string): void {
+    this.db
+      .prepare(`UPDATE sessions SET claim_confirmed = 1 WHERE offer_id = ?`)
+      .run(offerId);
+  }
+
+  /** Persist claim-tracking state so rebroadcast/report retries survive a daemon restart. */
+  updateClaimTracking(
+    offerId: string,
+    patch: {
+      escrowAddress?: string | null;
+      escrowTxId?: string | null;
+      claimReported?: boolean;
+      claimLastBroadcastMs?: number | null;
+      claimAttemptCount?: number;
+      claimNextAttemptMs?: number | null;
+      claimFundingConfirmations?: number | null;
+      claimFundingDaaScore?: number | null;
+    },
+  ): void {
+    const assignments: string[] = [];
+    const values: Array<string | number | null> = [];
+    const add = (column: string, value: string | number | boolean | null | undefined): void => {
+      if (value === undefined) return;
+      assignments.push(`${column} = ?`);
+      values.push(typeof value === 'boolean' ? (value ? 1 : 0) : value);
+    };
+    add('escrow_address', patch.escrowAddress);
+    add('escrow_txid', patch.escrowTxId);
+    add('claim_reported', patch.claimReported);
+    add('claim_last_broadcast_ms', patch.claimLastBroadcastMs);
+    add('claim_attempt_count', patch.claimAttemptCount);
+    add('claim_next_attempt_ms', patch.claimNextAttemptMs);
+    add('claim_funding_confirmations', patch.claimFundingConfirmations);
+    add('claim_funding_daa_score', patch.claimFundingDaaScore);
+    if (assignments.length === 0) return;
+    values.push(offerId);
+    this.db
+      .prepare(`UPDATE sessions SET ${assignments.join(', ')} WHERE offer_id = ?`)
+      .run(...values);
+  }
+
+  /** Sessions whose claim may still need rebroadcasting or an indexer report retry. */
+  listClaimSessions(): SwapSessionRow[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM sessions
+         WHERE status = 'claimed' AND claim_confirmed = 0
+           AND claim_txid IS NOT NULL AND claim_tx_hex IS NOT NULL
+         ORDER BY created_at ASC`,
+      )
+      .all() as Array<Record<string, unknown>>;
+    return rows.map((row) => this.mapSession(row));
   }
 }

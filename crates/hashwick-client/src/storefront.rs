@@ -182,6 +182,15 @@ pub struct EscrowChainStatus {
     pub blocks_remaining: u64,
     pub can_refund: bool,
     pub spent: bool,
+    /// True when an unconfirmed (mempool) seller claim is known.
+    #[serde(default)]
+    pub claim_pending: bool,
+    /// The claim transaction id when a seller claim is known (pending or confirmed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claim_tx_id: Option<String>,
+    /// The revealed preimage when the indexer could extract it from the claim.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preimage_hex: Option<String>,
     #[serde(default)]
     pub utxos: Vec<ChainUtxo>,
 }
@@ -222,6 +231,7 @@ pub trait ChainHelper {
         escrow_address: &str,
         fund_tx_id: Option<&str>,
         refund_timeout_blocks: u64,
+        hash_lock_hex: Option<&str>,
     ) -> Result<EscrowChainStatus, ClientError>;
     fn chain_extract_preimage(
         &self,
@@ -566,6 +576,7 @@ impl StorefrontClient {
         escrow_address: &str,
         fund_tx_id: Option<&str>,
         refund_timeout_blocks: u64,
+        hash_lock_hex: Option<&str>,
     ) -> Result<EscrowChainStatus, ClientError> {
         let mut body = serde_json::Map::new();
         body.insert(
@@ -574,6 +585,12 @@ impl StorefrontClient {
         );
         if let Some(txid) = fund_tx_id {
             body.insert("fundTxId".to_string(), Value::String(txid.to_string()));
+        }
+        if let Some(hash_lock) = hash_lock_hex {
+            body.insert(
+                "hashLockHex".to_string(),
+                Value::String(hash_lock.to_string()),
+            );
         }
         body.insert(
             "refundTimeoutBlocks".to_string(),
@@ -706,12 +723,14 @@ impl ChainHelper for StorefrontClient {
         escrow_address: &str,
         fund_tx_id: Option<&str>,
         refund_timeout_blocks: u64,
+        hash_lock_hex: Option<&str>,
     ) -> Result<EscrowChainStatus, ClientError> {
         StorefrontClient::chain_escrow_status(
             self,
             escrow_address,
             fund_tx_id,
             refund_timeout_blocks,
+            hash_lock_hex,
         )
     }
 
@@ -931,4 +950,47 @@ pub fn percent_encode(value: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::EscrowChainStatus;
+    use serde_json::json;
+
+    #[test]
+    fn escrow_status_deserializes_without_claim_fields() {
+        let status: EscrowChainStatus = serde_json::from_value(json!({
+            "blockHeight": 100,
+            "confirmations": 3,
+            "blocksRemaining": 9,
+            "canRefund": false,
+            "spent": false,
+            "utxos": []
+        }))
+        .expect("old indexer payload must deserialize");
+        assert!(!status.claim_pending);
+        assert!(status.claim_tx_id.is_none());
+        assert!(status.preimage_hex.is_none());
+    }
+
+    #[test]
+    fn escrow_status_deserializes_claim_detection_fields() {
+        let claim_tx_id = "ab".repeat(32);
+        let preimage = "cd".repeat(32);
+        let status: EscrowChainStatus = serde_json::from_value(json!({
+            "blockHeight": 100,
+            "confirmations": 3,
+            "blocksRemaining": 0,
+            "canRefund": false,
+            "spent": true,
+            "claimPending": true,
+            "claimTxId": claim_tx_id,
+            "preimageHex": preimage,
+            "utxos": []
+        }))
+        .expect("new indexer payload must deserialize");
+        assert!(status.claim_pending);
+        assert_eq!(status.claim_tx_id.as_deref(), Some(claim_tx_id.as_str()));
+        assert_eq!(status.preimage_hex.as_deref(), Some(preimage.as_str()));
+    }
 }
