@@ -226,6 +226,55 @@ impl BuyerVault {
         Ok(swap)
     }
 
+    /// Export a portable `.hashwick-receipt` for one purchase, optionally passphrase-encrypted
+    /// (PBKDF2-SHA256 + AES-256-GCM, byte-compatible with the web client).
+    pub fn export_receipt_file(
+        &self,
+        request_id: &str,
+        out_path: &Path,
+        passphrase: Option<&str>,
+    ) -> Result<(), ClientError> {
+        let swap = self.get_swap(request_id).ok_or_else(|| {
+            ClientError::Vault(format!("no swap backup found for request '{request_id}'"))
+        })?;
+        let receipt = crate::receipt::receipt_from_swap(swap);
+        let plain = serde_json::to_string_pretty(&receipt)?;
+        let payload = match passphrase.map(str::trim).filter(|p| !p.is_empty()) {
+            Some(passphrase) => crate::receipt::encrypt_receipt_json(&plain, passphrase)?,
+            None => plain,
+        };
+        if let Some(parent) = out_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)?;
+            }
+        }
+        fs::write(out_path, payload)?;
+        Ok(())
+    }
+
+    /// Import a portable `.hashwick-receipt` (plain or passphrase-encrypted) and persist its
+    /// swap backup in this vault. Encrypted receipts without a passphrase fail with
+    /// [`ClientError::PassphraseRequired`].
+    pub fn import_receipt_file(
+        &mut self,
+        in_path: &Path,
+        passphrase: Option<&str>,
+    ) -> Result<HashwickSwapBackup, ClientError> {
+        let raw = fs::read_to_string(in_path).map_err(|error| {
+            ClientError::Vault(format!("failed to read {}: {error}", in_path.display()))
+        })?;
+        let receipt = crate::receipt::parse_receipt(&raw, passphrase)?;
+        let swap = crate::receipt::swap_from_receipt(&receipt)?;
+        if swap.request_id.trim().is_empty() {
+            return Err(ClientError::Vault(
+                "receipt is missing requestId".to_string(),
+            ));
+        }
+        self.upsert_swap(swap.clone());
+        self.save()?;
+        Ok(swap)
+    }
+
     // -------------------------------------------------------------------------------------
     // Creator pins (TOFU)
     // -------------------------------------------------------------------------------------

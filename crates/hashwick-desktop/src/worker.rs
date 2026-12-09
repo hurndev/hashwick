@@ -67,6 +67,10 @@ pub enum WorkerEvent {
         request_id: String,
         path: PathBuf,
     },
+    /// A receipt import needs its passphrase; the UI prompts and retries with it.
+    PassphraseRequired {
+        path: PathBuf,
+    },
     /// Random-samples sidecar fetched; `Err` carries a graceful unavailability note
     /// (HTTP 404 on older storefronts, transport errors, ...).
     RandomSamplesFetched {
@@ -653,11 +657,17 @@ pub fn refund_job(
 // Vault housekeeping
 // ---------------------------------------------------------------------------------------------
 
-pub fn export_swap_job(job: &JobContext, vault: &VaultHandle, request_id: &str, path: PathBuf) {
+pub fn export_receipt_job(
+    job: &JobContext,
+    vault: &VaultHandle,
+    request_id: &str,
+    path: PathBuf,
+    passphrase: Option<String>,
+) {
     {
         let guard = lock_vault(vault);
-        if let Err(error) = guard.export_swap_file(request_id, &path) {
-            return report(job, "Export swap", error);
+        if let Err(error) = guard.export_receipt_file(request_id, &path, passphrase.as_deref()) {
+            return report(job, "Save receipt", error);
         }
     }
     job.emit(WorkerEvent::SwapExported {
@@ -666,15 +676,23 @@ pub fn export_swap_job(job: &JobContext, vault: &VaultHandle, request_id: &str, 
     });
 }
 
-pub fn import_swap_job(job: &JobContext, vault: &VaultHandle, path: PathBuf) {
-    let swap = {
+pub fn import_receipt_job(
+    job: &JobContext,
+    vault: &VaultHandle,
+    path: PathBuf,
+    passphrase: Option<String>,
+) {
+    let result = {
         let mut guard = lock_vault(vault);
-        match guard.import_swap_file(&path) {
-            Ok(swap) => swap,
-            Err(error) => return report(job, "Import swap", error),
-        }
+        guard.import_receipt_file(&path, passphrase.as_deref())
     };
-    job.emit(WorkerEvent::SwapImported(swap));
+    match result {
+        Ok(swap) => job.emit(WorkerEvent::SwapImported(swap)),
+        Err(ClientError::PassphraseRequired) => {
+            job.emit(WorkerEvent::PassphraseRequired { path });
+        }
+        Err(error) => report(job, "Import receipt", error),
+    }
 }
 
 /// Convenience helper so the UI can construct purchase options consistently.

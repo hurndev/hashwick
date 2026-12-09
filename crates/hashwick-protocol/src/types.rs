@@ -628,6 +628,79 @@ pub struct HashwickSwapBackup {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Portable buyer receipt (the canonical cross-client recovery format)
+// ---------------------------------------------------------------------------------------------
+
+pub const RECEIPT_SCHEMA: &str = "hashwick.receipt.v1";
+pub const ENCRYPTED_RECEIPT_SCHEMA: &str = "hashwick.receipt.encrypted.v1";
+/// PBKDF2-SHA256 iteration count for passphrase-encrypted receipts (matches the web client).
+pub const RECEIPT_PBKDF2_ITERATIONS: u32 = 250_000;
+
+/// Portable buyer receipt (`.hashwick-receipt`): a human-readable summary of one purchase
+/// plus the full recovery payload — a canonical `hashwick.swap.v1` backup (`swapV1`) or,
+/// for older web exports, the legacy web-shaped `swap` record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PortableReceipt {
+    pub schema: String,
+    /// "escrow" or "direct" (direct extra-copy invoices are web-only).
+    pub settlement: String,
+    pub listing_id: String,
+    pub listing_title: String,
+    #[serde(default)]
+    pub creator_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creator_name: Option<String>,
+    #[serde(default)]
+    pub quantity: u32,
+    #[serde(default)]
+    pub unit_price_sats: u64,
+    #[serde(default)]
+    pub amount_sats: u64,
+    #[serde(default)]
+    pub txid: String,
+    #[serde(default)]
+    pub vout: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chain: Option<HashwickChain>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<HashwickNetwork>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storefront_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub k_master_hex: Option<String>,
+    #[serde(default)]
+    pub h_master_hex: String,
+    #[serde(default)]
+    pub mirrors: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signed_offer: Option<SignedWrappedOffer>,
+    /// Web-only direct invoices, kept verbatim.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signed_invoice: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swap_v1: Option<HashwickSwapBackup>,
+    /// Legacy web `StoredBuyerSwap` record; kept for importing older receipts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swap: Option<serde_json::Value>,
+    #[serde(default)]
+    pub created_at: String,
+}
+
+/// Passphrase-encrypted receipt envelope: PBKDF2-SHA256 + AES-256-GCM, byte-compatible with
+/// the web client's `hashwick.receipt.encrypted.v1`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EncryptedReceipt {
+    pub schema: String,
+    pub kdf: String,
+    pub iterations: u32,
+    pub salt_hex: String,
+    pub iv_hex: String,
+    pub ciphertext_hex: String,
+}
+
+// ---------------------------------------------------------------------------------------------
 // Verification
 // ---------------------------------------------------------------------------------------------
 

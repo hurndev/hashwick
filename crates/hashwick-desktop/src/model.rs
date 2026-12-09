@@ -138,11 +138,11 @@ pub fn default_download_dir(listing_id: &str) -> PathBuf {
     download_dir_under(&base, listing_id)
 }
 
-/// Default portable swap backup path next to the downloads.
+/// Default portable receipt path next to the downloads.
 pub fn default_export_path(listing_id: &str) -> PathBuf {
     let mut path = default_download_dir(listing_id);
     path.set_file_name(format!(
-        "{}.hashwick-swap.json",
+        "{}.hashwick-receipt",
         sanitize_component(listing_id)
     ));
     path
@@ -396,7 +396,7 @@ mod tests {
         let export = default_export_path("lst_123");
         assert_eq!(
             export.file_name().and_then(|name| name.to_str()),
-            Some("lst_123.hashwick-swap.json")
+            Some("lst_123.hashwick-receipt")
         );
     }
 

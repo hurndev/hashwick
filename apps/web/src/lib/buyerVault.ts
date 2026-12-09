@@ -13,6 +13,7 @@ import {
   type HashwickChain,
   type HashwickNetwork,
 } from './chainConfig';
+import { INDEXER_URL } from './liveApi';
 
 const LEGACY_VAULT_STORAGE_KEY = 'hashwick.buyer.vault.v1';
 
@@ -382,22 +383,95 @@ export interface PortableHashwickReceipt {
   amountSats: number;
   txid: string;
   vout: number;
+  /** Self-describing chain context (present on cross-client receipts). */
+  chain?: HashwickChain;
+  network?: HashwickNetwork;
+  storefrontUrl?: string;
   kMasterHex?: string;
   hMasterHex: string;
   mirrors: string[];
   signedOffer?: LiveSignedWrappedOffer;
   signedInvoice?: LiveSignedDirectInvoice;
   createdAt: string;
+  /** Canonical `hashwick.swap.v1` backup (the Rust clients' recovery payload). */
+  swapV1?: PortableSwapV1;
   /** Optional embedded swap recovery details for full vault restoration. */
   swap?: StoredBuyerSwap;
+}
+
+/**
+ * Canonical `hashwick.swap.v1` backup, the recovery payload the desktop/CLI clients
+ * persist and embed in receipts. Field names match the Rust protocol type exactly.
+ */
+export interface PortableSwapV1 {
+  schema: 'hashwick.swap.v1';
+  storefrontUrl: string;
+  chain: HashwickChain;
+  network: HashwickNetwork;
+  requestId: string;
+  listingId: string;
+  creatorId: string;
+  listingTitle: string;
+  masterKeyCommitment: string;
+  buyerKemPubkeyHex: string;
+  buyerKemSecretKeyHex: string;
+  buyerEscrowPrivateKeyHex: string;
+  buyerEscrowPubkeyHex: string;
+  cancelTokenHex?: string | null;
+  signedOffer?: LiveSignedWrappedOffer | null;
+  escrowAddress?: string | null;
+  escrowTxId?: string | null;
+  escrowVout?: number | null;
+  amountSats?: number | null;
+  refundTimeoutBlocks?: number | null;
+  buyerChangePkhHex?: string | null;
+  claimTxId?: string | null;
+  preimageTHex?: string | null;
+  kMasterHex?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** Build the canonical `hashwick.swap.v1` recovery payload from a web swap record. */
+function buildSwapV1(swap: StoredBuyerSwap): PortableSwapV1 {
+  return {
+    schema: 'hashwick.swap.v1',
+    storefrontUrl: INDEXER_URL,
+    chain: getActiveChain(),
+    network: getActiveNetwork(),
+    requestId: swap.requestId ?? swap.id,
+    listingId: swap.listingId,
+    creatorId: swap.creatorId ?? '',
+    listingTitle: swap.listingTitle,
+    masterKeyCommitment: swap.hMasterHex,
+    buyerKemPubkeyHex: swap.buyerKemEncapsKeyHex ?? '',
+    buyerKemSecretKeyHex: swap.buyerKemDecapsKeyHex ?? '',
+    buyerEscrowPrivateKeyHex: swap.buyerPrivKeyHex,
+    buyerEscrowPubkeyHex: swap.buyerPubKeyHex,
+    cancelTokenHex: swap.cancelTokenHex ?? null,
+    signedOffer: swap.signedOffer ?? null,
+    escrowAddress: swap.escrowAddress || null,
+    escrowTxId: swap.fundTxId ?? null,
+    escrowVout: swap.fundVout ?? null,
+    amountSats: swap.priceSats,
+    refundTimeoutBlocks: swap.refundTimeoutBlocks,
+    buyerChangePkhHex: swap.buyerChangePkhHex ?? null,
+    claimTxId: swap.claimTxId ?? null,
+    preimageTHex: swap.preimageTHex ?? null,
+    kMasterHex: swap.kMasterHex ?? null,
+    createdAt: swap.createdAt,
+    updatedAt: swap.updatedAt,
+  };
 }
 
 /** Export a unified `.hashwick-receipt` JSON covering both escrow and direct extra-copy purchases. */
 export function exportHashwickReceiptJson(swap: StoredBuyerSwap): string {
   const quantity = Math.max(1, swap.quantity ?? 1);
+  const settlement = swap.settlement ?? (swap.signedInvoice ? 'direct' : 'escrow');
+  const swapV1 = settlement === 'escrow' ? buildSwapV1(swap) : undefined;
   const receipt: PortableHashwickReceipt = {
     schema: 'hashwick.receipt.v1',
-    settlement: swap.settlement ?? (swap.signedInvoice ? 'direct' : 'escrow'),
+    settlement,
     listingId: swap.listingId,
     listingTitle: swap.listingTitle,
     creatorId: swap.creatorId ?? '',
@@ -407,12 +481,16 @@ export function exportHashwickReceiptJson(swap: StoredBuyerSwap): string {
     amountSats: swap.priceSats,
     txid: swap.fundTxId ?? swap.claimTxId ?? '',
     vout: swap.fundVout ?? 0,
+    chain: getActiveChain(),
+    network: getActiveNetwork(),
+    storefrontUrl: INDEXER_URL,
     ...(swap.kMasterHex ? { kMasterHex: swap.kMasterHex } : {}),
     hMasterHex: swap.hMasterHex,
     mirrors: swap.ciphertextUrl ? [swap.ciphertextUrl] : [],
     ...(swap.signedOffer ? { signedOffer: swap.signedOffer } : {}),
     ...(swap.signedInvoice ? { signedInvoice: swap.signedInvoice } : {}),
     createdAt: swap.createdAt,
+    ...(swapV1 ? { swapV1 } : {}),
     swap,
   };
   return JSON.stringify(receipt, null, 2);
@@ -426,8 +504,15 @@ export function importRecoveryReceiptJson(rawText: string): StoredBuyerSwap {
   const parsed = JSON.parse(rawText) as {
     schema?: string;
     swap?: StoredBuyerSwap;
+    swapV1?: PortableSwapV1;
   } & Partial<PortableHashwickReceipt>;
   const swap = parsed.swap ?? (parsed as unknown as StoredBuyerSwap);
+  if (parsed.schema === 'hashwick.receipt.v1' && !parsed.swap && parsed.swapV1 && parsed.listingId) {
+    // The branch guards above prove the receipt shape; assert it for the mapper.
+    const imported = storedBuyerSwapFromSwapV1(parsed as PortableHashwickReceipt);
+    upsertBuyerSwap(imported);
+    return imported;
+  }
   if (parsed.schema === 'hashwick.receipt.v1' && !parsed.swap && parsed.listingId) {
     const imported: StoredBuyerSwap = {
       id: parsed.txid || `${parsed.listingId}-${Date.now()}`,
@@ -481,6 +566,56 @@ export function importRecoveryReceiptJson(rawText: string): StoredBuyerSwap {
   };
   upsertBuyerSwap(normalized);
   return normalized;
+}
+
+/** Restore a full swap record from a desktop/CLI receipt's canonical `swapV1` payload. */
+function storedBuyerSwapFromSwapV1(receipt: PortableHashwickReceipt): StoredBuyerSwap {
+  const v1 = receipt.swapV1 as PortableSwapV1;
+  const offer = v1.signedOffer ?? undefined;
+  const kMasterHex = v1.kMasterHex ?? receipt.kMasterHex;
+  const amountSats = receipt.amountSats ?? v1.amountSats ?? 0;
+  const imported: StoredBuyerSwap = {
+    id: v1.requestId || receipt.txid || `${receipt.listingId}-${Date.now()}`,
+    listingId: receipt.listingId,
+    listingTitle: receipt.listingTitle || v1.listingTitle,
+    creatorName: receipt.creatorName || 'Creator',
+    creatorId: receipt.creatorId || v1.creatorId,
+    category: 'Other',
+    quantity: receipt.quantity ?? 1,
+    settlement: 'escrow',
+    priceSats: amountSats,
+    priceBch: Number((amountSats / 1e8).toFixed(8)),
+    fulfillmentKind: offer?.body.purchaseMode === 'instant' ? 'instant' : 'manual',
+    requestId: v1.requestId,
+    buyerKemEncapsKeyHex: v1.buyerKemPubkeyHex || undefined,
+    buyerKemDecapsKeyHex: v1.buyerKemSecretKeyHex || undefined,
+    cancelTokenHex: v1.cancelTokenHex ?? undefined,
+    offerId: offer?.body.offerId ?? '',
+    signedOffer: offer,
+    kMasterHex,
+    daemonEndpoint: null,
+    escrowAddress: v1.escrowAddress ?? '',
+    buyerPrivKeyHex: v1.buyerEscrowPrivateKeyHex,
+    buyerPubKeyHex: v1.buyerEscrowPubkeyHex,
+    buyerChangePkhHex: v1.buyerChangePkhHex ?? undefined,
+    sellerPubKeyHex: offer?.body.sellerBchPubkeyHex ?? '',
+    hashLockHex: offer?.body.hashLockHex ?? '',
+    wrappedKeyHex: offer?.body.wrappedKeyHex ?? '',
+    hMasterHex: v1.masterKeyCommitment ?? receipt.hMasterHex ?? '',
+    refundTimeoutBlocks: v1.refundTimeoutBlocks ?? 0,
+    ciphertextUrl: receipt.mirrors?.[0] ?? '',
+    ciphertextSha256: '',
+    fileSize: '',
+    formatSummary: '',
+    fundTxId: v1.escrowTxId ?? receipt.txid,
+    fundVout: v1.escrowVout ?? receipt.vout ?? 0,
+    claimTxId: v1.claimTxId ?? undefined,
+    preimageTHex: v1.preimageTHex ?? undefined,
+    status: kMasterHex ? 'unlocked' : 'settling',
+    createdAt: receipt.createdAt ?? new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+  return imported;
 }
 
 const RECEIPT_PBKDF2_ITERATIONS = 250_000;

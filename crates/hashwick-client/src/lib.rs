@@ -6,12 +6,16 @@
 
 pub mod error;
 pub mod reassemble;
+pub mod receipt;
 pub mod samples;
 pub mod storefront;
 pub mod vault;
 pub mod workflow;
 
 pub use error::ClientError;
+pub use receipt::{
+    encrypt_receipt_json, parse_receipt, receipt_from_swap, swap_from_receipt,
+};
 pub use hashwick_protocol::{
     FulfillmentMode, HashwickChain, HashwickNetwork, HashwickSwapBackup, IndexerInfo,
     PurchaseRequestRecord, PurchaseRequestStatus, SignedCreatorProfile, SWAP_BACKUP_SCHEMA,

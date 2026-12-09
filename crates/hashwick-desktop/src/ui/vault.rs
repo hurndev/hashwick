@@ -56,10 +56,10 @@ impl Shell {
         count_row.append(&count);
         vault_section.append(&count_row);
         let vault_buttons = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-        let import = gtk4::Button::with_label("Import Swap JSON...");
+        let import = gtk4::Button::with_label("Import Receipt...");
         let import_shell = self.clone();
         import.connect_clicked(move |_| {
-            import_shell.pick_and_import_swap();
+            import_shell.pick_and_import_receipt();
         });
         vault_buttons.append(&import);
         let refresh = gtk4::Button::with_label("Refresh");

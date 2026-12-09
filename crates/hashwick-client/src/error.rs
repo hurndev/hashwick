@@ -43,6 +43,9 @@ pub enum ClientError {
     #[error("invalid request payload: {0}")]
     InvalidInput(String),
 
+    #[error("passphrase required")]
+    PassphraseRequired,
+
     #[error("blob download failed: {0}")]
     Blob(String),
 }

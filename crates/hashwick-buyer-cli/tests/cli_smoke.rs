@@ -44,6 +44,30 @@ fn swap_json() -> String {
     .to_string()
 }
 
+/// The same purchase wrapped as a `.hashwick-receipt` (the canonical cross-client format).
+fn receipt_json() -> String {
+    serde_json::json!({
+        "schema": "hashwick.receipt.v1",
+        "settlement": "escrow",
+        "listingId": "listing-cli-1",
+        "listingTitle": "CLI Fixture",
+        "creatorId": "creator-cli-1",
+        "quantity": 1,
+        "unitPriceSats": 12345,
+        "amountSats": 12345,
+        "txid": "",
+        "vout": 0,
+        "chain": "bch",
+        "network": "chipnet",
+        "storefrontUrl": "http://localhost:9999",
+        "hMasterHex": "11".repeat(32),
+        "mirrors": [],
+        "createdAt": "2026-01-01T00:00:00.000Z",
+        "swapV1": serde_json::from_str::<serde_json::Value>(&swap_json()).unwrap(),
+    })
+    .to_string()
+}
+
 #[test]
 fn help_and_empty_swaps_and_import_export() {
     let output = Command::new(bin())
@@ -74,17 +98,17 @@ fn help_and_empty_swaps_and_import_export() {
     );
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "[]");
 
-    let import_file = dir.join("swap.json");
-    std::fs::write(&import_file, swap_json()).unwrap();
+    let import_file = dir.join("receipt.json");
+    std::fs::write(&import_file, receipt_json()).unwrap();
     let output = Command::new(bin())
         .args([
             "--vault",
             vault.to_str().unwrap(),
-            "import-swap",
+            "import-receipt",
             import_file.to_str().unwrap(),
         ])
         .output()
-        .expect("run import-swap");
+        .expect("run import-receipt");
     assert!(
         output.status.success(),
         "import failed: {}",
@@ -101,18 +125,18 @@ fn help_and_empty_swaps_and_import_export() {
     assert!(stdout.contains("req-cli-1"));
     assert!(stdout.contains("CLI Fixture"));
 
-    let export_file = dir.join("exported.json");
+    let export_file = dir.join("exported.hashwick-receipt");
     let output = Command::new(bin())
         .args([
             "--vault",
             vault.to_str().unwrap(),
-            "export-swap",
+            "export-receipt",
             "req-cli-1",
             "--out",
             export_file.to_str().unwrap(),
         ])
         .output()
-        .expect("run export-swap");
+        .expect("run export-receipt");
     assert!(
         output.status.success(),
         "export failed: {}",
@@ -120,8 +144,9 @@ fn help_and_empty_swaps_and_import_export() {
     );
     let exported: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&export_file).unwrap()).unwrap();
-    assert_eq!(exported["schema"], "hashwick.swap.v1");
-    assert_eq!(exported["requestId"], "req-cli-1");
+    assert_eq!(exported["schema"], "hashwick.receipt.v1");
+    assert_eq!(exported["swapV1"]["schema"], "hashwick.swap.v1");
+    assert_eq!(exported["swapV1"]["requestId"], "req-cli-1");
 
     std::fs::remove_dir_all(dir).ok();
 }

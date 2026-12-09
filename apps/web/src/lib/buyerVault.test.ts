@@ -63,7 +63,17 @@ describe('buyerVault Phase 1.5 backups & 12-word recovery', () => {
 
   it('round-trips plain and passphrase-encrypted .hashwick-receipt files', async () => {
     const plain = await exportHashwickReceiptAsync(SAMPLE_SWAP);
-    expect(JSON.parse(plain).schema).toBe('hashwick.receipt.v1');
+    const plainObj = JSON.parse(plain);
+    expect(plainObj.schema).toBe('hashwick.receipt.v1');
+    // Cross-client header + canonical payload: every receipt is self-describing and the
+    // desktop/CLI clients can restore from it.
+    expect(plainObj.chain).toBe('bch');
+    expect(plainObj.network).toBe('chipnet');
+    expect(plainObj.storefrontUrl).toBe('http://127.0.0.1:4787');
+    expect(plainObj.swapV1.schema).toBe('hashwick.swap.v1');
+    expect(plainObj.swapV1.buyerKemSecretKeyHex).toBe('');
+    expect(plainObj.swapV1.masterKeyCommitment).toBe(SAMPLE_SWAP.hMasterHex);
+    expect(plainObj.swapV1.escrowTxId).toBe(SAMPLE_SWAP.fundTxId);
     const importedPlain = await importHashwickReceiptAsync(plain);
     expect(importedPlain.listingId).toBe(SAMPLE_SWAP.listingId);
     expect(importedPlain.kMasterHex).toBe(SAMPLE_SWAP.kMasterHex);
@@ -80,6 +90,64 @@ describe('buyerVault Phase 1.5 backups & 12-word recovery', () => {
     );
     const importedEnc = await importHashwickReceiptAsync(encrypted, 'correct horse battery');
     expect(importedEnc.kMasterHex).toBe(SAMPLE_SWAP.kMasterHex);
+  });
+
+  it('restores desktop receipts carrying only the canonical swapV1 payload', async () => {
+    // What the desktop client writes: receipt header + swapV1, no web-shaped `swap` record.
+    const desktopReceipt = JSON.stringify({
+      schema: 'hashwick.receipt.v1',
+      settlement: 'escrow',
+      listingId: 'desktop-listing',
+      listingTitle: 'Desktop Album',
+      creatorId: 'hwk1desk',
+      quantity: 1,
+      unitPriceSats: 25_000,
+      amountSats: 25_000,
+      txid: 'ff'.repeat(32),
+      vout: 0,
+      chain: 'bch',
+      network: 'chipnet',
+      storefrontUrl: 'http://127.0.0.1:4787',
+      kMasterHex: 'ab'.repeat(32),
+      hMasterHex: 'cd'.repeat(32),
+      mirrors: [],
+      createdAt: '2026-12-09T00:00:00.000Z',
+      swapV1: {
+        schema: 'hashwick.swap.v1',
+        storefrontUrl: 'http://127.0.0.1:4787',
+        chain: 'bch',
+        network: 'chipnet',
+        requestId: 'desk-req-001',
+        listingId: 'desktop-listing',
+        creatorId: 'hwk1desk',
+        listingTitle: 'Desktop Album',
+        masterKeyCommitment: 'cd'.repeat(32),
+        buyerKemPubkeyHex: '01'.repeat(32),
+        buyerKemSecretKeyHex: '02'.repeat(32),
+        buyerEscrowPrivateKeyHex: '03'.repeat(32),
+        buyerEscrowPubkeyHex: '04'.repeat(32),
+        cancelTokenHex: '05'.repeat(32),
+        signedOffer: null,
+        escrowAddress: 'bchtest:p000000000000000000000000000000000',
+        escrowTxId: 'ff'.repeat(32),
+        escrowVout: 0,
+        amountSats: 25_000,
+        refundTimeoutBlocks: 48,
+        claimTxId: null,
+        preimageTHex: null,
+        kMasterHex: 'ab'.repeat(32),
+        createdAt: '2026-12-09T00:00:00.000Z',
+        updatedAt: '2026-12-09T00:00:00.000Z',
+      },
+    });
+    const imported = await importHashwickReceiptAsync(desktopReceipt);
+    expect(imported.listingId).toBe('desktop-listing');
+    expect(imported.status).toBe('unlocked');
+    expect(imported.requestId).toBe('desk-req-001');
+    expect(imported.buyerPrivKeyHex).toBe('03'.repeat(32));
+    expect(imported.buyerKemDecapsKeyHex).toBe('02'.repeat(32));
+    expect(imported.kMasterHex).toBe('ab'.repeat(32));
+    expect(imported.escrowAddress).toBe('bchtest:p000000000000000000000000000000000');
   });
 
   it('round-trips a password-encrypted whole-vault backup and merges without data loss', async () => {

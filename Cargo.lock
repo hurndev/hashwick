@@ -960,6 +960,7 @@ dependencies = [
 name = "hashwick-client"
 version = "0.1.0"
 dependencies = [
+ "aes-gcm",
  "chrono",
  "crc32fast",
  "dirs",
@@ -968,6 +969,7 @@ dependencies = [
  "hashwick-protocol",
  "hashwick-zk",
  "hex",
+ "pbkdf2",
  "reqwest",
  "serde",
  "serde_json",
@@ -1493,6 +1495,16 @@ dependencies = [
  "gobject-sys",
  "libc",
  "system-deps",
+]
+
+[[package]]
+name = "pbkdf2"
+version = "0.12.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f8ed6a7761f76e3b9f92dfb0a60a6a6477c61024b775147ff0973a02653abaf2"
+dependencies = [
+ "digest",
+ "hmac",
 ]
 
 [[package]]

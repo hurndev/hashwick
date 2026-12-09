@@ -475,11 +475,11 @@ fn build_menu_bar(app: &gtk4::Application, window: &gtk4::ApplicationWindow) -> 
 
     let file_menu = gio::Menu::new();
     file_menu.append_item(&gio::MenuItem::new(
-        Some("Import Swap JSON..."),
+        Some("Import Receipt..."),
         Some("app.import-swap"),
     ));
     file_menu.append_item(&gio::MenuItem::new(
-        Some("Export Selected Swap..."),
+        Some("Save Receipt..."),
         Some("app.export-swap"),
     ));
     file_menu.append_item(&gio::MenuItem::new(Some("Quit"), Some("app.quit")));
@@ -678,14 +678,14 @@ fn register_actions(app: &gtk4::Application, shell: &Shell) {
     let import = gio::SimpleAction::new("import-swap", None);
     let import_shell = shell.clone();
     import.connect_activate(move |_, _| {
-        import_shell.pick_and_import_swap();
+        import_shell.pick_and_import_receipt();
     });
     app.add_action(&import);
 
     let export = gio::SimpleAction::new("export-swap", None);
     let export_shell = shell.clone();
     export.connect_activate(move |_, _| {
-        export_shell.export_selected_swap();
+        export_shell.save_selected_receipt();
     });
     app.add_action(&export);
 
@@ -1062,38 +1062,120 @@ impl Shell {
         });
     }
 
-    pub(crate) fn import_swap_file(&self, path: PathBuf) {
+    pub(crate) fn import_receipt_file(&self, path: PathBuf, passphrase: Option<String>) {
         self.set_status(
             StatusKind::Normal,
-            format!("Importing swap backup {}...", path.display()),
+            format!("Importing receipt {}...", path.display()),
         );
-        self.dispatch("Import swap".to_string(), move |job, vault| {
-            worker::import_swap_job(job, vault, path);
+        self.dispatch("Import receipt".to_string(), move |job, vault| {
+            worker::import_receipt_job(job, vault, path, passphrase);
         });
     }
 
-    pub(crate) fn export_swap_file(&self, request_id: &str, path: PathBuf) {
+    pub(crate) fn export_receipt_file(
+        &self,
+        request_id: &str,
+        path: PathBuf,
+        passphrase: Option<String>,
+    ) {
         self.set_status(
             StatusKind::Normal,
-            format!("Exporting swap {request_id} to {}...", path.display()),
+            format!("Saving receipt for {request_id} to {}...", path.display()),
         );
         let request_id = request_id.to_string();
         self.dispatch(
-            format!("Export {request_id}"),
-            move |job, vault| worker::export_swap_job(job, vault, &request_id, path),
+            format!("Save receipt {request_id}"),
+            move |job, vault| worker::export_receipt_job(job, vault, &request_id, path, passphrase),
         );
     }
 
-    /// Native open-file dialog for a `hashwick.swap.v1` backup.
-    pub(crate) fn pick_and_import_swap(&self) {
+    /// Modal passphrase prompt. `require` forces a non-empty value (receipt decryption);
+    /// otherwise an empty entry exports a plain receipt.
+    pub(crate) fn prompt_passphrase(
+        &self,
+        title: &str,
+        require: bool,
+        on_done: impl Fn(Option<String>) + 'static,
+    ) {
+        let window = gtk4::Window::new();
+        window.set_title(Some(title));
+        window.set_transient_for(Some(&self.w.window));
+        window.set_modal(true);
+        window.set_resizable(false);
+
+        let content = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+        content.set_margin_top(14);
+        content.set_margin_bottom(14);
+        content.set_margin_start(16);
+        content.set_margin_end(16);
+        let hint = gtk4::Label::new(Some(if require {
+            "Enter the passphrase this receipt was encrypted with."
+        } else {
+            "Optional passphrase — leave empty to save a plain receipt."
+        }));
+        hint.set_halign(gtk4::Align::Start);
+        hint.add_css_class("hw-hint");
+        content.append(&hint);
+
+        let entry = gtk4::Entry::new();
+        entry.set_visibility(false);
+        entry.set_hexpand(true);
+        content.append(&entry);
+
+        let buttons = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        buttons.set_halign(gtk4::Align::End);
+        let cancel = gtk4::Button::with_label("Cancel");
+        let ok = gtk4::Button::with_label("OK");
+        ok.add_css_class("suggested-action");
+        buttons.append(&cancel);
+        buttons.append(&ok);
+        content.append(&buttons);
+        window.set_child(Some(&content));
+
+        if require {
+            ok.set_sensitive(false);
+            let ok_button = ok.clone();
+            entry.buffer().connect_text_notify(move |buffer| {
+                ok_button.set_sensitive(!buffer.text().trim().is_empty());
+            });
+        }
+
+        let entry_buffer = entry.buffer().clone();
+        let on_done = std::rc::Rc::new(on_done);
+        let window_for_ok = window.clone();
+        let on_done_ok = on_done.clone();
+        ok.connect_clicked(move |_| {
+            let passphrase = entry_buffer.text().to_string();
+            window_for_ok.close();
+            on_done_ok(Some(passphrase));
+        });
+        let window_for_cancel = window.clone();
+        let on_done_cancel = on_done.clone();
+        cancel.connect_clicked(move |_| {
+            window_for_cancel.close();
+            on_done_cancel(None);
+        });
+        // Enter confirms when the value is acceptable (the OK button handles the rest).
+        entry.connect_activate(move |_| {
+            if ok.is_sensitive() {
+                ok.emit_clicked();
+            }
+        });
+
+        window.present();
+        entry.grab_focus();
+    }
+
+    /// Native open-file dialog for a `.hashwick-receipt`.
+    pub(crate) fn pick_and_import_receipt(&self) {
         let dialog = gtk4::FileDialog::new();
-        dialog.set_title("Import Swap JSON...");
+        dialog.set_title("Import Receipt...");
         let shell = self.clone();
         glib::MainContext::default().spawn_local(async move {
             match dialog.open_future(Some(&shell.w.window)).await {
                 Ok(file) => {
                     if let Some(path) = file.path() {
-                        shell.import_swap_file(path);
+                        shell.import_receipt_file(path, None);
                     }
                 }
                 Err(_cancelled) => {}
@@ -1101,24 +1183,25 @@ impl Shell {
         });
     }
 
-    /// Native save-file dialog exporting the swap selected in the Swaps tab.
-    pub(crate) fn export_selected_swap(&self) {
+    /// Native save-file dialog writing a receipt for the swap selected in the Swaps tab,
+    /// with an optional passphrase prompt (empty = plain receipt).
+    pub(crate) fn save_selected_receipt(&self) {
         let Some(cockpit) = self.state.borrow().selected_swap.clone() else {
             self.set_status(
                 StatusKind::Warn,
-                "Select a swap in the Swaps tab before exporting",
+                "Select a swap in the Swaps tab before saving a receipt",
             );
             return;
         };
-        let listing_id = cockpit.swap.listing_id.clone();
+        let listing_title = cockpit.swap.listing_title.clone();
         let request_id = cockpit.swap.request_id.clone();
-        let export_default = model::default_export_path(&listing_id);
+        let export_default = model::default_export_path(&cockpit.swap.listing_id);
         let file_name = export_default
             .file_name()
             .map(|name| name.to_string_lossy().to_string())
-            .unwrap_or_else(|| "swap.hashwick-swap.json".to_string());
+            .unwrap_or_else(|| "receipt.hashwick-receipt".to_string());
         let dialog = gtk4::FileDialog::new();
-        dialog.set_title("Export Swap JSON...");
+        dialog.set_title("Save Receipt...");
         dialog.set_initial_name(Some(&file_name));
         if let Some(parent) = export_default
             .parent()
@@ -1131,9 +1214,26 @@ impl Shell {
         glib::MainContext::default().spawn_local(async move {
             match dialog.save_future(Some(&shell.w.window)).await {
                 Ok(file) => {
-                    if let Some(path) = file.path() {
-                        shell.export_swap_file(&request_id, path);
-                    }
+                    let Some(path) = file.path() else {
+                        return;
+                    };
+                    // Optional passphrase: empty keeps the receipt plain JSON.
+                    let shell_for_prompt = shell.clone();
+                    let path = path.clone();
+                    let request_id_prompt = request_id.clone();
+                    shell.prompt_passphrase(
+                        &format!("Passphrase for “{listing_title}”"),
+                        false,
+                        move |passphrase| {
+                            if let Some(passphrase) = passphrase {
+                                shell_for_prompt.export_receipt_file(
+                                    &request_id_prompt,
+                                    path.clone(),
+                                    Some(passphrase),
+                                );
+                            }
+                        },
+                    );
                 }
                 Err(_cancelled) => {}
             }
@@ -1602,8 +1702,21 @@ fn handle_event(shell: &Shell, event: WorkerEvent, flags: &mut RebuildFlags) {
         WorkerEvent::SwapExported { request_id, path } => {
             shell.set_status(
                 StatusKind::Ok,
-                format!("Exported swap {request_id} to {}", path.display()),
+                format!("Saved receipt for {request_id} to {}", path.display()),
             );
+        }
+        WorkerEvent::PassphraseRequired { path } => {
+            shell.set_status(
+                StatusKind::Normal,
+                format!("Receipt {} is passphrase-encrypted.", path.display()),
+            );
+            let shell_for_prompt = shell.clone();
+            shell.prompt_passphrase("Receipt Passphrase", true, move |passphrase| {
+                if let Some(passphrase) = passphrase {
+                    let path = path.clone();
+                    shell_for_prompt.import_receipt_file(path, Some(passphrase));
+                }
+            });
         }
         WorkerEvent::RandomSamplesFetched { listing_id, result } => {
             {

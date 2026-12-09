@@ -27,6 +27,7 @@ getrandom = { version = "0.2", features = ["custom"] }
 hex = "0.4"
 hmac = "0.12"
 k256 = { version = "0.13", features = ["schnorr", "expose-field"] }
+pbkdf2 = { version = "0.12", features = ["hmac"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
 ripemd = "0.1"
 serde = { version = "1", features = ["derive"] }

@@ -110,14 +110,20 @@ enum Command {
     },
     /// List saved swap backups.
     Swaps,
-    /// Export a portable `hashwick.swap.v1` JSON backup.
-    ExportSwap {
+    /// Export a portable `.hashwick-receipt` (optionally passphrase-encrypted).
+    ExportReceipt {
         request_id: String,
         #[arg(long, value_name = "FILE")]
         out: PathBuf,
+        #[arg(long)]
+        passphrase: Option<String>,
     },
-    /// Import a portable `hashwick.swap.v1` JSON backup.
-    ImportSwap { file: PathBuf },
+    /// Import a portable `.hashwick-receipt` (plain or passphrase-encrypted).
+    ImportReceipt {
+        file: PathBuf,
+        #[arg(long)]
+        passphrase: Option<String>,
+    },
     /// Pin a creator's ML-DSA-65 public key (trust-on-first-use).
     PinCreator {
         #[arg(long)]
@@ -237,20 +243,33 @@ fn run() -> Result<(), hashwick_client::ClientError> {
             dry_run,
         } => cmd_refund(&request_id, &to, dry_run, &mut vault, cli.json),
         Command::Swaps => cmd_swaps(&vault, cli.json),
-        Command::ExportSwap { request_id, out } => {
-            vault.export_swap_file(&request_id, &out)?;
+        Command::ExportReceipt {
+            request_id,
+            out,
+            passphrase,
+        } => {
+            vault.export_receipt_file(&request_id, &out, passphrase.as_deref())?;
             if cli.json {
                 print_json(&serde_json::json!({
                     "exported": request_id,
                     "path": out,
                 }));
             } else {
-                println!("Exported swap {request_id} to {}", out.display());
+                println!("Saved receipt for {request_id} to {}", out.display());
             }
             Ok(())
         }
-        Command::ImportSwap { file } => {
-            let swap = vault.import_swap_file(&file)?;
+        Command::ImportReceipt { file, passphrase } => {
+            let swap = match vault.import_receipt_file(&file, passphrase.as_deref()) {
+                Ok(swap) => swap,
+                Err(hashwick_client::ClientError::PassphraseRequired) => {
+                    return Err(hashwick_client::ClientError::InvalidInput(format!(
+                        "{} is passphrase-encrypted; pass the passphrase with --passphrase",
+                        file.display()
+                    )));
+                }
+                Err(error) => return Err(error),
+            };
             if cli.json {
                 print_json(&swap);
             } else {

@@ -549,23 +549,23 @@ impl Shell {
         }
 
         // Backup.
-        let backup = common::section(container, "Backup");
+        let backup = common::section(container, "Receipt");
         let backup_buttons = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-        let export = gtk4::Button::with_label("Export Swap JSON...");
+        let export = gtk4::Button::with_label("Save Receipt...");
         let export_shell = self.clone();
         export.connect_clicked(move |_| {
-            export_shell.export_selected_swap();
+            export_shell.save_selected_receipt();
         });
         backup_buttons.append(&export);
-        let import = gtk4::Button::with_label("Import Swap JSON...");
+        let import = gtk4::Button::with_label("Import Receipt...");
         let import_shell = self.clone();
         import.connect_clicked(move |_| {
-            import_shell.pick_and_import_swap();
+            import_shell.pick_and_import_receipt();
         });
         backup_buttons.append(&import);
         backup.append(&backup_buttons);
         backup.append(&common::hint(
-            "Backups hold the keys to sync, decrypt and refund on any machine.",
+            "Receipts hold the keys to sync, decrypt and refund on any machine.",
         ));
     }
 
