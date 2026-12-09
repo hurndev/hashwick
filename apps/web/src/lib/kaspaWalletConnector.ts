@@ -92,12 +92,19 @@ function normalizeAccounts(
 
 function normalizeTxId(result: unknown): string | null {
   if (!result) return null;
-  if (typeof result === 'string') return result.trim() || null;
+  // Wallets wrap or prefix the broadcast id in various shapes; extract the 64-hex id from any
+  // string so a quirky return value still resolves to the transaction.
+  const extractHexId = (value: string): string | null => {
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    return trimmed.match(/[0-9a-f]{64}/i)?.[0].toLowerCase() ?? trimmed;
+  };
+  if (typeof result === 'string') return extractHexId(result);
   if (typeof result === 'object') {
     const record = result as Record<string, unknown>;
-    for (const key of ['id', 'txid', 'transactionId', 'transaction_id']) {
+    for (const key of ['id', 'txid', 'transactionId', 'transaction_id', 'hash']) {
       const value = record[key];
-      if (typeof value === 'string' && value.trim()) return value.trim();
+      if (typeof value === 'string' && value.trim()) return extractHexId(value);
     }
   }
   return null;

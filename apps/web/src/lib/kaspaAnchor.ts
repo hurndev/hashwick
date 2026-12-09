@@ -47,6 +47,8 @@ export interface KaspaAnchorPayload {
 export interface KaspaAnchorCheckpoint {
   anchorAddress: string;
   fundAmountSompi: number;
+  /** Marks the wallet funding as already requested, so a resume polls instead of paying again. */
+  fundingSent?: boolean;
   fundTxId?: string;
   anchorTxId?: string;
 }
@@ -300,17 +302,48 @@ export async function runKaspaAnchorFlow(params: {
   // a resumed flow never asks the wallet for a different sum. The builder absorbs the difference.
   const fundAmountSompi = checkpoint.fundAmountSompi;
 
-  if (!checkpoint.fundTxId) {
+  const fetchUtxos =
+    params.fetchUtxos ??
+    (async (address: string) => toFundingUtxos(await fetchEscrowUtxosLive(address)));
+  const minimumFundingSompi = params.plan.storefrontFeeSompi + params.plan.relayFeeSompi;
+
+  if (!checkpoint.fundingSent) {
+    // A previous attempt may already have funded this deterministic derived address — for example
+    // when the wallet broadcast the payment but returned an unusable id, or when a crashed tab
+    // never persisted its checkpoint. Reuse that UTXO instead of paying again.
+    try {
+      const utxos = await fetchUtxos(checkpoint.anchorAddress);
+      const existing = utxos.find((utxo) => utxo.satoshis >= minimumFundingSompi);
+      if (existing) {
+        checkpoint = {
+          ...checkpoint,
+          fundingSent: true,
+          fundTxId: existing.txid.toLowerCase(),
+        };
+        params.onCheckpoint?.(checkpoint);
+      }
+    } catch {
+      // Best-effort reuse; on failure fall through and ask the wallet as usual.
+    }
+  }
+
+  if (!checkpoint.fundingSent) {
     params.onProgress?.({
       phase: 'funding',
       message: `Confirm ${fundAmountSompi} sompi to your derived anchor address ${checkpoint.anchorAddress} in your wallet…`,
       checkpoint,
     });
     const fundTxId = await params.sendFunding(checkpoint.anchorAddress, fundAmountSompi);
-    if (!/^[0-9a-f]{64}$/i.test(fundTxId)) {
-      throw new Error('The Kaspa wallet did not return a valid funding transaction id.');
-    }
-    checkpoint = { ...checkpoint, fundTxId: fundTxId.toLowerCase() };
+    // The wallet's id is only a convenience for exact outpoint matching; the UTXO poll below is
+    // the source of truth. Extract a 64-hex id when possible, but an unusable return value must
+    // never block the flow or trigger a second payment: mark the funding as sent and keep polling.
+    const extracted =
+      typeof fundTxId === 'string' ? fundTxId.trim().match(/[0-9a-f]{64}/i)?.[0] : undefined;
+    checkpoint = {
+      ...checkpoint,
+      fundingSent: true,
+      ...(extracted ? { fundTxId: extracted.toLowerCase() } : {}),
+    };
     params.onCheckpoint?.(checkpoint);
   }
 
@@ -319,7 +352,6 @@ export async function runKaspaAnchorFlow(params: {
     message: `Waiting for the ${fundAmountSompi} sompi funding transaction to reach ${checkpoint.anchorAddress}…`,
     checkpoint,
   });
-  const minimumFundingSompi = params.plan.storefrontFeeSompi + params.plan.relayFeeSompi;
   const funding = await waitForKaspaAnchorFunding({
     address: checkpoint.anchorAddress,
     minAmountSompi: minimumFundingSompi,
@@ -328,7 +360,7 @@ export async function runKaspaAnchorFlow(params: {
     ...(params.timeoutMs === undefined ? {} : { timeoutMs: params.timeoutMs }),
     ...(params.signal ? { signal: params.signal } : {}),
     ...(params.sleep ? { sleep: params.sleep } : {}),
-    ...(params.fetchUtxos ? { fetchUtxos: params.fetchUtxos } : {}),
+    fetchUtxos,
     onPoll: (elapsedMs) => {
       if (elapsedMs > 0) {
         params.onProgress?.({

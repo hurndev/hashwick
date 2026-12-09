@@ -232,6 +232,14 @@ describe('runKaspaAnchorFlow', () => {
     const phases: string[] = [];
     const sendFunding = vi.fn(async () => 'aa'.repeat(32));
     const broadcast = vi.fn(async () => 'bb'.repeat(32));
+    let fetchCalls = 0;
+    const fetchUtxos = vi.fn(async () => {
+      fetchCalls += 1;
+      // The first fetch is the fresh-flow reuse pre-check: the derived address starts empty.
+      return fetchCalls === 1
+        ? []
+        : [{ txid: 'aa'.repeat(32), vout: 0, satoshis: 200_000 }];
+    });
 
     const promise = runKaspaAnchorFlow({
       plan,
@@ -239,15 +247,13 @@ describe('runKaspaAnchorFlow', () => {
       feeAddress: FEE_ADDRESS,
       network: 'testnet-10',
       sendFunding,
-      fetchUtxos: async () => [
-        { txid: 'aa'.repeat(32), vout: 0, satoshis: 200_000 },
-      ],
+      fetchUtxos,
       broadcast,
       onCheckpoint: (checkpoint) => checkpoints.push(checkpoint),
       onProgress: (progress) => phases.push(progress.phase),
       ...overrides,
     });
-    return { plan, promise, checkpoints, phases, sendFunding, broadcast };
+    return { plan, promise, checkpoints, phases, sendFunding, broadcast, fetchUtxos };
   }
 
   it('funds, waits, builds, and sets the anchor while persisting checkpoints', async () => {
@@ -301,5 +307,58 @@ describe('runKaspaAnchorFlow', () => {
         sleep: async () => {},
       }),
     ).rejects.toThrow(/cancelled/);
+  });
+
+  it('reuses an already-funded derived address without asking the wallet again', async () => {
+    const plan = fundingPlan();
+    const sendFunding = vi.fn(async () => 'aa'.repeat(32));
+    const checkpoints: KaspaAnchorCheckpoint[] = [];
+
+    const result = await runKaspaAnchorFlow({
+      plan,
+      anchor: ANCHOR,
+      feeAddress: FEE_ADDRESS,
+      network: 'testnet-10',
+      sendFunding,
+      fetchUtxos: async () => [{ txid: 'cc'.repeat(32), vout: 0, satoshis: 150_000 }],
+      broadcast: vi.fn(async () => 'bb'.repeat(32)),
+      onCheckpoint: (checkpoint) => checkpoints.push(checkpoint),
+    });
+
+    expect(sendFunding).not.toHaveBeenCalled();
+    expect(result.anchorTxId).toBe('bb'.repeat(32));
+    expect(result.fundTxId).toBe('cc'.repeat(32));
+    expect(checkpoints[0]).toMatchObject({ fundingSent: true, fundTxId: 'cc'.repeat(32) });
+  });
+
+  it('tolerates a wallet that returns an unusable funding id', async () => {
+    const plan = fundingPlan();
+    const sendFunding = vi.fn(async () => 'sent-but-no-txid');
+    const checkpoints: KaspaAnchorCheckpoint[] = [];
+    let fetchCalls = 0;
+
+    const result = await runKaspaAnchorFlow({
+      plan,
+      anchor: ANCHOR,
+      feeAddress: FEE_ADDRESS,
+      network: 'testnet-10',
+      sendFunding,
+      fetchUtxos: async () => {
+        fetchCalls += 1;
+        return fetchCalls === 1
+          ? []
+          : [{ txid: 'dd'.repeat(32), vout: 0, satoshis: 120_000 }];
+      },
+      broadcast: vi.fn(async () => 'bb'.repeat(32)),
+      onCheckpoint: (checkpoint) => checkpoints.push(checkpoint),
+    });
+
+    // The unusable id must neither block the flow nor re-ask the wallet: the funding checkpoint
+    // marks the payment as sent, and the UTXO poll (not the id) drives the anchor to completion.
+    expect(sendFunding).toHaveBeenCalledTimes(1);
+    expect(result.anchorTxId).toBe('bb'.repeat(32));
+    expect(
+      checkpoints.some((c) => c.fundingSent === true && c.fundTxId === undefined),
+    ).toBe(true);
   });
 });
