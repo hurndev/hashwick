@@ -20,6 +20,7 @@ import {
   buildKaspaAnchorTx,
   computeKaspaTxId,
   deriveKaspaEscrowAddress,
+  encodeKaspaAnchorPayload,
   generateKaspaKeypair,
   KaspaRestClient,
   type KaspaTransaction,
@@ -246,6 +247,9 @@ test('Kaspa chain mode: discovery, chain helpers, preimage cache, broadcast and 
       listingSubmitRatePerMinute: 1000,
       profileRatePerMinute: 1000,
       escrowClaimCacheTtlMs: 0,
+      // This test exercises the free-policy dev loop; the frictionless synthetic anchor override
+      // keeps free listings anchor-free (the production default now requires an on-chain anchor).
+      allowSyntheticKaspaAnchors: true,
     });
     const base = indexer.baseUrl;
 
@@ -616,10 +620,22 @@ test('Kaspa fee policy: on-chain anchor verification, sompi fee output and ancho
     });
 
     const creator = await pqCrypto.generateIdentity();
+    // A bound anchor commits to the exact listing, so sign the paid listing before mocking its tx.
+    const paid = await signListing(
+      creator,
+      listingBody(creator.creator_id, { listingId: 'kaspa-fee-paid' }),
+    );
     const anchorTxId = 'aa'.repeat(32);
+    const paidPayloadHex = Buffer.from(
+      encodeKaspaAnchorPayload({
+        creatorIdPrefixHex: creator.creator_id_prefix_hex,
+        listingSha256Hex: sha256Hex(canonicalJson(paid)),
+      }),
+    ).toString('hex');
     const underpaidTxId = 'bb'.repeat(32);
     state.transactions.set(anchorTxId, {
       transaction_id: anchorTxId,
+      payload: paidPayloadHex,
       inputs: [],
       outputs: [
         { amount: 5_000, script_public_key_address: feeAddress },
@@ -663,11 +679,7 @@ test('Kaspa fee policy: on-chain anchor verification, sompi fee output and ancho
     });
     assert.equal(underpaidRes.status, 402);
 
-    // Correct fee output (summed across matching outputs) is accepted.
-    const paid = await signListing(
-      creator,
-      listingBody(creator.creator_id, { listingId: 'kaspa-fee-paid' }),
-    );
+    // Correct fee output (summed across matching outputs) and a bound payload are accepted.
     const paidRes = await postJson(indexer, '/api/listings', {
       signedListing: paid,
       anchorTxId,
@@ -760,7 +772,7 @@ function restAnchorTx(transaction: KaspaTransaction, feeAddress: string): Record
   };
 }
 
-test('Kaspa sampled listings require a payload-bound anchor unless the dev override is enabled', async () => {
+test('Kaspa fee listings require a payload-bound anchor unless the dev override is enabled', async () => {
   const workDir = mkdtempSync(join(tmpdir(), 'hashwick-kaspa-bound-'));
   const { state, client } = createKaspaMock();
   let indexer: RunningIndexer | null = null;
@@ -790,6 +802,7 @@ test('Kaspa sampled listings require a payload-bound anchor unless the dev overr
       await fetch(`${indexer.baseUrl}/api/indexer-info`)
     ).json()) as IndexerInfo;
     assert.equal(info.kaspaAnchorBinding, true);
+    assert.equal(info.kaspaSyntheticAnchors, false);
 
     // Unbound fee anchor + randomSampling on create -> explicit payload-binding rejection.
     const unboundTxId = 'aa'.repeat(32);
@@ -810,7 +823,7 @@ test('Kaspa sampled listings require a payload-bound anchor unless the dev overr
     const unboundJson = (await unboundRes.json()) as { code?: string };
     assert.equal(unboundJson.code, 'ANCHOR_NOT_BOUND');
 
-    // Non-sampled listings keep accepting unbound fee anchors (seed is never used).
+    // Non-sampled fee creates are gated too: a bare fee payment cannot bind content.
     const plainTxId = 'bb'.repeat(32);
     state.transactions.set(plainTxId, {
       transaction_id: plainTxId,
@@ -825,9 +838,39 @@ test('Kaspa sampled listings require a payload-bound anchor unless the dev overr
       signedListing: plain,
       anchorTxId: plainTxId,
     });
-    assert.equal(plainRes.status, 201);
-    const plainSaved = (await plainRes.json()) as { listing: { anchorBound: boolean } };
-    assert.equal(plainSaved.listing.anchorBound, false);
+    assert.equal(plainRes.status, 400);
+    const plainJson = (await plainRes.json()) as { code?: string };
+    assert.equal(plainJson.code, 'ANCHOR_NOT_BOUND');
+
+    // A non-sampled create with a real bound HWK1 anchor is accepted and served as anchorBound=true.
+    const plainBoundBody = listingBody(creator.creator_id, { listingId: 'kaspa-plain-bound' });
+    const plainBound = await signListing(creator, plainBoundBody);
+    const plainFunder = generateKaspaKeypair('testnet-10');
+    const plainBuilt = buildKaspaAnchorTx({
+      utxos: [
+        {
+          outpoint: { transactionId: 'bc'.repeat(32), index: 0 },
+          utxoEntry: { amount: 10_000_000n, scriptPublicKey: `20${plainFunder.publicKeyHex}ac` },
+        },
+      ],
+      privateKeyHex: plainFunder.privateKeyHex,
+      feeAddress,
+      storefrontFeeSompi: 2_500n,
+      anchor: {
+        creatorIdPrefixHex: creator.creator_id_prefix_hex,
+        listingSha256Hex: sha256Hex(canonicalJson(plainBound)),
+      },
+      changeAddress: plainFunder.address,
+      feeSompi: 5_000n,
+    });
+    state.transactions.set(plainBuilt.txid, restAnchorTx(plainBuilt.transaction, feeAddress));
+    const plainBoundRes = await postJson(indexer, '/api/listings', {
+      signedListing: plainBound,
+      anchorTxId: plainBuilt.txid,
+    });
+    assert.equal(plainBoundRes.status, 201);
+    const plainBoundSaved = (await plainBoundRes.json()) as { listing: { anchorBound: boolean } };
+    assert.equal(plainBoundSaved.listing.anchorBound, true);
 
     // A real locally-signed HWK1 anchor is accepted and served as anchorBound=true.
     const funder = generateKaspaKeypair('testnet-10');
@@ -909,6 +952,7 @@ test('Kaspa sampled listings require a payload-bound anchor unless the dev overr
       await fetch(`${indexer.baseUrl}/api/indexer-info`)
     ).json()) as IndexerInfo;
     assert.equal(overrideInfo.kaspaAnchorBinding, false);
+    assert.equal(overrideInfo.kaspaSyntheticAnchors, false);
 
     const overrideTxId = 'ee'.repeat(32);
     state.transactions.set(overrideTxId, {
@@ -927,6 +971,127 @@ test('Kaspa sampled listings require a payload-bound anchor unless the dev overr
     assert.equal(overrideRes.status, 201);
     const overrideSaved = (await overrideRes.json()) as { listing: { anchorBound: boolean } };
     assert.equal(overrideSaved.listing.anchorBound, false);
+
+    // The override also accepts non-sampled creates with a bare fee payment.
+    const overridePlainTxId = 'ef'.repeat(32);
+    state.transactions.set(overridePlainTxId, {
+      transaction_id: overridePlainTxId,
+      payload: '',
+      outputs: [{ amount: 2_500, script_public_key_address: feeAddress }],
+    });
+    const overridePlain = await signListing(
+      creator,
+      listingBody(creator.creator_id, { listingId: 'kaspa-plain-override' }),
+    );
+    const overridePlainRes = await postJson(indexer, '/api/listings', {
+      signedListing: overridePlain,
+      anchorTxId: overridePlainTxId,
+    });
+    assert.equal(overridePlainRes.status, 201);
+    const overridePlainSaved = (await overridePlainRes.json()) as {
+      listing: { anchorBound: boolean };
+    };
+    assert.equal(overridePlainSaved.listing.anchorBound, false);
+  } finally {
+    if (indexer) await indexer.close();
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test('Kaspa free listings require a payload-bound anchor unless synthetic anchors are enabled', async () => {
+  const workDir = mkdtempSync(join(tmpdir(), 'hashwick-kaspa-free-bound-'));
+  const { state, client } = createKaspaMock();
+  let indexer: RunningIndexer | null = null;
+  try {
+    const start = (allowSyntheticKaspaAnchors: boolean) =>
+      startIndexerServer({
+        dbPath: join(workDir, 'indexer.sqlite'),
+        blobDir: join(workDir, 'blobs'),
+        chain: 'kaspa',
+        network: 'testnet-10',
+        kaspaClient: client,
+        name: 'Kaspa Free Storefront',
+        policy: 'free',
+        feeAddress: null,
+        minFeeSats: 0,
+        approvalRequired: false,
+        adminToken: 'kaspa-admin',
+        listingSubmitRatePerMinute: 1000,
+        allowSyntheticKaspaAnchors,
+      });
+
+    indexer = await start(false);
+    const creator = await pqCrypto.generateIdentity();
+    const info = (await (
+      await fetch(`${indexer.baseUrl}/api/indexer-info`)
+    ).json()) as IndexerInfo;
+    assert.equal(info.kaspaAnchorBinding, true);
+    assert.equal(info.kaspaSyntheticAnchors, false);
+
+    // (a) Free-policy create with no txid is rejected: free listings still need an on-chain anchor.
+    const noAnchor = await signListing(
+      creator,
+      listingBody(creator.creator_id, { listingId: 'kaspa-free-no-anchor' }),
+    );
+    const noAnchorRes = await postJson(indexer, '/api/listings', { signedListing: noAnchor });
+    assert.equal(noAnchorRes.status, 400);
+    const noAnchorJson = (await noAnchorRes.json()) as { code?: string };
+    assert.equal(noAnchorJson.code, 'ANCHOR_NOT_BOUND');
+
+    // (b) A locally built zero-fee bound anchor (no fee output) is accepted as anchorBound=true.
+    const freeBoundBody = listingBody(creator.creator_id, { listingId: 'kaspa-free-bound' });
+    const freeBound = await signListing(creator, freeBoundBody);
+    const funder = generateKaspaKeypair('testnet-10');
+    const dummyFeeAddress = generateKaspaKeypair('testnet-10').address;
+    const built = buildKaspaAnchorTx({
+      utxos: [
+        {
+          outpoint: { transactionId: 'ff'.repeat(32), index: 0 },
+          utxoEntry: { amount: 10_000_000n, scriptPublicKey: `20${funder.publicKeyHex}ac` },
+        },
+      ],
+      privateKeyHex: funder.privateKeyHex,
+      // Unused: a zero-fee anchor emits no storefront fee output.
+      feeAddress: dummyFeeAddress,
+      storefrontFeeSompi: 0n,
+      anchor: {
+        creatorIdPrefixHex: creator.creator_id_prefix_hex,
+        listingSha256Hex: sha256Hex(canonicalJson(freeBound)),
+      },
+      changeAddress: funder.address,
+      feeSompi: 5_000n,
+    });
+    state.transactions.set(built.txid, restAnchorTx(built.transaction, dummyFeeAddress));
+    const freeBoundRes = await postJson(indexer, '/api/listings', {
+      signedListing: freeBound,
+      anchorTxId: built.txid,
+    });
+    assert.equal(freeBoundRes.status, 201);
+    const freeBoundSaved = (await freeBoundRes.json()) as { listing: { anchorBound: boolean } };
+    assert.equal(freeBoundSaved.listing.anchorBound, true);
+
+    // (e) With the synthetic dev override, a free create without a txid is accepted (no anchor).
+    await indexer.close();
+    indexer = await start(true);
+    const overrideInfo = (await (
+      await fetch(`${indexer.baseUrl}/api/indexer-info`)
+    ).json()) as IndexerInfo;
+    assert.equal(overrideInfo.kaspaAnchorBinding, true);
+    assert.equal(overrideInfo.kaspaSyntheticAnchors, true);
+
+    const synthetic = await signListing(
+      creator,
+      listingBody(creator.creator_id, { listingId: 'kaspa-free-synthetic' }),
+    );
+    const syntheticRes = await postJson(indexer, '/api/listings', {
+      signedListing: synthetic,
+    });
+    assert.equal(syntheticRes.status, 201);
+    const syntheticSaved = (await syntheticRes.json()) as {
+      listing: { anchorTxId: string; anchorBound: boolean };
+    };
+    assert.match(syntheticSaved.listing.anchorTxId, /^kaspa-free-[0-9a-f]{32}$/);
+    assert.equal(syntheticSaved.listing.anchorBound, false);
   } finally {
     if (indexer) await indexer.close();
     rmSync(workDir, { recursive: true, force: true });

@@ -28,6 +28,7 @@ read the optional additive fields below.
   "maxUploadBytes": 2147483648,
   "moderatorKemPubkeyHex": null,
   "kaspaAnchorBinding": true,
+  "kaspaSyntheticAnchors": false,
   "apiVersion": 1,
   "protocolVersion": "1.2",
   "capabilities": {
@@ -52,9 +53,16 @@ read the optional additive fields below.
 `ticker: "KAS"`, and `minorUnitName: "sompi"`.
 
 `kaspaAnchorBinding` is `true` on storefronts that enforce the Kaspa HWK1 payload requirement for
-new random-sampled listings (see [Kaspa listing anchors](#kaspa-listing-anchors-and-anchorbound)).
-It is `false` only when the operator set `HASHWICK_ALLOW_UNBOUND_SAMPLES=true` in a trusted dev
-environment; clients should still produce bound anchors because older/newer storefronts accept them.
+every **new** listing — fee or free, sampled or not (see
+[Kaspa listing anchors](#kaspa-listing-anchors-and-anchorbound)). It is `false` only when the
+operator set `HASHWICK_ALLOW_UNBOUND_SAMPLES=true` in a trusted dev environment; clients should
+still produce bound anchors because older/newer storefronts accept them.
+
+`kaspaSyntheticAnchors` is `true` only when the operator set
+`HASHWICK_ALLOW_SYNTHETIC_ANCHORS=true`, which accepts free-policy Kaspa creates without an
+on-chain anchor (`kaspa-free-*`). It exists so the local `dev:kaspa:indexer` loop stays
+frictionless; production storefronts report `false` or omit it. When both flags are present the
+synthetic override takes precedence for free listings.
 
 ### `GET /api/health`
 
@@ -136,17 +144,17 @@ Listing rows may include the optional additive boolean `anchorBound`:
 
 `anchorBound` is `true` only when the storefront verified that the listing's on-chain Kaspa anchor
 payload committed to this listing (`HWK1 || creatorIdPrefix || listingSha256`). It is `false` (and
-older indexers omit the field entirely) for BCH anchors, free-policy synthetic `kaspa-free-*`
-anchors, legacy Kaspa listings, and storefronts running the dev override. Buyers should treat
-missing/false as "legacy/unbound" and keep verifying random samples exactly as before; this is an
-indicator, not a new read-side requirement.
+older indexers omit the field entirely) for BCH anchors, legacy Kaspa listings created before the
+parity gate, free-policy `kaspa-free-*` synthetic anchors (dev override only), and storefronts
+running the unbound-samples dev override. Buyers should treat missing/false as "legacy/unbound" and
+keep verifying random samples exactly as before; this is an indicator, not a new read-side
+requirement.
 
 ### Kaspa listing anchors and `anchorBound`
 
-`POST /api/listings` accepts `{ signedListing, anchorTxId?, anchorTxHex? }`. On Kaspa fee/burn
-storefronts a **new** listing is anchored by an on-chain `anchorTxId`. For random-sampled listings
-(`signedListing.body.randomSampling` present) on a create, the storefront now requires the anchor
-transaction's transaction-level `payload` to bind the listing content:
+`POST /api/listings` accepts `{ signedListing, anchorTxId?, anchorTxHex? }`. On Kaspa storefronts a
+**new** listing is anchored by an on-chain `anchorTxId`, and the anchor transaction's
+transaction-level `payload` must bind the listing content:
 
 ```
 payload = "HWK1" (4 bytes, hex 48574b31)
@@ -156,16 +164,25 @@ payload = "HWK1" (4 bytes, hex 48574b31)
 
 Total payload length is 56 bytes (112 hex chars). Kaspa includes the payload in the Schnorr
 sighash, so the signature commits the seller to the listing before the accepting block hash (the
-sampling seed) exists. The anchor must still pay the storefront fee output exactly as before.
+sampling seed) exists.
 
+- Applies to **every create** — fee or free, sampled or not. A bare fee payment or a pasted plain
+  fee txid no longer satisfies the gate because it carries no content binding.
+- Fee policy: the anchor must also pay the storefront fee output. Free policy: the anchor has **no
+  fee output**; its only output (when the change clears the dust threshold) is the seller's own
+  change.
 - Applies to **creates only**. Revisions reuse the immutable rev-1 anchor and cannot change
-  `randomSampling`, so existing/legacy listings remain publishable and purchasable.
-- Free-policy synthetic anchors (`kaspa-free-*`) are unchanged; free releases cannot enable
-  `randomSampling`.
+  `randomSampling`, so existing/legacy listings remain publishable and purchasable (grandfathered).
 - BCH anchors (`OP_RETURN · HWK1`) are unchanged.
 - On failure the storefront returns `400` with `code: "ANCHOR_NOT_BOUND"` and a message telling
-  the seller to update/re-publish. Operators can set `HASHWICK_ALLOW_UNBOUND_SAMPLES=true` (and
-  `/api/indexer-info` then reports `kaspaAnchorBinding: false`) only for trusted development.
+  the seller to update/re-publish. A free-policy create without a txid returns the same family of
+  error unless the synthetic override is enabled.
+- Dev overrides, both off by default and unsuitable for production:
+  - `HASHWICK_ALLOW_UNBOUND_SAMPLES=true` skips the whole payload check
+    (`/api/indexer-info` then reports `kaspaAnchorBinding: false`).
+  - `HASHWICK_ALLOW_SYNTHETIC_ANCHORS=true` accepts free-policy creates without a txid and assigns
+    a synthetic `kaspa-free-*` id (`/api/indexer-info` then reports `kaspaSyntheticAnchors: true`).
+    The bundled `dev:kaspa:indexer` script sets this to keep local publishing frictionless.
 
 ### `GET /api/creators/:creatorId/profile`
 
@@ -402,7 +419,7 @@ Error responses keep the human-readable `error` string and add a stable `code` w
 | --- | --- | --- |
 | `400` | `INVALID_JSON` | Request body was not valid JSON. |
 | `400` | `INVALID_QUERY` | Invalid `limit`, `offset`, or `sort`. |
-| `400` | `ANCHOR_NOT_BOUND` | New random-sampled Kaspa listing anchor payload does not commit to the listing (or cannot be verified). |
+| `400` | `ANCHOR_NOT_BOUND` | A new Kaspa listing's anchor payload does not commit to the listing, cannot be verified, or (free policy) no anchor txid was supplied. |
 | `404` | `NOT_FOUND` | Unknown route. |
 | `404` | `LISTING_NOT_FOUND` | Listing does not exist or is not publicly visible. |
 | `404` | `REQUEST_NOT_FOUND` | Purchase request does not exist. |

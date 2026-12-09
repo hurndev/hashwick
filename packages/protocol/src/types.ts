@@ -474,10 +474,16 @@ export interface IndexerInfo {
   /** Optional storefront moderator ML-KEM-768 pubkey for opt-in private dispute inspection. */
   moderatorKemPubkeyHex?: string | null;
   /**
-   * True when new Kaspa listings with `randomSampling` must anchor content via an HWK1 tx payload.
-   * False only when a storefront operator enabled the dev override.
+   * True when new Kaspa listings must anchor content via an HWK1 tx payload (fee or free,
+   * sampled or not). False only when a storefront operator enabled the dev override.
    */
   kaspaAnchorBinding?: boolean;
+  /**
+   * True only when a storefront operator enabled `HASHWICK_ALLOW_SYNTHETIC_ANCHORS`, which accepts
+   * free Kaspa listings without an on-chain anchor (`kaspa-free-*`). Clients use this to keep the
+   * frictionless dev flow; production storefronts omit it or report `false`.
+   */
+  kaspaSyntheticAnchors?: boolean;
   /** Storefront API major version (v1 indexers advertise `1`). */
   apiVersion?: number;
   /** Wire/protocol version (v1.2 indexers advertise `'1.2'`). */

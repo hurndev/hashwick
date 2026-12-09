@@ -137,10 +137,15 @@ export interface IndexerServerOptions {
     anchorTxId: string,
   ) => Promise<{ blockHash: string; blockHeight: number; confirmations: number } | null>;
   /**
-   * Dev/test escape hatch: when true, new Kaspa listings that enable `randomSampling` are accepted
-   * even if their anchor transaction payload does not bind the listing content. Default false.
+   * Dev/test escape hatch: when true, new Kaspa listings are accepted even if their anchor
+   * transaction payload does not bind the listing content. Default false.
    */
   allowUnboundKaspaSamples?: boolean;
+  /**
+   * Dev/test escape hatch: when true, new free-policy Kaspa listings without an anchor transaction
+   * are accepted and assigned a synthetic `kaspa-free-*` id (no on-chain anchor). Default false.
+   */
+  allowSyntheticKaspaAnchors?: boolean;
 }
 
 export interface RunningIndexer {
@@ -869,8 +874,10 @@ export async function startIndexerServer(
     salesCutPercent: 0,
     approvalRequired: opts.approvalRequired,
     nonRefundableIfModerated: true,
-    /** When false, a dev override accepts sampled Kaspa listings whose anchor payload is unbound. */
+    /** When false, a dev override accepts Kaspa listings whose anchor payload is unbound. */
     kaspaAnchorBinding: !opts.allowUnboundKaspaSamples,
+    /** When true, the dev override accepts free Kaspa listings with a synthetic (on-chain-less) anchor. */
+    kaspaSyntheticAnchors: opts.allowSyntheticKaspaAnchors === true,
     maxUploadBytes,
     moderatorKemPubkeyHex: moderatorKem?.encaps_key_hex ?? null,
     apiVersion: 1,
@@ -2200,19 +2207,6 @@ export async function startIndexerServer(
             typeof body.anchorTxId === 'string' ? body.anchorTxId.trim().toLowerCase() : '';
           const hasSuppliedTxId = /^[0-9a-f]{64}$/.test(suppliedAnchorTxId);
 
-          if (opts.policy === 'fee' && !hasSuppliedTxId) {
-            sendJson(res, 400, {
-              error: 'Kaspa fee listings require a valid 64-char hex anchorTxId',
-            });
-            return;
-          }
-          if (!hasSuppliedTxId && opts.policy !== 'free') {
-            sendJson(res, 400, {
-              error: 'anchorTxId must be a 64-char hex Kaspa transaction id',
-            });
-            return;
-          }
-
           if (hasSuppliedTxId) {
             txid = suppliedAnchorTxId;
             let anchorPayloadHex: string | null = null;
@@ -2272,12 +2266,12 @@ export async function startIndexerServer(
               return;
             }
 
-            // New random-sampled Kaspa listings must bind their content to the anchor transaction.
-            // Kaspa's tx-level payload is covered by the Schnorr sighash, so a signed anchor commits
-            // the seller to `creatorIdPrefix || listingSha256` before the accepting block hash exists.
-            // Revisions reuse the rev-1 anchor and cannot change randomSampling, so only gate creates.
-            const requiresBoundAnchor =
-              !existing && Boolean(signedListing.body.randomSampling);
+            // Every new Kaspa listing (fee or free, sampled or not) must bind its content to the
+            // anchor transaction. Kaspa's tx-level payload is covered by the Schnorr sighash, so a
+            // signed anchor commits the seller to `creatorIdPrefix || listingSha256` before the
+            // accepting block hash exists. Revisions reuse the rev-1 anchor and cannot change
+            // `randomSampling`, so only gate creates.
+            const requiresBoundAnchor = !existing;
             if (requiresBoundAnchor && !opts.allowUnboundKaspaSamples) {
               if (!opts.kaspaClient) {
                 sendJson(res, 400, {
@@ -2298,17 +2292,30 @@ export async function startIndexerServer(
               ) {
                 sendJson(res, 400, {
                   error:
-                    'This Kaspa listing enables random sampling, so its anchor transaction must commit to the listing in an HWK1 payload. Update your client and re-publish, or ask the storefront operator to enable HASHWICK_ALLOW_UNBOUND_SAMPLES for a trusted dev environment.',
+                    'This Kaspa listing anchor transaction must commit to the listing in an HWK1 payload. Update your client and re-publish, or ask the storefront operator to enable HASHWICK_ALLOW_UNBOUND_SAMPLES for a trusted dev environment.',
                   code: 'ANCHOR_NOT_BOUND',
                 });
                 return;
               }
               anchorBound = true;
             }
-          } else {
-            // Free Kaspa listings are anchored by their creator's ML-DSA-65 signature.
-            // Derive a deterministic synthetic anchor id so revisions stay stable.
+          } else if (existing) {
+            // Revisions keep using the immutable rev-1 anchor; grandfather them without re-gating.
+            txid = existing.anchorTxId;
+          } else if (opts.policy === 'free' && opts.allowSyntheticKaspaAnchors) {
+            // Dev override: free Kaspa listings are anchored only by the creator's ML-DSA-65
+            // signature. Derive a deterministic synthetic anchor id so retries stay stable.
             txid = `kaspa-free-${listingSha256.slice(0, 32)}`;
+          } else {
+            // Every new Kaspa listing needs an on-chain anchor transaction (fee or free).
+            sendJson(res, 400, {
+              error:
+                opts.policy === 'free'
+                  ? 'Free Kaspa listings still require an on-chain HWK1 anchor transaction. Publish with a client that binds the listing to a Kaspa anchor, or ask the storefront operator to enable HASHWICK_ALLOW_SYNTHETIC_ANCHORS for a trusted dev environment.'
+                  : 'Kaspa listings require a valid 64-char hex anchorTxId',
+              code: 'ANCHOR_NOT_BOUND',
+            });
+            return;
           }
         } else {
           let resolvedAnchorTxHex = typeof anchorTxHex === 'string' ? anchorTxHex.trim() : '';
