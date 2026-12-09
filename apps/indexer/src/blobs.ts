@@ -85,9 +85,19 @@ export class BlobStore {
         }
         hasher.update(chunk);
         if (!output.write(chunk)) {
+          // Wait for backpressure to clear. Remove the error listener on drain so repeated
+          // backpressure waits never accumulate listeners on the same write stream.
           await new Promise<void>((resolve, reject) => {
-            output.once('drain', resolve);
-            output.once('error', reject);
+            const onDrain = () => {
+              output.off('error', onError);
+              resolve();
+            };
+            const onError = (err: Error) => {
+              output.off('drain', onDrain);
+              reject(err);
+            };
+            output.once('drain', onDrain);
+            output.once('error', onError);
           });
         }
       }

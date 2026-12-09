@@ -960,7 +960,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
               setWorkingLabel(
                 storefrontFeeSompi > 0
                   ? `One wallet approval: send ${plan.fundAmountSompi} sompi to your derived anchor address ${plan.anchorAddress} (${storefrontFeeSompi} sompi fee + relay fee). Hashwick never holds the key or the funds.`
-                  : `One wallet approval: send ${plan.fundAmountSompi} sompi to your derived anchor address ${plan.anchorAddress}. This only covers the network relay fee; the dust-threshold change returns to your own derived address, and Hashwick never holds the key or the funds.`,
+                  : `One wallet approval: send ${plan.fundAmountSompi} sompi to your derived anchor address ${plan.anchorAddress}. Only the network relay fee is spent; the 2 KAS change is Kaspa's storage-mass-safe minimum, parks at your own derived address, and stays yours to reclaim. Hashwick never holds the key or the funds.`,
               );
               const controller = new AbortController();
               kaspaAnchorAbortRef.current = controller;

@@ -161,8 +161,10 @@ sampling seed) exists.
   fee txid does not satisfy the gate because it carries no content binding. This requirement is
   unconditional; there are no operator overrides.
 - Fee policy: the anchor must also pay the storefront fee output. Free policy: the anchor has **no
-  fee output**; its only output (when the change clears the dust threshold) is the seller's own
-  change.
+  fee output**; its only output is the seller's own change, sized at Kaspa's storage-mass-free
+  minimum (2 KAS) so the anchor and the wallet's funding payment stay compute-mass-only. Kaspa
+  charges storage mass on small outputs, and a dust-sized change makes wallets reject the funding
+  transaction ("Storage mass exceeds maximum"); the parked change stays the seller's to reclaim.
 - Applies to **creates only**. Revisions reuse the immutable rev-1 anchor and cannot change
   `randomSampling`, so existing/legacy listings remain publishable and purchasable (grandfathered).
 - BCH anchors (`OP_RETURN · HWK1`) are unchanged.

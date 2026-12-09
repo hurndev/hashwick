@@ -5,7 +5,7 @@
 
 import {
   KASPA_DEFAULT_FEE_SOMPI,
-  KASPA_DUST_THRESHOLD_SOMPI,
+  KASPA_STORAGE_MASS_FREE_SOMPI,
   buildKaspaAnchorTx,
   deriveKaspaAnchorKeypair,
   kaspaTxToRestModel,
@@ -22,6 +22,12 @@ import {
 
 /** Small unavoidable buffer so wallet-side amount rounding can never underfund the anchor. */
 export const KASPA_ANCHOR_FUNDING_BUFFER_SOMPI = 10_000n;
+/**
+ * Compute-only mass of the standard zero-fee A′ anchor (one P2PK input, storage-mass-free
+ * change output, HWK1 payload). Measured against the node mass estimator on testnet-10 and
+ * mainnet; re-measure whenever the anchor transaction shape changes.
+ */
+export const KASPA_ANCHOR_COMPUTE_MASS = 1_680;
 export const KASPA_ANCHOR_POLL_INTERVAL_MS = 2_000;
 export const KASPA_ANCHOR_POLL_TIMEOUT_MS = 120_000;
 export const KASPA_ANCHOR_MAX_BROADCAST_ATTEMPTS = 3;
@@ -103,39 +109,36 @@ export async function planKaspaAnchorFunding(params: {
   );
   const storefrontFee = BigInt(params.storefrontFeeSompi);
   // A zero-fee anchor has no storefront fee output, so the change output is the transaction's only
-  // output. The normal 10k-sompi buffer is below Kaspa's dust threshold and would be dropped, so
-  // fund a full dust threshold instead: the change output survives and parks back at the seller's
-  // own derived address (not spent). With a real storefront fee the fee output already guarantees
-  // an output, so the small rounding buffer remains sufficient.
+  // output. Kaspa charges storage mass on small outputs, and a dust-sized change would push the
+  // wallet's funding transaction over the maximum transaction mass ("Storage mass exceeds
+  // maximum"). Fund a full storage-mass-free value (2 KAS) instead: the change output carries zero
+  // storage mass, survives on-chain, and parks back at the seller's own derived address (not
+  // spent). With a real storefront fee the fee output already guarantees an output, so the small
+  // rounding buffer remains sufficient.
   const fundingBuffer =
-    storefrontFee === 0n ? KASPA_DUST_THRESHOLD_SOMPI : KASPA_ANCHOR_FUNDING_BUFFER_SOMPI;
+    storefrontFee === 0n ? KASPA_STORAGE_MASS_FREE_SOMPI : KASPA_ANCHOR_FUNDING_BUFFER_SOMPI;
   let relayFee = KASPA_DEFAULT_FEE_SOMPI;
 
-  // Build a placeholder-funded draft to estimate the real relay fee from its mass.
-  try {
-    const draft = buildKaspaAnchorTx({
-      utxos: [
-        {
-          outpoint: { transactionId: '00'.repeat(32), index: 0 },
-          utxoEntry: {
-            amount: storefrontFee + relayFee + fundingBuffer,
-            scriptPublicKey: `20${key.publicKeyHex}ac`,
-          },
-        },
-      ],
-      privateKeyHex: key.privateKeyHex,
-      feeAddress: params.feeAddress,
-      storefrontFeeSompi: storefrontFee,
-      anchor: params.anchor,
-      changeAddress: key.address,
-      feeSompi: relayFee,
-    });
-    const estimate = await fetchKaspaFeeEstimateLive(kaspaTxToRestModel(draft.transaction));
-    if (typeof estimate.feeSompi === 'number' && estimate.feeSompi > 0) {
-      relayFee = BigInt(Math.ceil(estimate.feeSompi));
+  // Estimate the relay fee from the live feerate and the anchor's known mass. A draft transaction
+  // cannot be run through the node's mass estimator: its placeholder outpoint does not exist
+  // on-chain, so the estimator rejects drafts and the old draft-based estimate silently fell back
+  // to the default every time. The zero-fee anchor's shape is fixed and its storage-mass-free
+  // change keeps the mass compute-only, so its fee scales deterministically with the feerate.
+  // Fee-policy anchors are dominated by the storefront fee output's storage mass, which scales
+  // with the operator's fee size, so they keep the conservative default; free policy is the
+  // recommended Kaspa storefront mode.
+  if (storefrontFee === 0n) {
+    try {
+      const { feerate } = await fetchKaspaFeeEstimateLive();
+      if (Number.isFinite(feerate) && feerate > 0) {
+        const estimated = BigInt(
+          Math.ceil(KASPA_ANCHOR_COMPUTE_MASS * feerate * 1.25),
+        );
+        if (estimated > relayFee) relayFee = estimated;
+      }
+    } catch {
+      // Keep the conservative default relay fee when the estimator is unavailable.
     }
-  } catch {
-    // Keep the conservative default relay fee when the estimator is unavailable.
   }
 
   const fundAmount = storefrontFee + relayFee + fundingBuffer;

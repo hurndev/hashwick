@@ -648,6 +648,17 @@ export const SIG_HASH_ANYONECANPAY = 0x80;
 
 export const KASPA_DEFAULT_FEE_SOMPI = 5_000n;
 export const KASPA_DUST_THRESHOLD_SOMPI = 100_000n;
+/**
+ * Minimum output value that carries zero Kaspa storage mass (2 KAS). Kaspa charges storage mass
+ * hyperbolically on small outputs, and near the 10M-maximum transaction mass an output below this
+ * value makes wallets reject the transaction outright ("Storage mass exceeds maximum"). Verified
+ * empirically against api-tn10.kaspa.org and api.kaspa.org: at exactly 200,000,000 sompi the
+ * storage-mass component is 0 on both networks (compute-only mass 1,680 for a 1-input anchor).
+ * A′ zero-fee anchors size their change output with this value so the anchor and the wallet's
+ * funding payment both stay compute-mass-only; the change parks at the seller's own derived
+ * address and remains theirs to reclaim.
+ */
+export const KASPA_STORAGE_MASS_FREE_SOMPI = 200_000_000n;
 
 /** `HWK1` magic prefix used by Hashwick listing anchors. */
 export const KASPA_ANCHOR_MAGIC_BYTES: Uint8Array = Uint8Array.of(0x48, 0x57, 0x4b, 0x31);
