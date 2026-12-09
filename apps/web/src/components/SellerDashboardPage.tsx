@@ -91,6 +91,10 @@ interface SellerDashboardPageProps {
   network?: HashwickNetwork;
   requests: LivePurchaseRequest[];
   listingRows: RemoteSignedListingRow[];
+  /** True until the first successful storefront request-list fetch; sales KPIs show a placeholder. */
+  salesLoading?: boolean;
+  /** True while the app-level storefront refresh is in flight (drives the header spinner). */
+  storefrontRefreshing?: boolean;
   onOpenListing: (listingId: string) => void;
   onEditListing: (listingId: string) => void;
   onOpenWalletConnect?: () => void;
@@ -109,6 +113,8 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
   network = 'chipnet',
   requests,
   listingRows,
+  salesLoading = false,
+  storefrontRefreshing = false,
   onOpenListing,
   onEditListing,
   onOpenWalletConnect,
@@ -839,7 +845,9 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
             aria-label="Refresh seller dashboard"
             title="Refresh"
           >
-            <RefreshCw className={`h-4 w-4 ${refreshing ? 'animate-spin' : ''}`} />
+            <RefreshCw
+              className={`h-4 w-4 ${refreshing || storefrontRefreshing ? 'animate-spin' : ''}`}
+            />
           </button>
           <button
             onClick={handleAddListingClick}
@@ -877,7 +885,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
       )}
 
       {(browserVault || walletStatus) && (
-        <SellerSalesSummary aggregate={salesAggregate} ticker={ticker} />
+        <SellerSalesSummary aggregate={salesAggregate} ticker={ticker} loading={salesLoading} />
       )}
 
       <SellerVaultCard
@@ -1309,7 +1317,9 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                           ? `${stats.copies} ${
                               stats.copies === 1 ? 'copy' : 'copies'
                             } · ${formatSatsAmount(stats.earnedSats, ticker)}`
-                          : 'No sales yet'}
+                          : salesLoading
+                            ? 'Checking sales…'
+                            : 'No sales yet'}
                       </span>
                       {stats && stats.pending > 0 && (
                         <span className="inline-flex items-center gap-1 rounded-full bg-[var(--hw-warning-soft)] px-2.5 py-0.5 font-mono-code text-xs font-semibold text-[var(--hw-warning)]">

@@ -360,4 +360,28 @@ describe('SellerDashboardPage sales tracking', () => {
     ).toBeInTheDocument();
     expect(screen.queryByText(/0\.000170 BCH/)).not.toBeInTheDocument();
   });
+
+  it('shows placeholders instead of misleading zeros while the storefront list is loading', () => {
+    render(
+      <SellerDashboardPage
+        walletStatus={null}
+        chain="bch"
+        network="chipnet"
+        requests={[]}
+        listingRows={listingRows}
+        salesLoading
+        onOpenListing={vi.fn()}
+        onEditListing={vi.fn()}
+        onOpenPublish={vi.fn()}
+        onRefresh={vi.fn(async () => undefined)}
+        onBack={vi.fn()}
+      />,
+    );
+
+    const overview = screen.getByLabelText('Sales overview');
+    expect(within(overview).getAllByText('—')).toHaveLength(3);
+    expect(within(overview).queryByText('0')).not.toBeInTheDocument();
+    expect(screen.getAllByText('Checking sales…').length).toBeGreaterThan(0);
+    expect(screen.queryByText('No sales yet')).not.toBeInTheDocument();
+  });
 });

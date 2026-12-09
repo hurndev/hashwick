@@ -221,6 +221,8 @@ export const App: React.FC = () => {
   const [liveRequests, setLiveRequests] = useState<LivePurchaseRequest[]>([]);
   // True when the last request-list fetch failed; liveRequests then holds last known data.
   const [requestsStale, setRequestsStale] = useState(false);
+  // True until the first successful request-list fetch — until then, "0 sales" would be a lie.
+  const [requestsLoaded, setRequestsLoaded] = useState(false);
   const [initialLoading, setInitialLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [liveError, setLiveError] = useState<string | null>(null);
@@ -323,6 +325,7 @@ export const App: React.FC = () => {
       // data and flag it, so a transient outage cannot masquerade as zero sales.
       if (requestsResult.ok) {
         setRequestsStale(false);
+        setRequestsLoaded(true);
         setLiveRequests((current) =>
           JSON.stringify(current) === JSON.stringify(requestsResult.requests)
             ? current
@@ -796,6 +799,8 @@ export const App: React.FC = () => {
             network={activeNetwork}
             requests={liveRequests}
             listingRows={mergedSellerListingRows}
+            salesLoading={!requestsLoaded}
+            storefrontRefreshing={refreshing}
             onOpenListing={(listingId) => navigate({ page: 'listing', listingId })}
             onEditListing={(listingId) => navigate({ page: 'edit-listing', listingId })}
             onOpenWalletConnect={() => setWalletModalOpen(true)}

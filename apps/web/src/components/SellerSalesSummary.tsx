@@ -5,6 +5,11 @@ import { formatSatsAmount, type SellerSalesAggregate } from '../lib/sellerSales'
 interface SellerSalesSummaryProps {
   aggregate: SellerSalesAggregate;
   ticker: string;
+  /**
+   * True while the first storefront fetch has not completed. KPIs then show a placeholder
+   * instead of zeros, so a slow or unreachable storefront can never read as "no sales".
+   */
+  loading?: boolean;
 }
 
 interface KpiCardProps {
@@ -31,29 +36,40 @@ const KpiCard: React.FC<KpiCardProps> = ({ label, value, icon, valueClassName })
 );
 
 /** Seller sales KPI strip: copies sold, earned, and pending. */
-export const SellerSalesSummary: React.FC<SellerSalesSummaryProps> = ({ aggregate, ticker }) => {
+export const SellerSalesSummary: React.FC<SellerSalesSummaryProps> = ({
+  aggregate,
+  ticker,
+  loading = false,
+}) => {
   const { totals } = aggregate;
+  const placeholder = '—';
+  const placeholderClass = 'text-[var(--hw-ink-muted)]';
 
   return (
     <section aria-label="Sales overview">
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
         <KpiCard
           label="Sales"
-          value={String(totals.copies)}
+          value={loading ? placeholder : String(totals.copies)}
           icon={<ReceiptText className="h-4 w-4 text-[var(--hw-verified)]" />}
+          valueClassName={loading ? placeholderClass : undefined}
         />
         <KpiCard
           label="Earned"
-          value={formatSatsAmount(totals.earnedSats, ticker)}
+          value={loading ? placeholder : formatSatsAmount(totals.earnedSats, ticker)}
           icon={<Coins className="h-4 w-4 text-[var(--hw-verified)]" />}
-          valueClassName="text-[var(--hw-ink)]"
+          valueClassName={loading ? placeholderClass : 'text-[var(--hw-ink)]'}
         />
         <KpiCard
           label="Pending Orders"
-          value={String(totals.pending)}
+          value={loading ? placeholder : String(totals.pending)}
           icon={<Clock className="h-4 w-4 text-[var(--hw-warning)]" />}
           valueClassName={
-            totals.pending > 0 ? 'text-[var(--hw-warning)]' : 'text-[var(--hw-ink-muted)]'
+            loading
+              ? placeholderClass
+              : totals.pending > 0
+                ? 'text-[var(--hw-warning)]'
+                : 'text-[var(--hw-ink-muted)]'
           }
         />
       </div>
