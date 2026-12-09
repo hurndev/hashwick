@@ -2083,6 +2083,15 @@ function persistClaimedSession(
 }
 
 /** Claim a funded Kaspa HashLockEscrow in-browser (confirmed UTXO only). */
+/**
+ * Bounded wait for a freshly funded Kaspa escrow UTXO. The buyer funds the escrow moments before
+ * the claim attempt runs, and the public Kaspa explorer can lag the accepting node by several
+ * seconds — an empty UTXO list right after funding means "not indexed yet", not "already
+ * claimed or refunded". Only after this window passes is the spent/absent diagnosis likely.
+ */
+const KASPA_ESCROW_UTXO_WAIT_MS = 12_000;
+const KASPA_ESCROW_UTXO_POLL_MS = 4_000;
+
 async function claimKaspaRequestFromBrowserVault(
   vault: SellerVault,
   request: LivePurchaseRequest,
@@ -2146,23 +2155,30 @@ async function claimKaspaRequestFromBrowserVault(
     network: kaspaNetwork,
   });
 
-  const utxoRes = await fetch(
-    `${INDEXER_URL}/api/chain/utxos?address=${encodeURIComponent(derivedEscrow.escrowAddress)}`,
-  );
-  if (!utxoRes.ok) {
-    throw new Error(`Failed to fetch Kaspa escrow UTXOs (${utxoRes.status})`);
-  }
-  const { utxos } = (await utxoRes.json()) as {
-    utxos: Array<{
-      txid: string;
-      vout: number;
-      satoshis: number;
-      blockDaaScore?: number;
-      scriptPublicKeyHex?: string;
-    }>;
-  };
-  if (utxos.length === 0) {
-    throw new Error('No spendable UTXO found at escrow address (already claimed or refunded).');
+  let utxos: Array<{
+    txid: string;
+    vout: number;
+    satoshis: number;
+    blockDaaScore?: number;
+    scriptPublicKeyHex?: string;
+  }> = [];
+  const utxoDeadlineMs = Date.now() + KASPA_ESCROW_UTXO_WAIT_MS;
+  for (;;) {
+    const utxoRes = await fetch(
+      `${INDEXER_URL}/api/chain/utxos?address=${encodeURIComponent(derivedEscrow.escrowAddress)}`,
+    );
+    if (!utxoRes.ok) {
+      throw new Error(`Failed to fetch Kaspa escrow UTXOs (${utxoRes.status})`);
+    }
+    const body = (await utxoRes.json()) as { utxos: typeof utxos };
+    utxos = body.utxos;
+    if (utxos.length > 0) break;
+    if (Date.now() >= utxoDeadlineMs) {
+      throw new Error(
+        'No spendable UTXO found at escrow address; it may have already been claimed or refunded.',
+      );
+    }
+    await new Promise<void>((resolve) => setTimeout(resolve, KASPA_ESCROW_UTXO_POLL_MS));
   }
   const confirmed = utxos.filter(
     (utxo) =>
