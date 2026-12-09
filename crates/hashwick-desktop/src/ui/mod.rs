@@ -229,12 +229,22 @@ impl SwapCockpit {
     }
 }
 
+/// Freshly decrypted files staged in a temp directory, waiting for the save prompt.
+#[derive(Debug, Clone)]
+pub(crate) struct PendingStagedDownload {
+    pub request_id: Option<String>,
+    pub listing_id: String,
+    pub outputs: Vec<DecryptedOutput>,
+    pub staging_dir: PathBuf,
+}
+
 pub(crate) struct UiState {
     pub connection: Option<Connection>,
     pub catalog: CatalogUi,
     pub snapshot: VaultSnapshot,
     pub snapshot_dirty: bool,
     pub selected_swap: Option<SwapCockpit>,
+    pub pending_staged: Option<PendingStagedDownload>,
     pub next_job: u64,
     pub jobs: BTreeMap<u64, String>,
     pub status: (StatusKind, String),
@@ -248,6 +258,7 @@ impl UiState {
             snapshot,
             snapshot_dirty: false,
             selected_swap: None,
+            pending_staged: None,
             next_job: 0,
             jobs: BTreeMap::new(),
             status: (StatusKind::Normal, String::new()),
@@ -924,8 +935,7 @@ impl Shell {
     }
 
     /// Poll/advance one swap (worker job; never blocks the UI thread).
-    pub(crate) fn request_sync(&self, request_id: &str) {
-        let storefront = {
+    pub(crate) fn request_sync(&self, request_id: &str) {        let storefront = {
             let mut state = self.state.borrow_mut();
             let Some(cockpit) = state.selected_swap.as_mut() else {
                 return;
@@ -942,6 +952,110 @@ impl Shell {
             worker::sync_swap_job(job, vault, &storefront, &request_id);
         });
         self.rebuild_swap_inspector();
+    }
+
+    /// Ask where to save freshly decrypted files: a native Save prompt for one file
+    /// (pre-filled with the real filename), or a folder prompt for multi-file listings.
+    pub(crate) fn prompt_save_staged_download(&self) {
+        let pending = {
+            let mut state = self.state.borrow_mut();
+            state.pending_staged.take()
+        };
+        let Some(pending) = pending else {
+            return;
+        };
+        let initial_folder = model::default_download_dir(&pending.listing_id)
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .map(gio::File::for_path);
+
+        if pending.outputs.len() == 1 {
+            let filename = pending.outputs[0].filename.clone();
+            let dialog = gtk4::FileDialog::new();
+            dialog.set_title("Save File");
+            dialog.set_initial_name(Some(&filename));
+            if let Some(folder) = initial_folder.as_ref() {
+                dialog.set_initial_folder(Some(folder));
+            }
+            let shell = self.clone();
+            glib::MainContext::default().spawn_local(async move {
+                match dialog.save_future(Some(&shell.w.window)).await {
+                    Ok(file) => {
+                        let Some(path) = file.path() else {
+                            shell.cancel_staged_download(pending.staging_dir);
+                            return;
+                        };
+                        shell.set_status(
+                            StatusKind::Normal,
+                            format!("Saving {}...", path.display()),
+                        );
+                        shell.dispatch(
+                            format!("Save {filename}"),
+                            move |job, _vault| {
+                                worker::finalize_download_job(
+                                    job,
+                                    pending.request_id,
+                                    pending.listing_id,
+                                    pending.outputs,
+                                    worker::SaveTarget::SingleFile(path),
+                                    pending.staging_dir,
+                                );
+                            },
+                        );
+                    }
+                    Err(_cancelled) => {
+                        shell.cancel_staged_download(pending.staging_dir);
+                    }
+                }
+            });
+            return;
+        }
+
+        let count = pending.outputs.len();
+        let dialog = gtk4::FileDialog::new();
+        dialog.set_title("Choose a Folder");
+        if let Some(folder) = initial_folder.as_ref() {
+            dialog.set_initial_folder(Some(folder));
+        }
+        let shell = self.clone();
+        glib::MainContext::default().spawn_local(async move {
+            match dialog.select_folder_future(Some(&shell.w.window)).await {
+                Ok(folder) => {
+                    let Some(path) = folder.path() else {
+                        shell.cancel_staged_download(pending.staging_dir);
+                        return;
+                    };
+                    shell.set_status(
+                        StatusKind::Normal,
+                        format!("Saving {count} files into {}...", path.display()),
+                    );
+                    shell.dispatch(
+                        format!("Save {count} files"),
+                        move |job, _vault| {
+                            worker::finalize_download_job(
+                                job,
+                                pending.request_id,
+                                pending.listing_id,
+                                pending.outputs,
+                                worker::SaveTarget::Directory(path),
+                                pending.staging_dir,
+                            );
+                        },
+                    );
+                }
+                Err(_cancelled) => {
+                    shell.cancel_staged_download(pending.staging_dir);
+                }
+            }
+        });
+    }
+
+    /// Drop a staged download when the save prompt is dismissed without a destination.
+    fn cancel_staged_download(&self, staging_dir: PathBuf) {
+        self.set_status(StatusKind::Normal, "Download cancelled; nothing was saved.");
+        self.dispatch("Discard staged download".to_string(), move |job, _vault| {
+            worker::cleanup_staging_job(job, staging_dir);
+        });
     }
 
     pub(crate) fn import_swap_file(&self, path: PathBuf) {
@@ -1375,12 +1489,33 @@ fn handle_event(shell: &Shell, event: WorkerEvent, flags: &mut RebuildFlags) {
             request_id,
             listing_id,
             outputs,
+            staging_dir,
         } => {
             let count = outputs.len();
-            let where_to = outputs
+            {
+                let mut state = shell.state.borrow_mut();
+                state.pending_staged = Some(PendingStagedDownload {
+                    request_id,
+                    listing_id,
+                    outputs,
+                    staging_dir,
+                });
+            }
+            shell.set_status(
+                StatusKind::Normal,
+                format!("Decrypted {count} file(s); choose where to save..."),
+            );
+            shell.prompt_save_staged_download();
+        }
+        WorkerEvent::FilesSaved {
+            request_id,
+            listing_id,
+            outputs,
+        } => {
+            let count = outputs.len();
+            let first_path = outputs
                 .first()
-                .and_then(|output| output.path.parent())
-                .map(|parent| parent.to_string_lossy().to_string())
+                .map(|output| output.path.display().to_string())
                 .unwrap_or_default();
             {
                 let mut state = shell.state.borrow_mut();
@@ -1393,10 +1528,12 @@ fn handle_event(shell: &Shell, event: WorkerEvent, flags: &mut RebuildFlags) {
                 }
             }
             flags.swap_inspector = true;
-            shell.set_status(
-                StatusKind::Ok,
-                format!("Wrote {count} verified file(s) for {listing_id} into {where_to}"),
-            );
+            let message = if count == 1 {
+                format!("Saved {first_path} (SHA-256 verified)")
+            } else {
+                format!("Saved {count} verified file(s) for listing {listing_id}")
+            };
+            shell.set_status(StatusKind::Ok, message);
         }
         WorkerEvent::RefundCompleted {
             result,

@@ -585,10 +585,15 @@ impl Shell {
                 .unwrap_or_default();
             let download_id = body.listing_id.clone();
             download_button.connect_clicked(move |_| {
-                download_shell.pick_free_download_dir(
-                    &download_storefront,
-                    &download_id,
+                let storefront = download_storefront.clone();
+                let listing_id = download_id.clone();
+                download_shell.set_status(
+                    StatusKind::Normal,
+                    format!("Downloading free release {listing_id}..."),
                 );
+                download_shell.dispatch(format!("Download {listing_id}"), move |job, _vault| {
+                    worker::download_free(job, &storefront, &listing_id);
+                });
             });
             purchase.append(&download_button);
             return;
@@ -800,50 +805,6 @@ impl Shell {
         self.rebuild_catalog_inspector();
         gtk4::glib::idle_add_local_once(move || {
             adjustment.set_value(restore);
-        });
-    }
-
-    /// Native folder picker + free-release download worker.
-    pub(crate) fn pick_free_download_dir(&self, storefront: &str, listing_id: &str) {
-        if storefront.is_empty() {
-            self.set_status(
-                StatusKind::Warn,
-                "Connect to the listing's storefront before downloading",
-            );
-            return;
-        }
-        let dialog = gtk4::FileDialog::new();
-        dialog.set_title("Download & Verify Free Release...");
-        let shell = self.clone();
-        let initial = model::default_download_dir(listing_id);
-        if let Some(parent) = initial.parent().filter(|p| !p.as_os_str().is_empty()) {
-            let folder = gtk4::gio::File::for_path(parent);
-            dialog.set_initial_folder(Some(&folder));
-        }
-        let storefront = storefront.to_string();
-        let listing_id = listing_id.to_string();
-        gtk4::glib::MainContext::default().spawn_local(async move {
-            match dialog.select_folder_future(Some(&shell.w.window)).await {
-                Ok(folder) => {
-                    if let Some(path) = folder.path() {
-                        shell.set_status(
-                            StatusKind::Normal,
-                            format!(
-                                "Downloading free release {listing_id} into {}...",
-                                path.display()
-                            ),
-                        );
-                        let out_dir = path;
-                        shell.dispatch(
-                            format!("Download {listing_id}"),
-                            move |job, _vault| {
-                                worker::download_free(job, &storefront, &listing_id, out_dir);
-                            },
-                        );
-                    }
-                }
-                Err(_cancelled) => {}
-            }
         });
     }
 }

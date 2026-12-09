@@ -47,6 +47,14 @@ pub enum WorkerEvent {
         request_id: Option<String>,
         listing_id: String,
         outputs: Vec<DecryptedOutput>,
+        /// Temporary directory holding the freshly decrypted file(s) until the user picks a
+        /// save destination; cleaned up after the move or when the save prompt is cancelled.
+        staging_dir: PathBuf,
+    },
+    FilesSaved {
+        request_id: Option<String>,
+        listing_id: String,
+        outputs: Vec<DecryptedOutput>,
     },
     RefundCompleted {
         result: RefundExecutionResult,
@@ -329,7 +337,7 @@ pub fn verify_random_samples_job(job: &JobContext, raw_url: &str, listing_id: &s
 // Download / purchase / swap lifecycle
 // ---------------------------------------------------------------------------------------------
 
-pub fn download_free(job: &JobContext, raw_url: &str, listing_id: &str, out_dir: PathBuf) {
+pub fn download_free(job: &JobContext, raw_url: &str, listing_id: &str) {
     let client = match StorefrontClient::new(raw_url) {
         Ok(client) => client,
         Err(error) => return report(job, "Download", error),
@@ -348,13 +356,18 @@ pub fn download_free(job: &JobContext, raw_url: &str, listing_id: &str, out_dir:
             )),
         );
     }
-    match download_and_decrypt_listing(&client, &verified, None, &out_dir) {
+    let staging_dir = staging_dir_for(listing_id);
+    match download_and_decrypt_listing(&client, &verified, None, &staging_dir) {
         Ok(outputs) => job.emit(WorkerEvent::FilesDecrypted {
             request_id: None,
             listing_id: listing_id.to_string(),
             outputs,
+            staging_dir,
         }),
-        Err(error) => report(job, "Download", error),
+        Err(error) => {
+            let _ = std::fs::remove_dir_all(&staging_dir);
+            report(job, "Download", error)
+        }
     }
 }
 
@@ -448,13 +461,7 @@ pub fn cancel_request_job(job: &JobContext, vault: &VaultHandle, raw_url: &str, 
     }
 }
 
-pub fn decrypt_job(
-    job: &JobContext,
-    vault: &VaultHandle,
-    raw_url: &str,
-    request_id: &str,
-    out_dir: PathBuf,
-) {
+pub fn decrypt_job(job: &JobContext, vault: &VaultHandle, raw_url: &str, request_id: &str) {
     let client = match StorefrontClient::new(raw_url) {
         Ok(client) => client,
         Err(error) => return report(job, "Decrypt", error),
@@ -495,13 +502,101 @@ pub fn decrypt_job(
         Ok(verified) => verified,
         Err(error) => return report(job, "Decrypt", error),
     };
-    match download_and_decrypt_listing(&client, &verified, Some(&k_master), &out_dir) {
+    let staging_dir = staging_dir_for(&listing_id);
+    match download_and_decrypt_listing(&client, &verified, Some(&k_master), &staging_dir) {
         Ok(outputs) => job.emit(WorkerEvent::FilesDecrypted {
             request_id: Some(request_id.to_string()),
             listing_id,
             outputs,
+            staging_dir,
         }),
-        Err(error) => report(job, "Decrypt", error),
+        Err(error) => {
+            let _ = std::fs::remove_dir_all(&staging_dir);
+            report(job, "Decrypt", error)
+        }
+    }
+}
+
+/// Where the user chose to put freshly decrypted files via the native save prompt.
+pub enum SaveTarget {
+    /// One file saved under this exact path (its name may have been edited in the dialog).
+    SingleFile(PathBuf),
+    /// Multiple files placed inside this directory under their original names.
+    Directory(PathBuf),
+}
+
+/// Move staged download outputs to the destination chosen in the save prompt, then remove the
+/// staging directory.
+pub fn finalize_download_job(
+    job: &JobContext,
+    request_id: Option<String>,
+    listing_id: String,
+    mut outputs: Vec<DecryptedOutput>,
+    target: SaveTarget,
+    staging_dir: PathBuf,
+) {
+    for output in outputs.iter_mut() {
+        let destination = match &target {
+            SaveTarget::SingleFile(path) => path.clone(),
+            SaveTarget::Directory(dir) => dir.join(&output.filename),
+        };
+        if let Err(error) = move_file(&output.path, &destination) {
+            return report(
+                job,
+                "Save",
+                ClientError::Io(std::io::Error::other(format!(
+                    "failed to move '{}' to '{}': {error}",
+                    output.path.display(),
+                    destination.display()
+                ))),
+            );
+        }
+        output.path = destination;
+    }
+    let _ = std::fs::remove_dir_all(&staging_dir);
+    job.emit(WorkerEvent::FilesSaved {
+        request_id,
+        listing_id,
+        outputs,
+    });
+}
+
+/// Discard a staged download when the save prompt is cancelled.
+pub fn cleanup_staging_job(job: &JobContext, staging_dir: PathBuf) {
+    if let Err(error) = std::fs::remove_dir_all(&staging_dir) {
+        if !staging_dir.exists() {
+            return;
+        }
+        report(
+            job,
+            "Cleanup",
+            ClientError::Io(std::io::Error::other(format!(
+                "failed to remove the temporary download directory: {error}"
+            ))),
+        );
+    }
+}
+
+/// Fresh unique staging directory under the system temp dir.
+fn staging_dir_for(listing_id: &str) -> PathBuf {
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or(0);
+    let safe = crate::model::sanitize_component(listing_id);
+    std::env::temp_dir().join(format!("hashwick-stage-{safe}-{unique}"))
+}
+
+/// Move a file, falling back to copy+delete when staging and target live on different
+/// filesystems. An existing destination is replaced: the save dialog already confirmed it.
+fn move_file(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    let _ = std::fs::remove_file(to);
+    match std::fs::rename(from, to) {
+        Ok(()) => Ok(()),
+        Err(_) => {
+            std::fs::copy(from, to)?;
+            std::fs::remove_file(from)
+        }
     }
 }
 

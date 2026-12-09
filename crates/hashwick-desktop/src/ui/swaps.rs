@@ -3,10 +3,6 @@
 //! chain-helper detection), Settlement & Decryption (local verification checklist, K_master
 //! reveal, download), Refund and Backup sections.
 
-use std::path::PathBuf;
-
-use gtk4::gio;
-use gtk4::glib;
 use gtk4::prelude::*;
 
 use hashwick_client::{EscrowChainStatus, HashwickChain, RefundExecutionResult};
@@ -416,13 +412,16 @@ impl Shell {
             let decrypt_shell = self.clone();
             let decrypt_request = swap.request_id.clone();
             let decrypt_storefront = swap.storefront_url.clone();
-            let decrypt_listing = swap.listing_id.clone();
             decrypt.connect_clicked(move |_| {
-                decrypt_shell.pick_decrypt_dir(
-                    &decrypt_storefront,
-                    &decrypt_request,
-                    &decrypt_listing,
+                let request_id = decrypt_request.clone();
+                let storefront = decrypt_storefront.clone();
+                decrypt_shell.set_status(
+                    StatusKind::Normal,
+                    format!("Downloading and decrypting {request_id}..."),
                 );
+                decrypt_shell.dispatch(format!("Decrypt {request_id}"), move |job, vault| {
+                    worker::decrypt_job(job, vault, &storefront, &request_id);
+                });
             });
             settlement.append(&decrypt);
             for output in &cockpit.outputs {
@@ -581,56 +580,6 @@ impl Shell {
     }
 
     /// Native folder picker for decryption output.
-    pub(crate) fn pick_decrypt_dir(
-        &self,
-        storefront: &str,
-        request_id: &str,
-        listing_id: &str,
-    ) {
-        let dialog = gtk4::FileDialog::new();
-        dialog.set_title("Download & Decrypt...");
-        let shell = self.clone();
-        if let Some(parent) = model::default_download_dir(listing_id)
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-        {
-            let folder = gio::File::for_path(parent);
-            dialog.set_initial_folder(Some(&folder));
-        }
-        let storefront = storefront.to_string();
-        let request_id = request_id.to_string();
-        let listing_id = listing_id.to_string();
-        glib::MainContext::default().spawn_local(async move {
-            match dialog.select_folder_future(Some(&shell.w.window)).await {
-                Ok(folder) => {
-                    if let Some(path) = folder.path() {
-                        shell.set_status(
-                            StatusKind::Normal,
-                            format!(
-                                "Downloading and decrypting {listing_id} into {}...",
-                                path.display()
-                            ),
-                        );
-                        let out_dir: PathBuf = path;
-                        shell.dispatch(
-                            format!("Decrypt {request_id}"),
-                            move |job, vault| {
-                                worker::decrypt_job(
-                                    job,
-                                    vault,
-                                    &storefront,
-                                    &request_id,
-                                    out_dir,
-                                );
-                            },
-                        );
-                    }
-                }
-                Err(_cancelled) => {}
-            }
-        });
-    }
-
     /// Atomic units per coin as advertised by the swap's own storefront (or chain default).
     fn per_coin_for_storefront(&self, storefront_url: &str, chain: HashwickChain) -> u64 {
         let state = self.state.borrow();
