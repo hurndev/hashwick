@@ -371,6 +371,7 @@ impl HashwickDesktop {
                 "Software",
                 "Datasets",
                 "Audio & Samples",
+                "Video",
                 "Other",
             ]),
             catalog_sort: catalog_dropdown(&["Default", "Newest", "Price Asc", "Price Desc"]),
@@ -1293,6 +1294,7 @@ fn category_query(selected: u32) -> Option<String> {
         3 => Some("Software".to_string()),
         4 => Some("Datasets".to_string()),
         5 => Some("Audio & Samples".to_string()),
+        6 => Some("Video".to_string()),
         _ => Some("Other".to_string()),
     }
 }

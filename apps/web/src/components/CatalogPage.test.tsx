@@ -92,7 +92,16 @@ function renderCatalog(catalog: Listing[], overrides: CatalogOverrides = {}) {
 describe('CatalogPage', () => {
   it('shows every category without horizontal scrolling', () => {
     renderCatalog([listing({ title: 'First Listing', featured: true })]);
-    for (const category of ['All', 'Music', 'Books & Zines', 'Software', 'Datasets', 'Audio & Samples']) {
+    for (const category of [
+      'All',
+      'Music',
+      'Books & Zines',
+      'Software',
+      'Datasets',
+      'Audio & Samples',
+      'Video',
+      'Other',
+    ]) {
       expect(screen.getByRole('button', { name: category })).toBeVisible();
     }
   });

@@ -24,6 +24,7 @@ import {
   type HashwickChain,
   type HashwickNetwork,
 } from './chainConfig';
+import { LISTING_CATEGORIES } from '../data/catalog';
 import type {
   FreePreviewKind,
   Listing,
@@ -575,11 +576,9 @@ export function mapRemoteRowToListing(row: RemoteSignedListingRow, index: number
     revision: row.revision,
     title: b.title,
     subtitle: b.subtitle,
-    category: (['Music', 'Books & Zines', 'Software', 'Datasets', 'Audio & Samples'].includes(
-      b.category,
-    )
+    category: (LISTING_CATEGORIES.includes(b.category as Listing['category'])
       ? b.category
-      : 'Software') as Listing['category'],
+      : 'Other') as Listing['category'],
     creatorName: profileBody ? profileBody.creatorName : b.creatorName,
     creatorId: b.creatorId,
     sellerKemPubkeyHex: b.sellerKemPubkeyHex,

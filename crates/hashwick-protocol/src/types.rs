@@ -296,6 +296,9 @@ pub enum ListingCategory {
     Datasets,
     #[serde(rename = "Audio & Samples")]
     AudioAndSamples,
+    #[serde(rename = "Video")]
+    Video,
+    #[serde(other)]
     #[serde(rename = "Other")]
     Other,
 }

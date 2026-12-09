@@ -168,6 +168,7 @@ export type ListingCategory =
   | 'Software'
   | 'Datasets'
   | 'Audio & Samples'
+  | 'Video'
   | 'Other';
 
 export type ListingStatus = 'active' | 'delisted';

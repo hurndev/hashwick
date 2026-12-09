@@ -196,5 +196,48 @@ const CategoryCoverArt: React.FC<{
           <line x1="24" y1="150" x2="376" y2="150" stroke="#F1ECFF" strokeWidth="1" opacity="0.2" />
         </svg>
       );
+
+    case 'Video':
+      return (
+        <svg viewBox="0 0 400 300" className={className} preserveAspectRatio={preserveAspectRatio}>
+          <rect width="400" height="300" fill="#0E1B33" />
+          <g opacity="0.18" stroke="#A69DCC" strokeWidth="1">
+            {[60, 100, 140, 180, 220, 260, 300, 340].map((x) => (
+              <line key={x} x1={x} y1="0" x2={x} y2="300" />
+            ))}
+          </g>
+          <rect x="92" y="66" width="216" height="168" rx="18" fill="#13203F" stroke="#3B2C78" strokeWidth="1.5" />
+          <circle cx="200" cy="150" r="52" fill="#8F6CFF" opacity="0.18" />
+          <circle cx="200" cy="150" r="44" fill="#8F6CFF" />
+          <path d="M 188 128 L 226 150 L 188 172 Z" fill="#F1ECFF" />
+          <rect x="120" y="214" width="42" height="6" rx="3" fill="#CFFF4A" />
+          <rect x="170" y="214" width="24" height="6" rx="3" fill="#E26BFF" />
+          <rect x="202" y="214" width="78" height="6" rx="3" fill="#34E3A6" opacity="0.6" />
+        </svg>
+      );
+
+    case 'Other':
+      return (
+        <svg viewBox="0 0 400 300" className={className} preserveAspectRatio={preserveAspectRatio}>
+          <rect width="400" height="300" fill="#17102E" />
+          <g opacity="0.15" stroke="#A69DCC" strokeWidth="1">
+            {[50, 100, 150, 200, 250].map((y) => (
+              <line key={y} x1="0" y1={y} x2="400" y2={y} />
+            ))}
+          </g>
+          <rect x="118" y="84" width="164" height="132" rx="16" fill="#1E1642" stroke="#3B2C78" strokeWidth="1.5" />
+          <path
+            d="M 178 128 a 22 22 0 1 1 44 0 q 0 20 -22 28 v 12"
+            stroke="#CFFF4A"
+            strokeWidth="7"
+            fill="none"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <circle cx="200" cy="186" r="6" fill="#E26BFF" />
+          <rect x="140" y="208" width="48" height="6" rx="3" fill="#8F6CFF" opacity="0.7" />
+          <rect x="196" y="208" width="64" height="6" rx="3" fill="#34E3A6" opacity="0.5" />
+        </svg>
+      );
   }
 };

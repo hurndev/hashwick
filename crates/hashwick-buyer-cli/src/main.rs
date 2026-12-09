@@ -1097,6 +1097,7 @@ impl ListingBodyDisplay for hashwick_protocol::ListingBody {
             hashwick_protocol::ListingCategory::Software => "Software",
             hashwick_protocol::ListingCategory::Datasets => "Datasets",
             hashwick_protocol::ListingCategory::AudioAndSamples => "Audio & Samples",
+            hashwick_protocol::ListingCategory::Video => "Video",
             hashwick_protocol::ListingCategory::Other => "Other",
         }
     }

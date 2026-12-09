@@ -830,6 +830,7 @@ fn category_label(category: hashwick_protocol::ListingCategory) -> &'static str 
         Category::Software => "Software",
         Category::Datasets => "Datasets",
         Category::AudioAndSamples => "Audio & Samples",
+        Category::Video => "Video",
         Category::Other => "Other",
     }
 }

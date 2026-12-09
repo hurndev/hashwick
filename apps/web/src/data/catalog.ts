@@ -5,6 +5,8 @@ export const CATEGORIES = [
   'Software',
   'Datasets',
   'Audio & Samples',
+  'Video',
+  'Other',
 ] as const;
 
 export type Category = (typeof CATEGORIES)[number];
