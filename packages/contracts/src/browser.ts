@@ -477,6 +477,42 @@ export function derivePerOfferKaspaSellerKeypair(
 }
 
 /**
+ * Derive the deterministic Kaspa anchor keypair used to locally sign a one-hop HWK1 funding tx.
+ * Domain-separated from per-offer claim keys so an anchor key can never be reused as a claim key.
+ */
+export function deriveKaspaAnchorKeypair(
+  rootSecretHex: string,
+  creatorId: string,
+  listingId: string,
+  network: KaspaNetwork = 'testnet-10',
+): { privateKeyHex: string; publicKeyHex: string; address: string } {
+  const domain = new TextEncoder().encode('hashwick:kaspa-anchor:v1');
+  const rootBytes = hexToBin(rootSecretHex);
+  if (rootBytes.length !== 32) {
+    throw new Error(`Expected 32-byte root secret, got ${rootBytes.length}`);
+  }
+  if (!creatorId.trim() || !listingId.trim()) {
+    throw new Error('creatorId and listingId are required to derive the Kaspa anchor key');
+  }
+  // Length-prefix-free but delimiter-separated so creatorId/listingId cannot collide.
+  const digest = sha256.hash(
+    concatBytes(
+      domain,
+      rootBytes,
+      new TextEncoder().encode(`\n${creatorId}\n${listingId}`),
+    ),
+  );
+  const scalar = (BigInt(`0x${binToHex(digest)}`) % (SECP256K1_N - 1n)) + 1n;
+  const privateKeyHex = scalar.toString(16).padStart(64, '0');
+  const kp = kaspaKeypairFromPrivateKey(privateKeyHex, network);
+  return {
+    privateKeyHex: kp.privateKeyHex,
+    publicKeyHex: kp.publicKeyHex,
+    address: kp.address,
+  };
+}
+
+/**
  * Derive a fresh watch-only Kaspa P2PK (Schnorr x-only) receive address at index `index` from a
  * BIP32 extended public key (`kpub`/`ktub`/`xpub`/`tpub`).
  */

@@ -43,6 +43,7 @@ import {
   loadSellerVault,
   prepareListingFromBrowserVault,
   prepareListingRevisionFromBrowserVault,
+  resolveKaspaClaimKey,
   saveSellerVault,
   sellerPayoutDisplayValue,
   suggestArtifactLabel,
@@ -57,6 +58,12 @@ import {
   type PreparedWalletTransaction,
 } from '../lib/walletConnector';
 import { kaspaWalletConnector } from '../lib/kaspaWalletConnector';
+import {
+  planKaspaAnchorFunding,
+  runKaspaAnchorFlow,
+  type KaspaAnchorCheckpoint,
+  type KaspaAnchorProgress,
+} from '../lib/kaspaAnchor';
 import { wasmCrypto } from '../lib/wasmCrypto';
 import {
   clampSampleCountForPackage,
@@ -106,6 +113,8 @@ interface PublishCheckpoint {
   fingerprint: string;
   prepared: BrowserPreparedListing;
   anchor?: { anchorTxHex?: string; anchorTxId?: string };
+  /** Resumable Kaspa A′ funding/anchor state (derived address, amount, fund txid, anchor txid). */
+  kaspaAnchor?: KaspaAnchorCheckpoint;
 }
 
 interface PendingAnchorReview {
@@ -291,6 +300,8 @@ export const PublishPage: React.FC<PublishPageProps> = ({
   } | null>(null);
   const [publishError, setPublishError] = useState<string | null>(null);
   const [publishCheckpoint, setPublishCheckpoint] = useState<PublishCheckpoint | null>(null);
+  const [kaspaAnchorProgress, setKaspaAnchorProgress] = useState<KaspaAnchorProgress | null>(null);
+  const kaspaAnchorAbortRef = React.useRef<AbortController | null>(null);
   const [pendingAnchorReview, setPendingAnchorReview] = useState<PendingAnchorReview | null>(null);
   const [showAnchorReview, setShowAnchorReview] = useState(false);
   const [livePublish, setLivePublish] = useState<{
@@ -912,7 +923,78 @@ export const PublishPage: React.FC<PublishPageProps> = ({
           if (isKaspa) {
             if (indexerInfo?.policy === 'fee' && indexerInfo.feeAddress) {
               const pastedTxId = kaspaFeeTxId.trim();
-              if (pastedTxId) {
+              if (randomSamplingSpec) {
+                // A′: random sampling needs the anchor to commit to the listing content, so the
+                // bare wallet send (and a pasted plain fee txid) can no longer be used.
+                if (pastedTxId) {
+                  throw new Error(
+                    'Random-sampled Kaspa listings are anchored by this app. Clear the pasted fee transaction id and publish with a connected wallet.',
+                  );
+                }
+                if (!connectedWallet) {
+                  onOpenWalletConnect?.();
+                  throw new Error(
+                    'Connect KasWare or Kastle to fund the content-bound Kaspa anchor. The payment goes to your own derived address first, then Hashwick publishes the bound anchor from it.',
+                  );
+                }
+                if (checkpoint.kaspaAnchor?.anchorTxId) {
+                  anchor = { anchorTxId: checkpoint.kaspaAnchor.anchorTxId };
+                } else {
+                  const kaspaNetwork = network === 'mainnet' ? 'mainnet' : 'testnet-10';
+                  const anchorPayload = {
+                    creatorIdPrefixHex: prepared.creatorIdPrefixHex,
+                    listingSha256Hex: prepared.listingSha256,
+                  };
+                  const plan = await planKaspaAnchorFunding({
+                    rootSecretHex: resolveKaspaClaimKey(vault).privateKeyHex,
+                    creatorId: vault.identity.creator_id,
+                    listingId: prepared.listingId,
+                    network: kaspaNetwork,
+                    feeAddress: indexerInfo.feeAddress,
+                    storefrontFeeSompi: indexerInfo.minFeeSats,
+                    anchor: anchorPayload,
+                  });
+                  setWorkingLabel(
+                    `One wallet approval: send ${plan.fundAmountSompi} sompi to your derived anchor address ${plan.anchorAddress}. Hashwick never holds the key or the funds.`,
+                  );
+                  const controller = new AbortController();
+                  kaspaAnchorAbortRef.current = controller;
+                  try {
+                    const anchored = await runKaspaAnchorFlow({
+                      plan,
+                      anchor: anchorPayload,
+                      feeAddress: indexerInfo.feeAddress,
+                      network: kaspaNetwork,
+                      ...(checkpoint.kaspaAnchor ? { existing: checkpoint.kaspaAnchor } : {}),
+                      signal: controller.signal,
+                      sendFunding: async (address, amountSompi) => {
+                        setWalletConfirmationPending(true);
+                        setWorkingLabel(
+                          `Confirm ${amountSompi} sompi to ${address} in ${connectedWallet.walletName}…`,
+                        );
+                        try {
+                          return await kaspaWalletConnector.sendKaspa(address, amountSompi);
+                        } finally {
+                          setWalletConfirmationPending(false);
+                        }
+                      },
+                      onProgress: (progress) => {
+                        setKaspaAnchorProgress(progress);
+                        setWorkingLabel(progress.message);
+                      },
+                      onCheckpoint: (kaspaAnchor) => {
+                        checkpoint = { ...checkpoint, kaspaAnchor };
+                        setPublishCheckpoint(checkpoint);
+                      },
+                    });
+                    anchor = { anchorTxId: anchored.anchorTxId };
+                  } finally {
+                    kaspaAnchorAbortRef.current = null;
+                    setKaspaAnchorProgress(null);
+                    setWalletConfirmationPending(false);
+                  }
+                }
+              } else if (pastedTxId) {
                 if (!/^[0-9a-f]{64}$/i.test(pastedTxId)) {
                   throw new Error('Paste the 64-character Kaspa fee payment transaction id.');
                 }
@@ -1085,7 +1167,12 @@ export const PublishPage: React.FC<PublishPageProps> = ({
       setWorking(false);
       setWalletConfirmationPending(false);
       setEncryptionProgress(null);
+      setKaspaAnchorProgress(null);
     }
+  };
+
+  const handleCancelKaspaAnchor = () => {
+    kaspaAnchorAbortRef.current?.abort();
   };
 
   const handlePublish = async (e: React.FormEvent) => {
@@ -1543,17 +1630,38 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                       Kaspa listing fee payment (required)
                     </label>
                     <p className="text-sm text-[var(--hw-ink-muted)]">
-                      {connectedWallet
-                        ? `Pay the ${indexerInfo.minFeeSats} sompi fee with ${connectedWallet.walletName} when you publish, or paste an already-paid transaction id.`
-                        : `Connect KasWare or Kastle to pay the ${indexerInfo.minFeeSats} sompi fee, or paste an already-paid Kaspa transaction id.`}
+                      {effectiveRandomSamplingEnabled
+                        ? `One wallet approval sends the ${indexerInfo.minFeeSats} sompi fee plus the anchor relay fee to your own derived address; Hashwick then publishes the content-bound anchor from it. The storefront never holds the key or the funds.`
+                        : connectedWallet
+                          ? `Pay the ${indexerInfo.minFeeSats} sompi fee with ${connectedWallet.walletName} when you publish, or paste an already-paid transaction id.`
+                          : `Connect KasWare or Kastle to pay the ${indexerInfo.minFeeSats} sompi fee, or paste an already-paid Kaspa transaction id.`}
                     </p>
                     <input
                       type="text"
                       value={kaspaFeeTxId}
                       onChange={(event) => setKaspaFeeTxId(event.target.value)}
-                      placeholder="Paste a 64-character paid Kaspa fee txid (optional)"
-                      className="w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface)] px-3.5 py-2.5 font-mono-code text-sm text-[var(--hw-ink)] placeholder:text-[var(--hw-ink-faint)] focus:outline-none focus:border-[var(--hw-accent)]"
+                      disabled={effectiveRandomSamplingEnabled}
+                      placeholder={
+                        effectiveRandomSamplingEnabled
+                          ? 'Random-sampled listings are anchored by this app'
+                          : 'Paste a 64-character paid Kaspa fee txid (optional)'
+                      }
+                      className="w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface)] px-3.5 py-2.5 font-mono-code text-sm text-[var(--hw-ink)] placeholder:text-[var(--hw-ink-faint)] focus:outline-none focus:border-[var(--hw-accent)] disabled:opacity-60"
                     />
+                    {kaspaAnchorProgress && (
+                      <div className="space-y-2 rounded-lg border border-[var(--hw-accent)]/30 bg-[var(--hw-accent-soft)]/40 px-3 py-2 text-sm text-[var(--hw-ink-muted)]">
+                        <p className="break-all">{kaspaAnchorProgress.message}</p>
+                        {working && (
+                          <button
+                            type="button"
+                            onClick={handleCancelKaspaAnchor}
+                            className="rounded-lg border border-[var(--hw-border-strong)] px-3 py-1 text-xs font-medium text-[var(--hw-ink)] hover:bg-[var(--hw-surface)]"
+                          >
+                            Cancel waiting
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
 

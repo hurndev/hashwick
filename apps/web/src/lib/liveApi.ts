@@ -137,6 +137,8 @@ export interface LiveIndexerInfo {
   salesCutPercent: number;
   approvalRequired: boolean;
   moderatorKemPubkeyHex?: string | null;
+  /** False only when the storefront runs the dev override that skips Kaspa HWK1 payload binding. */
+  kaspaAnchorBinding?: boolean;
 }
 
 export interface LiveEscrowStatus {

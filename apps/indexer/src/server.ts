@@ -15,6 +15,7 @@ import {
   canonicalSellerListingsRequestBytes,
   computeAutoHideThresholdHours,
   computeItemTag16Hex,
+  decodeKaspaAnchorPayload,
   getInstantRefundTimeoutBlocks,
   INSTANT_OFFER_TIMEOUT_MS,
   pqCrypto,
@@ -135,6 +136,11 @@ export interface IndexerServerOptions {
   anchorBlockLookup?: (
     anchorTxId: string,
   ) => Promise<{ blockHash: string; blockHeight: number; confirmations: number } | null>;
+  /**
+   * Dev/test escape hatch: when true, new Kaspa listings that enable `randomSampling` are accepted
+   * even if their anchor transaction payload does not bind the listing content. Default false.
+   */
+  allowUnboundKaspaSamples?: boolean;
 }
 
 export interface RunningIndexer {
@@ -863,6 +869,8 @@ export async function startIndexerServer(
     salesCutPercent: 0,
     approvalRequired: opts.approvalRequired,
     nonRefundableIfModerated: true,
+    /** When false, a dev override accepts sampled Kaspa listings whose anchor payload is unbound. */
+    kaspaAnchorBinding: !opts.allowUnboundKaspaSamples,
     maxUploadBytes,
     moderatorKemPubkeyHex: moderatorKem?.encaps_key_hex ?? null,
     apiVersion: 1,
@@ -2185,6 +2193,7 @@ export async function startIndexerServer(
 
         let txid: string;
         let feePaidSats = 0;
+        let anchorBound = existing?.anchorBound ?? false;
 
         if (chain === 'kaspa') {
           const suppliedAnchorTxId =
@@ -2206,6 +2215,7 @@ export async function startIndexerServer(
 
           if (hasSuppliedTxId) {
             txid = suppliedAnchorTxId;
+            let anchorPayloadHex: string | null = null;
             if (opts.kaspaClient) {
               let anchorTx: Awaited<ReturnType<KaspaRestClient['getTransaction']>>;
               try {
@@ -2216,6 +2226,8 @@ export async function startIndexerServer(
                 });
                 return;
               }
+              anchorPayloadHex =
+                typeof anchorTx.payload === 'string' ? anchorTx.payload : '';
               if (opts.policy === 'fee' && opts.feeAddress && opts.minFeeSats > 0) {
                 let expectedFeeScript: string | null = null;
                 try {
@@ -2258,6 +2270,40 @@ export async function startIndexerServer(
                 error: 'anchorTxId has already been used by another listing',
               });
               return;
+            }
+
+            // New random-sampled Kaspa listings must bind their content to the anchor transaction.
+            // Kaspa's tx-level payload is covered by the Schnorr sighash, so a signed anchor commits
+            // the seller to `creatorIdPrefix || listingSha256` before the accepting block hash exists.
+            // Revisions reuse the rev-1 anchor and cannot change randomSampling, so only gate creates.
+            const requiresBoundAnchor =
+              !existing && Boolean(signedListing.body.randomSampling);
+            if (requiresBoundAnchor && !opts.allowUnboundKaspaSamples) {
+              if (!opts.kaspaClient) {
+                sendJson(res, 400, {
+                  error:
+                    'Cannot verify the Kaspa anchor payload on this storefront (no chain client). Re-publish with a bound HWK1 anchor.',
+                  code: 'ANCHOR_NOT_BOUND',
+                });
+                return;
+              }
+              const decoded = anchorPayloadHex
+                ? decodeKaspaAnchorPayload(anchorPayloadHex)
+                : null;
+              if (
+                !decoded ||
+                decoded.creatorIdPrefixHex.toLowerCase() !==
+                  sigCheck.creator_id_prefix_hex.toLowerCase() ||
+                decoded.listingSha256Hex.toLowerCase() !== listingSha256.toLowerCase()
+              ) {
+                sendJson(res, 400, {
+                  error:
+                    'This Kaspa listing enables random sampling, so its anchor transaction must commit to the listing in an HWK1 payload. Update your client and re-publish, or ask the storefront operator to enable HASHWICK_ALLOW_UNBOUND_SAMPLES for a trusted dev environment.',
+                  code: 'ANCHOR_NOT_BOUND',
+                });
+                return;
+              }
+              anchorBound = true;
             }
           } else {
             // Free Kaspa listings are anchored by their creator's ML-DSA-65 signature.
@@ -2361,6 +2407,7 @@ export async function startIndexerServer(
           status: signedListing.body.status,
           approvalStatus,
           anchorTxId: txid,
+          anchorBound,
           feePaidSats,
           listingSha256,
           signedListing,

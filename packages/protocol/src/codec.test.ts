@@ -1,9 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  KASPA_ANCHOR_PAYLOAD_LENGTH,
   canonicalJson,
   decodeAnchorLockingBytecode,
+  decodeKaspaAnchorPayload,
   encodeAnchorLockingBytecode,
+  encodeKaspaAnchorPayload,
 } from './codec.js';
 
 test('canonicalJson sorts object keys deterministically at every depth', () => {
@@ -29,4 +32,46 @@ test('HWK1 OP_RETURN anchor encodes and decodes cleanly', () => {
   const bad = new Uint8Array(script);
   bad[2] = 0x00;
   assert.equal(decodeAnchorLockingBytecode(bad), null);
+});
+
+test('Kaspa HWK1 payload encodes/decodes the raw transaction payload layout', () => {
+  const input = {
+    creatorIdPrefixHex: '11'.repeat(20),
+    listingSha256Hex: 'ab'.repeat(32),
+  };
+  const payload = encodeKaspaAnchorPayload(input);
+  assert.equal(payload.length, KASPA_ANCHOR_PAYLOAD_LENGTH);
+  assert.equal(Buffer.from(payload.subarray(0, 4)).toString('ascii'), 'HWK1');
+  assert.equal(payload[4], 0x11);
+  assert.equal(payload[24], 0xab);
+
+  assert.deepEqual(decodeKaspaAnchorPayload(payload), input);
+  assert.deepEqual(decodeKaspaAnchorPayload(Buffer.from(payload).toString('hex')), input);
+  assert.deepEqual(decodeKaspaAnchorPayload(`0x${Buffer.from(payload).toString('hex')}`), input);
+});
+
+test('Kaspa HWK1 payload decoder rejects truncation, wrong magic, and bad hex', () => {
+  const payload = encodeKaspaAnchorPayload({
+    creatorIdPrefixHex: '22'.repeat(20),
+    listingSha256Hex: 'cd'.repeat(32),
+  });
+
+  assert.equal(decodeKaspaAnchorPayload(payload.subarray(0, payload.length - 1)), null);
+  assert.equal(decodeKaspaAnchorPayload(new Uint8Array(payload.length)), null);
+
+  const wrongMagic = new Uint8Array(payload);
+  wrongMagic[0] = 0x00;
+  assert.equal(decodeKaspaAnchorPayload(wrongMagic), null);
+
+  assert.equal(decodeKaspaAnchorPayload('not-hex'), null);
+  assert.equal(decodeKaspaAnchorPayload('00'.repeat(KASPA_ANCHOR_PAYLOAD_LENGTH)), null);
+
+  assert.throws(
+    () => encodeKaspaAnchorPayload({ creatorIdPrefixHex: '11'.repeat(19), listingSha256Hex: 'ab'.repeat(32) }),
+    /creatorIdPrefixHex must be 20 bytes/,
+  );
+  assert.throws(
+    () => encodeKaspaAnchorPayload({ creatorIdPrefixHex: '11'.repeat(20), listingSha256Hex: 'ab'.repeat(31) }),
+    /listingSha256Hex must be 32 bytes/,
+  );
 });

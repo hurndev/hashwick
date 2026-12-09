@@ -28,6 +28,8 @@ export interface StoredListingRow {
   initialAnchorTxId?: string;
   anchorBlockHash?: string | null;
   anchorBlockHeight?: number | null;
+  /** True when the anchor payload was verified to bind this listing's content (Kaspa HWK1). */
+  anchorBound?: boolean;
   feePaidSats: number;
   listingSha256: string;
   signedListing: SignedListing;
@@ -222,6 +224,9 @@ export class IndexerStore {
     if (!listingColumns.some((column) => column.name === 'anchor_block_height')) {
       this.db.exec(`ALTER TABLE listings ADD COLUMN anchor_block_height INTEGER`);
     }
+    if (!listingColumns.some((column) => column.name === 'anchor_bound')) {
+      this.db.exec(`ALTER TABLE listings ADD COLUMN anchor_bound INTEGER NOT NULL DEFAULT 0`);
+    }
 
     const requestColumns = this.db.prepare(`PRAGMA table_info(purchase_requests)`).all() as Array<{
       name: string;
@@ -340,9 +345,9 @@ export class IndexerStore {
       .prepare(
         `INSERT INTO listings (
           listing_id, creator_id, revision, status, approval_status,
-          anchor_txid, initial_anchor_txid, anchor_block_hash, anchor_block_height,
+          anchor_txid, initial_anchor_txid, anchor_block_hash, anchor_block_height, anchor_bound,
           fee_paid_sats, listing_sha256, signed_json, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(listing_id) DO UPDATE SET
           revision = excluded.revision,
           status = excluded.status,
@@ -351,6 +356,7 @@ export class IndexerStore {
           initial_anchor_txid = COALESCE(listings.initial_anchor_txid, excluded.initial_anchor_txid),
           anchor_block_hash = COALESCE(listings.anchor_block_hash, excluded.anchor_block_hash),
           anchor_block_height = COALESCE(listings.anchor_block_height, excluded.anchor_block_height),
+          anchor_bound = MAX(listings.anchor_bound, excluded.anchor_bound),
           fee_paid_sats = MAX(listings.fee_paid_sats, excluded.fee_paid_sats),
           listing_sha256 = excluded.listing_sha256,
           signed_json = excluded.signed_json,
@@ -366,6 +372,7 @@ export class IndexerStore {
         initialAnchorTxId,
         anchorBlockHash,
         anchorBlockHeight,
+        entry.anchorBound ? 1 : 0,
         entry.feePaidSats,
         entry.listingSha256,
         JSON.stringify(entry.signedListing),
@@ -1217,6 +1224,7 @@ export class IndexerStore {
         row.anchor_block_height !== null && row.anchor_block_height !== undefined
           ? Number(row.anchor_block_height)
           : null,
+      anchorBound: Boolean(row.anchor_bound),
       feePaidSats: Number(row.fee_paid_sats),
       listingSha256: String(row.listing_sha256),
       signedListing: JSON.parse(String(row.signed_json)) as SignedListing,

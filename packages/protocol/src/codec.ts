@@ -184,3 +184,55 @@ export function decodeAnchorLockingBytecode(script: Uint8Array): AnchorData | nu
     listingSha256Hex: bytesToHex(script.slice(28, 60)),
   };
 }
+
+/**
+ * Raw byte length of a Kaspa `HWK1` anchor payload:
+ *   `"HWK1" (4B) || creatorIdPrefix (20B) || listingSha256 (32B)`.
+ */
+export const KASPA_ANCHOR_PAYLOAD_LENGTH = 56;
+
+/**
+ * Encode the same `HWK1 || creatorIdPrefix(20B) || listingSha256(32B)` layout as raw bytes for a
+ * Kaspa transaction-level `payload` (no BCH `OP_RETURN` wrapper). Kaspa's payload is covered by the
+ * Schnorr sighash, so signing the anchor transaction commits the seller to the listing content.
+ */
+export function encodeKaspaAnchorPayload(data: AnchorData): Uint8Array {
+  const creatorPrefix = hexToBytes(data.creatorIdPrefixHex);
+  const listingHash = hexToBytes(data.listingSha256Hex);
+  if (creatorPrefix.length !== 20) {
+    throw new Error(`creatorIdPrefixHex must be 20 bytes, got ${creatorPrefix.length}`);
+  }
+  if (listingHash.length !== 32) {
+    throw new Error(`listingSha256Hex must be 32 bytes, got ${listingHash.length}`);
+  }
+  const out = new Uint8Array(KASPA_ANCHOR_PAYLOAD_LENGTH);
+  out.set(ANCHOR_MAGIC_BYTES, 0);
+  out.set(creatorPrefix, 4);
+  out.set(listingHash, 24);
+  return out;
+}
+
+/**
+ * Decode a raw Kaspa transaction `payload` (bytes or hex) if it is a valid `HWK1` listing anchor;
+ * else `null`. Truncated/malformed payloads and wrong magic are rejected.
+ */
+export function decodeKaspaAnchorPayload(payload: Uint8Array | string): AnchorData | null {
+  let bytes: Uint8Array;
+  if (typeof payload === 'string') {
+    const clean = payload.trim().replace(/^0x/i, '');
+    if (clean.length !== KASPA_ANCHOR_PAYLOAD_LENGTH * 2 || !/^[0-9a-fA-F]*$/.test(clean)) {
+      return null;
+    }
+    bytes = hexToBytes(clean);
+  } else {
+    bytes = payload;
+  }
+  if (bytes.length !== KASPA_ANCHOR_PAYLOAD_LENGTH) return null;
+  for (let i = 0; i < 4; i++) {
+    if (bytes[i] !== ANCHOR_MAGIC_BYTES[i]) return null;
+  }
+  return {
+    creatorIdPrefixHex: bytesToHex(bytes.slice(4, 24)),
+    listingSha256Hex: bytesToHex(bytes.slice(24, KASPA_ANCHOR_PAYLOAD_LENGTH)),
+  };
+}

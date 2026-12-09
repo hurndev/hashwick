@@ -27,6 +27,7 @@ read the optional additive fields below.
   "nonRefundableIfModerated": true,
   "maxUploadBytes": 2147483648,
   "moderatorKemPubkeyHex": null,
+  "kaspaAnchorBinding": true,
   "apiVersion": 1,
   "protocolVersion": "1.2",
   "capabilities": {
@@ -49,6 +50,11 @@ read the optional additive fields below.
 
 `chainDefaults` is chain-aware: Kaspa storefronts report `unitLabel: "daa"`,
 `ticker: "KAS"`, and `minorUnitName: "sompi"`.
+
+`kaspaAnchorBinding` is `true` on storefronts that enforce the Kaspa HWK1 payload requirement for
+new random-sampled listings (see [Kaspa listing anchors](#kaspa-listing-anchors-and-anchorbound)).
+It is `false` only when the operator set `HASHWICK_ALLOW_UNBOUND_SAMPLES=true` in a trusted dev
+environment; clients should still produce bound anchors because older/newer storefronts accept them.
 
 ### `GET /api/health`
 
@@ -121,6 +127,45 @@ pre-v1 clients. `hasMore` is `offset + listings.length < total`. Explicitly supp
 Returns `{ "listing": { ... } }`. Direct links resolve even for auto-hidden listings. Delisted or
 non-approved listings return `404` with `code: "LISTING_NOT_FOUND"` unless an admin token is
 present.
+
+Listing rows may include the optional additive boolean `anchorBound`:
+
+```json
+{ "listing": { "listingId": "…", "anchorBound": true, "…": "…" } }
+```
+
+`anchorBound` is `true` only when the storefront verified that the listing's on-chain Kaspa anchor
+payload committed to this listing (`HWK1 || creatorIdPrefix || listingSha256`). It is `false` (and
+older indexers omit the field entirely) for BCH anchors, free-policy synthetic `kaspa-free-*`
+anchors, legacy Kaspa listings, and storefronts running the dev override. Buyers should treat
+missing/false as "legacy/unbound" and keep verifying random samples exactly as before; this is an
+indicator, not a new read-side requirement.
+
+### Kaspa listing anchors and `anchorBound`
+
+`POST /api/listings` accepts `{ signedListing, anchorTxId?, anchorTxHex? }`. On Kaspa fee/burn
+storefronts a **new** listing is anchored by an on-chain `anchorTxId`. For random-sampled listings
+(`signedListing.body.randomSampling` present) on a create, the storefront now requires the anchor
+transaction's transaction-level `payload` to bind the listing content:
+
+```
+payload = "HWK1" (4 bytes, hex 48574b31)
+       || creatorIdPrefix (20 bytes = first 20 bytes of the creator ML-DSA-65 ID hash)
+       || listingSha256    (32 bytes = SHA-256 of canonicalJson(signedListing))
+```
+
+Total payload length is 56 bytes (112 hex chars). Kaspa includes the payload in the Schnorr
+sighash, so the signature commits the seller to the listing before the accepting block hash (the
+sampling seed) exists. The anchor must still pay the storefront fee output exactly as before.
+
+- Applies to **creates only**. Revisions reuse the immutable rev-1 anchor and cannot change
+  `randomSampling`, so existing/legacy listings remain publishable and purchasable.
+- Free-policy synthetic anchors (`kaspa-free-*`) are unchanged; free releases cannot enable
+  `randomSampling`.
+- BCH anchors (`OP_RETURN · HWK1`) are unchanged.
+- On failure the storefront returns `400` with `code: "ANCHOR_NOT_BOUND"` and a message telling
+  the seller to update/re-publish. Operators can set `HASHWICK_ALLOW_UNBOUND_SAMPLES=true` (and
+  `/api/indexer-info` then reports `kaspaAnchorBinding: false`) only for trusted development.
 
 ### `GET /api/creators/:creatorId/profile`
 
@@ -357,6 +402,7 @@ Error responses keep the human-readable `error` string and add a stable `code` w
 | --- | --- | --- |
 | `400` | `INVALID_JSON` | Request body was not valid JSON. |
 | `400` | `INVALID_QUERY` | Invalid `limit`, `offset`, or `sort`. |
+| `400` | `ANCHOR_NOT_BOUND` | New random-sampled Kaspa listing anchor payload does not commit to the listing (or cannot be verified). |
 | `404` | `NOT_FOUND` | Unknown route. |
 | `404` | `LISTING_NOT_FOUND` | Listing does not exist or is not publicly visible. |
 | `404` | `REQUEST_NOT_FOUND` | Purchase request does not exist. |

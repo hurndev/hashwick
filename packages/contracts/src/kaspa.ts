@@ -649,6 +649,39 @@ export const SIG_HASH_ANYONECANPAY = 0x80;
 export const KASPA_DEFAULT_FEE_SOMPI = 5_000n;
 export const KASPA_DUST_THRESHOLD_SOMPI = 100_000n;
 
+/** `HWK1` magic prefix used by Hashwick listing anchors. */
+export const KASPA_ANCHOR_MAGIC_BYTES: Uint8Array = Uint8Array.of(0x48, 0x57, 0x4b, 0x31);
+/** Raw byte length: `"HWK1" (4B) || creatorIdPrefix (20B) || listingSha256 (32B)`. */
+export const KASPA_ANCHOR_PAYLOAD_LENGTH = 56;
+
+export interface KaspaAnchorPayloadData {
+  /** First 20 bytes of the creator's 32-byte ML-DSA-65 ID hash (40 hex chars). */
+  creatorIdPrefixHex: string;
+  /** Full 32-byte SHA-256 of the canonical SignedListing JSON (64 hex chars). */
+  listingSha256Hex: string;
+}
+
+/**
+ * Encode the `HWK1 || creatorIdPrefix(20B) || listingSha256(32B)` byte layout as a raw Kaspa
+ * transaction-level `payload` (no BCH `OP_RETURN` wrapper). Must match
+ * `@hashwick/protocol`'s `encodeKaspaAnchorPayload` byte-for-byte.
+ */
+export function encodeKaspaAnchorPayload(data: KaspaAnchorPayloadData): Uint8Array {
+  const creatorPrefix = kaspaHexToBytes(data.creatorIdPrefixHex);
+  const listingHash = kaspaHexToBytes(data.listingSha256Hex);
+  if (creatorPrefix.length !== 20) {
+    throw new Error(`creatorIdPrefixHex must be 20 bytes, got ${creatorPrefix.length}`);
+  }
+  if (listingHash.length !== 32) {
+    throw new Error(`listingSha256Hex must be 32 bytes, got ${listingHash.length}`);
+  }
+  const out = new Uint8Array(KASPA_ANCHOR_PAYLOAD_LENGTH);
+  out.set(KASPA_ANCHOR_MAGIC_BYTES, 0);
+  out.set(creatorPrefix, 4);
+  out.set(listingHash, 24);
+  return out;
+}
+
 export interface KaspaOutpoint {
   transactionId: string;
   index: number;
@@ -1024,6 +1057,88 @@ export function buildKaspaFundTx(params: BuildKaspaFundTxParams): BuiltKaspaTx {
 
   // Dust change is absorbed into the effective fee.
   const effectiveFee = changeSompi === 0n ? totalIn - amountSompi : fee;
+  return finalizeBuiltTx(tx, params.utxos, effectiveFee, changeSompi, changeOutputIndex);
+}
+
+export interface BuildKaspaAnchorTxParams {
+  /** One or more P2PK UTXOs controlled by `privateKeyHex` (normally the one-hop funding UTXO). */
+  utxos: KaspaUtxo[];
+  privateKeyHex: string;
+  /** Storefront address that receives the non-refundable listing fee. */
+  feeAddress: string;
+  /** Exact storefront listing fee output amount in sompi. */
+  storefrontFeeSompi: number | bigint | string;
+  /** HWK1 payload committed by the signed transaction's transaction-level `payload`. */
+  anchor: KaspaAnchorPayloadData;
+  /** Defaults to the P2PK address derived from `privateKeyHex`. */
+  changeAddress?: string;
+  network?: KaspaNetwork;
+  /** Miner/relay fee in sompi (defaults to `KASPA_DEFAULT_FEE_SOMPI`). Dust change is absorbed here. */
+  feeSompi?: number | bigint;
+  dustThresholdSompi?: number | bigint;
+}
+
+/**
+ * Build and locally sign a Kaspa listing anchor transaction: a P2PK input funds an exact storefront
+ * fee output (plus optional change), and the transaction-level `payload` carries the HWK1 binding.
+ * The payload is part of the Schnorr sighash, so the signature commits to the listing content.
+ */
+export function buildKaspaAnchorTx(params: BuildKaspaAnchorTxParams): BuiltKaspaTx {
+  if (params.utxos.length === 0) throw new Error('At least one funding UTXO is required');
+  const publicKeyHex = kaspaBytesToHex(kaspaPrivateKeyToXOnlyPublicKey(params.privateKeyHex));
+  for (const utxo of params.utxos) {
+    if (!isP2pkScriptForPubkey(utxoScriptHex(utxo), publicKeyHex)) {
+      throw new Error('Every funding UTXO must be a P2PK output for the signing key');
+    }
+  }
+
+  const storefrontFee = toBigInt(params.storefrontFeeSompi);
+  if (storefrontFee < 0n) throw new Error('Storefront fee must not be negative');
+  const fee = params.feeSompi === undefined ? KASPA_DEFAULT_FEE_SOMPI : toBigInt(params.feeSompi);
+  if (fee < 0n) throw new Error('Fee must not be negative');
+  const dust = toBigInt(params.dustThresholdSompi ?? KASPA_DUST_THRESHOLD_SOMPI);
+
+  const totalIn = sumUtxoAmounts(params.utxos);
+  const change = totalIn - storefrontFee - fee;
+  if (change < 0n) {
+    throw new Error(
+      `Funding UTXOs (${totalIn} sompi) cannot cover ${storefrontFee} sompi storefront fee + ${fee} sompi relay fee`,
+    );
+  }
+
+  const outputs: KaspaTransactionOutput[] = [];
+  if (storefrontFee > 0n) {
+    outputs.push(outputFromAddress(params.feeAddress, storefrontFee));
+  }
+  let changeSompi = 0n;
+  let changeOutputIndex: number | undefined;
+  if (change >= dust) {
+    const changeAddress =
+      params.changeAddress ??
+      kaspaKeypairFromPrivateKey(params.privateKeyHex, params.network ?? 'testnet-10').address;
+    changeOutputIndex = outputs.length;
+    outputs.push(outputFromAddress(changeAddress, change));
+    changeSompi = change;
+  }
+  if (outputs.length === 0) {
+    throw new Error('Anchor transaction would have no outputs');
+  }
+
+  const tx = buildTxSkeleton({
+    inputs: params.utxos.map((utxo) => ({ utxo, sequence: 0, sigOpCount: 1 })),
+    outputs,
+  });
+  // Set the payload BEFORE signing: it is covered by the Schnorr sighash and the v0 txid.
+  tx.payload = kaspaBytesToHex(encodeKaspaAnchorPayload(params.anchor));
+
+  for (let i = 0; i < tx.inputs.length; i++) {
+    const sighash = calcKaspaSchnorrSighash(tx, params.utxos, i, SIG_HASH_ALL);
+    const signature = signKaspaSchnorr(params.privateKeyHex, sighash, SIG_HASH_ALL);
+    tx.inputs[i].signatureScript = kaspaBytesToHex(pushScriptData(signature));
+  }
+
+  // Dust change is absorbed into the effective fee.
+  const effectiveFee = changeSompi === 0n ? totalIn - storefrontFee : fee;
   return finalizeBuiltTx(tx, params.utxos, effectiveFee, changeSompi, changeOutputIndex);
 }
 

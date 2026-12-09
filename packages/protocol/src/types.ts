@@ -473,6 +473,11 @@ export interface IndexerInfo {
   maxUploadBytes: number;
   /** Optional storefront moderator ML-KEM-768 pubkey for opt-in private dispute inspection. */
   moderatorKemPubkeyHex?: string | null;
+  /**
+   * True when new Kaspa listings with `randomSampling` must anchor content via an HWK1 tx payload.
+   * False only when a storefront operator enabled the dev override.
+   */
+  kaspaAnchorBinding?: boolean;
   /** Storefront API major version (v1 indexers advertise `1`). */
   apiVersion?: number;
   /** Wire/protocol version (v1.2 indexers advertise `'1.2'`). */

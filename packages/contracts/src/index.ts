@@ -11,6 +11,7 @@ export {
   addressToPkhHex,
   decodeAnchorOpReturnBrowser,
   deriveKaspaPayoutAddressFromXpub,
+  deriveKaspaAnchorKeypair,
   derivePayoutAddressFromXpub,
   derivePerOfferKaspaSellerKeypair,
   derivePerOfferSellerKeypairBrowser,

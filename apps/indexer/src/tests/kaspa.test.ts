@@ -6,14 +6,19 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   canonicalCreatorProfileBytes,
+  canonicalJson,
   canonicalListingBytes,
   pqCrypto,
+  sha256Hex,
   type CreatorProfileBody,
   type IndexerInfo,
+  type ListingArtifact,
   type ListingBody,
   type SignedListing,
 } from '@hashwick/protocol';
 import {
+  buildKaspaAnchorTx,
+  computeKaspaTxId,
   deriveKaspaEscrowAddress,
   generateKaspaKeypair,
   KaspaRestClient,
@@ -684,6 +689,244 @@ test('Kaspa fee policy: on-chain anchor verification, sompi fee output and ancho
       anchorTxId,
     });
     assert.equal(reusedRes.status, 409);
+  } finally {
+    if (indexer) await indexer.close();
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+/** Minimal valid random-sampled listing body (artifacts only need stable ids for validation). */
+function sampledListingBody(
+  creatorId: string,
+  overrides: Partial<ListingBody> = {},
+): ListingBody {
+  const artifacts: ListingArtifact[] = [
+    {
+      id: 'slice-001',
+      label: 'Slice 1',
+      filename: 'slice-001.bin',
+      keySaltHex: '11'.repeat(32),
+      plaintextSha256: '22'.repeat(32),
+      plaintextSizeBytes: 100,
+      source: {
+        sha256: '33'.repeat(32),
+        sizeBytes: 100,
+        mimeType: 'application/octet-stream',
+        mirrors: [],
+      },
+    },
+    {
+      id: 'slice-002',
+      label: 'Slice 2',
+      filename: 'slice-002.bin',
+      keySaltHex: '44'.repeat(32),
+      plaintextSha256: '55'.repeat(32),
+      plaintextSizeBytes: 100,
+      source: {
+        sha256: '66'.repeat(32),
+        sizeBytes: 100,
+        mimeType: 'application/octet-stream',
+        mirrors: [],
+      },
+    },
+  ];
+  return listingBody(creatorId, {
+    listingId: 'kaspa-sampled',
+    title: 'Sampled Kaspa listing',
+    artifacts,
+    randomSampling: {
+      version: 1,
+      containerFormat: 'bundle',
+      originalFilename: 'bundle.zip',
+      originalMimeType: 'application/zip',
+      sliceArtifactIds: artifacts.map((artifact) => artifact.id),
+      sampleCount: 1,
+    },
+    ...overrides,
+  });
+}
+
+/** Convert a locally-built anchor tx into the REST transaction shape the mock serves. */
+function restAnchorTx(transaction: KaspaTransaction, feeAddress: string): Record<string, unknown> {
+  return {
+    transaction_id: computeKaspaTxId(transaction),
+    payload: transaction.payload ?? '',
+    is_accepted: false,
+    outputs: transaction.outputs.map((output, index) => ({
+      amount: Number(output.amount),
+      script_public_key: output.scriptPublicKey.scriptPublicKey,
+      ...(index === 0 ? { script_public_key_address: feeAddress } : {}),
+    })),
+  };
+}
+
+test('Kaspa sampled listings require a payload-bound anchor unless the dev override is enabled', async () => {
+  const workDir = mkdtempSync(join(tmpdir(), 'hashwick-kaspa-bound-'));
+  const { state, client } = createKaspaMock();
+  let indexer: RunningIndexer | null = null;
+  try {
+    const feeAddress = generateKaspaKeypair('testnet-10').address;
+    const start = (allowUnboundKaspaSamples: boolean) =>
+      startIndexerServer({
+        dbPath: join(workDir, 'indexer.sqlite'),
+        blobDir: join(workDir, 'blobs'),
+        chain: 'kaspa',
+        network: 'testnet-10',
+        kaspaClient: client,
+        name: 'Kaspa Bound Storefront',
+        policy: 'fee',
+        feeAddress,
+        minFeeSats: 2_500,
+        approvalRequired: false,
+        adminToken: 'kaspa-admin',
+        listingSubmitRatePerMinute: 1000,
+        allowUnboundKaspaSamples,
+      });
+
+    indexer = await start(false);
+    const creator = await pqCrypto.generateIdentity();
+
+    const info = (await (
+      await fetch(`${indexer.baseUrl}/api/indexer-info`)
+    ).json()) as IndexerInfo;
+    assert.equal(info.kaspaAnchorBinding, true);
+
+    // Unbound fee anchor + randomSampling on create -> explicit payload-binding rejection.
+    const unboundTxId = 'aa'.repeat(32);
+    state.transactions.set(unboundTxId, {
+      transaction_id: unboundTxId,
+      payload: '',
+      outputs: [{ amount: 2_500, script_public_key_address: feeAddress }],
+    });
+    const unboundSampled = await signListing(
+      creator,
+      sampledListingBody(creator.creator_id, { listingId: 'kaspa-sampled-unbound' }),
+    );
+    const unboundRes = await postJson(indexer, '/api/listings', {
+      signedListing: unboundSampled,
+      anchorTxId: unboundTxId,
+    });
+    assert.equal(unboundRes.status, 400);
+    const unboundJson = (await unboundRes.json()) as { code?: string };
+    assert.equal(unboundJson.code, 'ANCHOR_NOT_BOUND');
+
+    // Non-sampled listings keep accepting unbound fee anchors (seed is never used).
+    const plainTxId = 'bb'.repeat(32);
+    state.transactions.set(plainTxId, {
+      transaction_id: plainTxId,
+      payload: '',
+      outputs: [{ amount: 2_500, script_public_key_address: feeAddress }],
+    });
+    const plain = await signListing(
+      creator,
+      listingBody(creator.creator_id, { listingId: 'kaspa-plain-unbound' }),
+    );
+    const plainRes = await postJson(indexer, '/api/listings', {
+      signedListing: plain,
+      anchorTxId: plainTxId,
+    });
+    assert.equal(plainRes.status, 201);
+    const plainSaved = (await plainRes.json()) as { listing: { anchorBound: boolean } };
+    assert.equal(plainSaved.listing.anchorBound, false);
+
+    // A real locally-signed HWK1 anchor is accepted and served as anchorBound=true.
+    const funder = generateKaspaKeypair('testnet-10');
+    const boundBody = sampledListingBody(creator.creator_id, {
+      listingId: 'kaspa-sampled-bound',
+    });
+    const bound = await signListing(creator, boundBody);
+    const built = buildKaspaAnchorTx({
+      utxos: [
+        {
+          outpoint: { transactionId: 'cc'.repeat(32), index: 0 },
+          utxoEntry: { amount: 10_000_000n, scriptPublicKey: `20${funder.publicKeyHex}ac` },
+        },
+      ],
+      privateKeyHex: funder.privateKeyHex,
+      feeAddress,
+      storefrontFeeSompi: 2_500n,
+      anchor: {
+        creatorIdPrefixHex: creator.creator_id_prefix_hex,
+        listingSha256Hex: sha256Hex(canonicalJson(bound)),
+      },
+      changeAddress: funder.address,
+      feeSompi: 5_000n,
+    });
+    state.transactions.set(built.txid, restAnchorTx(built.transaction, feeAddress));
+    const boundRes = await postJson(indexer, '/api/listings', {
+      signedListing: bound,
+      anchorTxId: built.txid,
+    });
+    assert.equal(boundRes.status, 201);
+    const boundSaved = (await boundRes.json()) as { listing: { anchorBound: boolean } };
+    assert.equal(boundSaved.listing.anchorBound, true);
+
+    const fetched = (await (
+      await fetch(`${indexer.baseUrl}/api/listings/kaspa-sampled-bound`)
+    ).json()) as { listing: { anchorBound: boolean } };
+    assert.equal(fetched.listing.anchorBound, true);
+
+    // Revisions of a pre-gate (legacy) sampled listing are grandfathered: no payload requirement.
+    const legacyBody = sampledListingBody(creator.creator_id, {
+      listingId: 'kaspa-sampled-legacy',
+    });
+    const legacy = await signListing(creator, legacyBody);
+    const legacyTxId = 'dd'.repeat(32);
+    indexer.store.upsertListing({
+      listingId: legacyBody.listingId,
+      creatorId: creator.creator_id,
+      revision: 1,
+      status: 'active',
+      approvalStatus: 'approved',
+      anchorTxId: legacyTxId,
+      anchorBound: false,
+      feePaidSats: 0,
+      listingSha256: sha256Hex(canonicalJson(legacy)),
+      signedListing: legacy,
+    });
+    state.transactions.set(legacyTxId, {
+      transaction_id: legacyTxId,
+      payload: '',
+      outputs: [],
+    });
+    const revision = await signListing(creator, {
+      ...legacyBody,
+      revision: 2,
+      publishedAt: new Date().toISOString(),
+    });
+    const revisionRes = await postJson(indexer, '/api/listings', {
+      signedListing: revision,
+      anchorTxId: legacyTxId,
+    });
+    assert.equal(revisionRes.status, 201);
+    const revisionSaved = (await revisionRes.json()) as { listing: { anchorBound: boolean } };
+    assert.equal(revisionSaved.listing.anchorBound, false);
+
+    // Dev override: sampled unbound anchors are accepted and the capability flag flips to false.
+    await indexer.close();
+    indexer = await start(true);
+    const overrideInfo = (await (
+      await fetch(`${indexer.baseUrl}/api/indexer-info`)
+    ).json()) as IndexerInfo;
+    assert.equal(overrideInfo.kaspaAnchorBinding, false);
+
+    const overrideTxId = 'ee'.repeat(32);
+    state.transactions.set(overrideTxId, {
+      transaction_id: overrideTxId,
+      payload: '',
+      outputs: [{ amount: 2_500, script_public_key_address: feeAddress }],
+    });
+    const override = await signListing(
+      creator,
+      sampledListingBody(creator.creator_id, { listingId: 'kaspa-sampled-override' }),
+    );
+    const overrideRes = await postJson(indexer, '/api/listings', {
+      signedListing: override,
+      anchorTxId: overrideTxId,
+    });
+    assert.equal(overrideRes.status, 201);
+    const overrideSaved = (await overrideRes.json()) as { listing: { anchorBound: boolean } };
+    assert.equal(overrideSaved.listing.anchorBound, false);
   } finally {
     if (indexer) await indexer.close();
     rmSync(workDir, { recursive: true, force: true });

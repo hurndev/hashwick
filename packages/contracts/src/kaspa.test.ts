@@ -9,6 +9,8 @@ import {
   SIG_HASH_NONE,
   SIG_HASH_SINGLE,
   SUBNETWORK_ID_NATIVE_HEX,
+  KASPA_ANCHOR_PAYLOAD_LENGTH,
+  buildKaspaAnchorTx,
   buildKaspaClaimTx,
   buildKaspaFundTx,
   buildKaspaHashLockRedeemScript,
@@ -523,6 +525,125 @@ test('buildKaspaFundTx absorbs dust change into the fee and rejects shortfalls',
         feeSompi: fee,
       }),
     /cannot cover/,
+  );
+});
+
+test('buildKaspaAnchorTx signs a payload-bound fee anchor with change', () => {
+  const { buyer } = htlcFixture();
+  const feeAddress = generateKaspaKeypair('testnet-10').address;
+  const utxo = p2pkUtxo(buyer.publicKeyHex, 10_000_000n);
+  const anchor = {
+    creatorIdPrefixHex: '11'.repeat(20),
+    listingSha256Hex: 'ab'.repeat(32),
+  };
+  const built = buildKaspaAnchorTx({
+    utxos: [utxo],
+    privateKeyHex: buyer.privateKeyHex,
+    feeAddress,
+    storefrontFeeSompi: 250_000n,
+    anchor,
+    changeAddress: buyer.address,
+    feeSompi: 5_000n,
+  });
+
+  const expectedPayload =
+    '48574b31' + '11'.repeat(20) + 'ab'.repeat(32);
+  assert.equal(built.transaction.payload, expectedPayload);
+  assert.equal(
+    kaspaHexToBytes(built.transaction.payload ?? '').length,
+    KASPA_ANCHOR_PAYLOAD_LENGTH,
+  );
+
+  assert.equal(built.transaction.outputs.length, 2);
+  assert.equal(built.transaction.outputs[0].amount, 250_000n);
+  assert.equal(
+    built.transaction.outputs[0].scriptPublicKey.scriptPublicKey,
+    kaspaAddressToScriptPublicKey(feeAddress).scriptHex,
+  );
+  assert.equal(built.transaction.outputs[1].amount, 9_745_000n);
+  assert.equal(built.changeSompi, 9_745_000n);
+  assert.equal(built.feeSompi, 5_000n);
+
+  const signature = firstPush(built.transaction.inputs[0].signatureScript);
+  const sighash = calcKaspaSchnorrSighash(
+    built.transaction,
+    [utxo],
+    0,
+    SIG_HASH_ALL,
+  );
+  assert.equal(
+    schnorr.verify(
+      signature.slice(0, 64),
+      sighash,
+      kaspaHexToBytes(buyer.publicKeyHex),
+    ),
+    true,
+  );
+
+  // The payload is committed by the signature: changing it without re-signing fails.
+  const tampered: KaspaTransaction = {
+    ...built.transaction,
+    payload: '48574b31' + '11'.repeat(20) + 'cd'.repeat(32),
+  };
+  const tamperedHash = calcKaspaSchnorrSighash(tampered, [utxo], 0, SIG_HASH_ALL);
+  assert.notDeepEqual(tamperedHash, sighash);
+  assert.equal(
+    schnorr.verify(
+      signature.slice(0, 64),
+      tamperedHash,
+      kaspaHexToBytes(buyer.publicKeyHex),
+    ),
+    false,
+  );
+});
+
+test('buildKaspaAnchorTx absorbs dust change and rejects shortfalls/mismatched keys', () => {
+  const { buyer, seller } = htlcFixture();
+  const feeAddress = generateKaspaKeypair('testnet-10').address;
+  const anchor = {
+    creatorIdPrefixHex: '22'.repeat(20),
+    listingSha256Hex: 'ef'.repeat(32),
+  };
+
+  const dustUtxo = p2pkUtxo(buyer.publicKeyHex, 305_000n);
+  const built = buildKaspaAnchorTx({
+    utxos: [dustUtxo],
+    privateKeyHex: buyer.privateKeyHex,
+    feeAddress,
+    storefrontFeeSompi: 250_000n,
+    anchor,
+    changeAddress: buyer.address,
+    feeSompi: 5_000n,
+  });
+  assert.equal(built.transaction.outputs.length, 1);
+  assert.equal(built.transaction.outputs[0].amount, 250_000n);
+  assert.equal(built.changeSompi, 0n);
+  assert.equal(built.feeSompi, 55_000n);
+
+  assert.throws(
+    () =>
+      buildKaspaAnchorTx({
+        utxos: [p2pkUtxo(buyer.publicKeyHex, 200_000n)],
+        privateKeyHex: buyer.privateKeyHex,
+        feeAddress,
+        storefrontFeeSompi: 250_000n,
+        anchor,
+        feeSompi: 5_000n,
+      }),
+    /cannot cover/,
+  );
+
+  assert.throws(
+    () =>
+      buildKaspaAnchorTx({
+        utxos: [p2pkUtxo(seller.publicKeyHex, 10_000_000n)],
+        privateKeyHex: buyer.privateKeyHex,
+        feeAddress,
+        storefrontFeeSompi: 250_000n,
+        anchor,
+        feeSompi: 5_000n,
+      }),
+    /P2PK output for the signing key/,
   );
 });
 
