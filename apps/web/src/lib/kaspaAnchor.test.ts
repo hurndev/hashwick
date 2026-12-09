@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  KASPA_DUST_THRESHOLD_SOMPI,
+  buildKaspaAnchorTx,
   deriveKaspaAnchorKeypair,
   derivePerOfferKaspaSellerKeypair,
+  kaspaAddressToScriptPublicKey,
 } from '@hashwick/contracts/browser';
 import {
   KASPA_ANCHOR_FUNDING_BUFFER_SOMPI,
@@ -85,6 +88,65 @@ describe('planKaspaAnchorFunding', () => {
     expect(plan.fundAmountSompi).toBe(
       5_000 + 8_000 + Number(KASPA_ANCHOR_FUNDING_BUFFER_SOMPI),
     );
+  });
+
+  it('funds relay fee plus a full dust threshold when the storefront fee is zero', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      mockJsonResponse({ feeSompi: 8_000, feerate: 1 }),
+    );
+
+    const plan = await planKaspaAnchorFunding({
+      rootSecretHex: ROOT,
+      creatorId: CREATOR,
+      listingId: LISTING,
+      network: 'testnet-10',
+      feeAddress: FEE_ADDRESS,
+      storefrontFeeSompi: 0,
+      anchor: ANCHOR,
+    });
+
+    // With no storefront fee output, the change output is the only output, so the buffer must clear
+    // Kaspa's dust threshold instead of the normal small rounding buffer.
+    expect(plan.relayFeeSompi).toBe(8_000);
+    expect(plan.fundAmountSompi).toBe(8_000 + Number(KASPA_DUST_THRESHOLD_SOMPI));
+    expect(plan.fundAmountSompi).toBeGreaterThanOrEqual(
+      plan.relayFeeSompi + Number(KASPA_DUST_THRESHOLD_SOMPI),
+    );
+  });
+});
+
+describe('zero-fee Kaspa anchor transactions', () => {
+  it('keeps a single change output at the derived address and commits the payload', () => {
+    const key = deriveKaspaAnchorKeypair(ROOT, CREATOR, LISTING, 'testnet-10');
+    const built = buildKaspaAnchorTx({
+      utxos: [
+        {
+          outpoint: { transactionId: 'cc'.repeat(32), index: 0 },
+          utxoEntry: {
+            amount: 200_000,
+            scriptPublicKey: `20${key.publicKeyHex}ac`,
+          },
+        },
+      ],
+      privateKeyHex: key.privateKeyHex,
+      feeAddress: FEE_ADDRESS,
+      storefrontFeeSompi: 0,
+      anchor: ANCHOR,
+      changeAddress: key.address,
+      network: 'testnet-10',
+      feeSompi: 5_000,
+    });
+
+    expect(built.transaction.payload).toBe(
+      `48574b31${ANCHOR.creatorIdPrefixHex}${ANCHOR.listingSha256Hex}`,
+    );
+    expect(built.transaction.outputs).toHaveLength(1);
+    expect(built.transaction.outputs[0].amount).toBe(195_000n);
+    expect(built.transaction.outputs[0].scriptPublicKey.scriptPublicKey).toBe(
+      kaspaAddressToScriptPublicKey(key.address).scriptHex,
+    );
+    expect(built.changeSompi).toBe(195_000n);
+    expect(built.feeSompi).toBe(5_000n);
   });
 });
 

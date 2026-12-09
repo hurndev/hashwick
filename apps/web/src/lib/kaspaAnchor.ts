@@ -5,6 +5,7 @@
 
 import {
   KASPA_DEFAULT_FEE_SOMPI,
+  KASPA_DUST_THRESHOLD_SOMPI,
   buildKaspaAnchorTx,
   deriveKaspaAnchorKeypair,
   kaspaTxToRestModel,
@@ -101,6 +102,13 @@ export async function planKaspaAnchorFunding(params: {
     params.network,
   );
   const storefrontFee = BigInt(params.storefrontFeeSompi);
+  // A zero-fee anchor has no storefront fee output, so the change output is the transaction's only
+  // output. The normal 10k-sompi buffer is below Kaspa's dust threshold and would be dropped, so
+  // fund a full dust threshold instead: the change output survives and parks back at the seller's
+  // own derived address (not spent). With a real storefront fee the fee output already guarantees
+  // an output, so the small rounding buffer remains sufficient.
+  const fundingBuffer =
+    storefrontFee === 0n ? KASPA_DUST_THRESHOLD_SOMPI : KASPA_ANCHOR_FUNDING_BUFFER_SOMPI;
   let relayFee = KASPA_DEFAULT_FEE_SOMPI;
 
   // Build a placeholder-funded draft to estimate the real relay fee from its mass.
@@ -110,7 +118,7 @@ export async function planKaspaAnchorFunding(params: {
         {
           outpoint: { transactionId: '00'.repeat(32), index: 0 },
           utxoEntry: {
-            amount: storefrontFee + relayFee + KASPA_ANCHOR_FUNDING_BUFFER_SOMPI,
+            amount: storefrontFee + relayFee + fundingBuffer,
             scriptPublicKey: `20${key.publicKeyHex}ac`,
           },
         },
@@ -130,7 +138,7 @@ export async function planKaspaAnchorFunding(params: {
     // Keep the conservative default relay fee when the estimator is unavailable.
   }
 
-  const fundAmount = storefrontFee + relayFee + KASPA_ANCHOR_FUNDING_BUFFER_SOMPI;
+  const fundAmount = storefrontFee + relayFee + fundingBuffer;
   return {
     key,
     anchorAddress: key.address,

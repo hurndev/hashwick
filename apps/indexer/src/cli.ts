@@ -114,3 +114,35 @@ const running = await startIndexerServer(
 console.log(
   `Hashwick Indexer (${chain}/${network}) running at ${running.baseUrl} (bound ${host}:${running.port})`,
 );
+
+// Graceful shutdown: close the HTTP server and SQLite store so Ctrl+C (or `npm run dev:stop`'s
+// SIGTERM) never leaves a half-written DB. The second signal force-exits, and a timeout guarantees
+// Ctrl+C always works even if `close()` hangs on a stuck SSE connection. Signal handlers live only
+// here (not in server.ts) so tests that call `startIndexerServer` directly are unaffected.
+let shuttingDown = false;
+const shutdown = async (signal: NodeJS.Signals): Promise<void> => {
+  if (shuttingDown) {
+    console.error(`[hashwick-indexer] ${signal} received while shutting down; forcing exit.`);
+    process.exit(1);
+  }
+  shuttingDown = true;
+  console.log('[hashwick-indexer] Shutting down…');
+
+  const forceExit = setTimeout(() => {
+    console.error('[hashwick-indexer] Graceful shutdown timed out; forcing exit.');
+    process.exit(1);
+  }, 5_000);
+  forceExit.unref();
+
+  try {
+    await running.close();
+    clearTimeout(forceExit);
+    process.exit(0);
+  } catch (err) {
+    console.error('[hashwick-indexer] Shutdown failed:', err);
+    process.exit(1);
+  }
+};
+
+process.on('SIGINT', () => void shutdown('SIGINT'));
+process.on('SIGTERM', () => void shutdown('SIGTERM'));
