@@ -8,6 +8,7 @@ import {
 } from '@hashwick/contracts/browser';
 import {
   KASPA_ANCHOR_COMPUTE_MASS,
+  KASPA_ANCHOR_FLOOR_FEE_SOMPI,
   KASPA_ANCHOR_FUNDING_BUFFER_SOMPI,
   buildAndBroadcastKaspaAnchor,
   planKaspaAnchorFunding,
@@ -68,7 +69,7 @@ describe('Kaspa anchor key derivation', () => {
 });
 
 describe('planKaspaAnchorFunding', () => {
-  it('uses the conservative default relay fee for fee-policy anchors', async () => {
+  it('never funds a fee-policy anchor below the relay fee floor when the feerate is low', async () => {
     const fetchMock = vi
       .spyOn(globalThis, 'fetch')
       .mockResolvedValueOnce(mockJsonResponse({ feeSompi: 8_000, feerate: 1 }));
@@ -83,19 +84,19 @@ describe('planKaspaAnchorFunding', () => {
       anchor: ANCHOR,
     });
 
-    // Fee-policy anchors keep the default relay fee: their mass is dominated by the storefront
-    // fee output's storage mass (which scales with the operator's fee size), so a feerate-based
-    // estimate only applies to the fixed-shape zero-fee anchor.
-    expect(fetchMock).not.toHaveBeenCalled();
+    // The node's fee requirement scales with the anchor's compute mass regardless of policy, so
+    // fee-policy anchors estimate too; a low feerate or an estimate outage must still fund at
+    // least the floor, which clears a 100 sompi/mass network minimum for the anchor's mass.
+    expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(plan.anchorAddress).toBe(plan.key.address);
-    expect(plan.relayFeeSompi).toBe(5_000);
+    expect(plan.relayFeeSompi).toBe(Number(KASPA_ANCHOR_FLOOR_FEE_SOMPI));
     expect(plan.fundAmountSompi).toBe(
-      5_000 + 5_000 + Number(KASPA_ANCHOR_FUNDING_BUFFER_SOMPI),
+      5_000 + Number(KASPA_ANCHOR_FLOOR_FEE_SOMPI) + Number(KASPA_ANCHOR_FUNDING_BUFFER_SOMPI),
     );
   });
 
   it('funds feerate-based relay fee plus a storage-mass-free change when the storefront fee is zero', async () => {
-    const FEERATE = 10;
+    const FEERATE = 200;
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
       mockJsonResponse({ feeSompi: 8_000, feerate: FEERATE }),
     );
@@ -113,7 +114,7 @@ describe('planKaspaAnchorFunding', () => {
     // With no storefront fee output, the change output is the only output, so the buffer must be
     // storage-mass-free (2 KAS) instead of the small rounding buffer: a dust-sized change makes
     // wallets reject the funding transaction outright ("Storage mass exceeds maximum"). The
-    // feerate-based estimate must clear the conservative default fee to take effect.
+    // feerate-based estimate must clear the never-underpay floor to take effect.
     expect(plan.relayFeeSompi).toBe(Math.ceil(KASPA_ANCHOR_COMPUTE_MASS * FEERATE * 1.25));
     expect(plan.fundAmountSompi).toBe(
       Math.ceil(KASPA_ANCHOR_COMPUTE_MASS * FEERATE * 1.25) + Number(KASPA_STORAGE_MASS_FREE_SOMPI),

@@ -28,6 +28,13 @@ export const KASPA_ANCHOR_FUNDING_BUFFER_SOMPI = 10_000n;
  * mainnet; re-measure whenever the anchor transaction shape changes.
  */
 export const KASPA_ANCHOR_COMPUTE_MASS = 1_680;
+/**
+ * Never-underpay floor for the A′ anchor relay fee: clears a 100 sompi/mass feerate (the highest
+ * observed on testnet-10) for the anchor's 1,680 compute mass with the 1.25 safety margin. A
+ * rejected anchor ("fees under the required amount") costs a full wallet re-approval, so a
+ * feerate-estimate outage must degrade to a higher fee, never to the small default.
+ */
+export const KASPA_ANCHOR_FLOOR_FEE_SOMPI = 210_000n;
 export const KASPA_ANCHOR_POLL_INTERVAL_MS = 2_000;
 
 /**
@@ -129,26 +136,30 @@ export async function planKaspaAnchorFunding(params: {
     storefrontFee === 0n ? KASPA_STORAGE_MASS_FREE_SOMPI : KASPA_ANCHOR_FUNDING_BUFFER_SOMPI;
   let relayFee = KASPA_DEFAULT_FEE_SOMPI;
 
-  // Estimate the relay fee from the live feerate and the anchor's known mass. A draft transaction
-  // cannot be run through the node's mass estimator: its placeholder outpoint does not exist
-  // on-chain, so the estimator rejects drafts and the old draft-based estimate silently fell back
-  // to the default every time. The zero-fee anchor's shape is fixed and its storage-mass-free
-  // change keeps the mass compute-only, so its fee scales deterministically with the feerate.
-  // Fee-policy anchors are dominated by the storefront fee output's storage mass, which scales
-  // with the operator's fee size, so they keep the conservative default; free policy is the
-  // recommended Kaspa storefront mode.
-  if (storefrontFee === 0n) {
-    try {
-      const { feerate } = await fetchKaspaFeeEstimateLive();
-      if (Number.isFinite(feerate) && feerate > 0) {
-        const estimated = BigInt(
-          Math.ceil(KASPA_ANCHOR_COMPUTE_MASS * feerate * 1.25),
-        );
-        if (estimated > relayFee) relayFee = estimated;
-      }
-    } catch {
-      // Keep the conservative default relay fee when the estimator is unavailable.
+  // Estimate the relay fee from the live feerate and the anchor's known compute mass. The node's
+  // fee requirement scales with COMPUTE mass (observed: "15000 fees … under the required amount of
+  // 168000 for compute mass 1680"), which is fee-size-independent: a fee-policy anchor's single
+  // output — the storefront fee — has the same compute mass as a zero-fee anchor's change. So the
+  // estimate applies to BOTH policies. A draft transaction cannot be run through the node's mass
+  // estimator (its placeholder outpoint does not exist on-chain), but the shape is fixed, so the
+  // fee scales deterministically with the feerate.
+  try {
+    const { feerate } = await fetchKaspaFeeEstimateLive();
+    if (Number.isFinite(feerate) && feerate > 0) {
+      const estimated = BigInt(
+        Math.ceil(KASPA_ANCHOR_COMPUTE_MASS * feerate * 1.25),
+      );
+      if (estimated > relayFee) relayFee = estimated;
     }
+  } catch {
+    // Keep the floor fee below when the estimator is unavailable.
+  }
+  // Never underpay the network minimum: if the feerate is unavailable, the fixed floor clears a
+  // 100 sompi/mass feerate (the highest observed on testnet-10) for the anchor's 1,680 compute
+  // mass with the 1.25 safety margin — a rejected anchor costs a full wallet re-approval, so an
+  // estimate outage must degrade to a higher fee, never to the 5,000 default.
+  if (relayFee < KASPA_ANCHOR_FLOOR_FEE_SOMPI) {
+    relayFee = KASPA_ANCHOR_FLOOR_FEE_SOMPI;
   }
 
   const fundAmount = storefrontFee + relayFee + fundingBuffer;
