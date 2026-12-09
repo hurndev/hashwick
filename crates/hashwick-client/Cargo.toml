@@ -6,7 +6,9 @@ license.workspace = true
 
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+crc32fast = "1"
 dirs = "7"
+flate2 = "1"
 hashwick-crypto = { path = "../hashwick-crypto" }
 hashwick-protocol = { path = "../hashwick-protocol" }
 hashwick-zk = { path = "../hashwick-zk" }

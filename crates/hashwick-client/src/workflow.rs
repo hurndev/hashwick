@@ -3,6 +3,7 @@
 //! All cryptographic verification, HTLC address derivation, funding-notice sealing, claim
 //! preimage extraction, key unwrapping, and refund signing happen locally in these functions.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -19,8 +20,9 @@ use hashwick_protocol::{
     verify_signed_offer_value, BchEscrowParams, BchNetwork, BchRefundParams, BchUtxo,
     BuildKaspaRefundParams, FulfillmentMode, FundedEscrowNotice, HashwickChain, HashwickNetwork,
     HashwickSwapBackup, IndexerInfo, KaspaEscrowParams, KaspaNetwork, KaspaOutpoint,
-    KaspaTransaction, KaspaTxScriptPublicKey, KaspaUtxo, KaspaUtxoEntry, ProtocolError,
-    PurchaseRequestKind, PurchaseRequestStatus, SignedWrappedOffer, SWAP_BACKUP_SCHEMA,
+    KaspaTransaction, KaspaTxScriptPublicKey, KaspaUtxo, KaspaUtxoEntry, ListingArtifact,
+    ListingBody, ProtocolError, PurchaseRequestKind, PurchaseRequestStatus, RandomSamplingSpec,
+    SignedWrappedOffer, SWAP_BACKUP_SCHEMA,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -508,6 +510,9 @@ pub fn sync_swap(
 ///
 /// Filenames are sanitized to their final component; absolute paths, `..`, empty names, and
 /// path separators are rejected, preventing any path traversal.
+///
+/// Listings published with random sampling are reassembled back into the seller's original
+/// file(s) from the container-shell manifest, instead of writing the raw slice artifacts.
 pub fn download_and_decrypt_listing(
     client: &StorefrontClient,
     verified_listing: &VerifiedListing,
@@ -527,81 +532,47 @@ pub fn download_and_decrypt_listing(
     let is_free = body.is_free_release == Some(true) || body.price_sats == 0;
     let mut outputs = Vec::new();
 
-    if is_free {
-        if body.artifacts.is_empty() {
-            let bytes =
-                client.download_verified_blob(&body.archive.sha256, &body.archive.mirrors)?;
-            let actual_sha = hex::encode(sha256(&bytes));
-            if actual_sha != body.archive.sha256.to_ascii_lowercase() {
-                return Err(ClientError::VerificationFailed(format!(
-                    "free archive SHA-256 mismatch: expected {}, got {actual_sha}",
-                    body.archive.sha256
-                )));
-            }
-            let fallback = format!("{}.bin", body.listing_id);
-            let filename = sanitize_filename(
-                body.contents
-                    .first()
-                    .map(String::as_str)
-                    .unwrap_or(&fallback),
-            )?;
-            let path = out_dir.join(&filename);
-            fs::write(&path, &bytes)?;
-            outputs.push(DecryptedOutput {
-                artifact_id: None,
-                label: None,
-                filename,
-                path,
-                sha256: actual_sha,
-                size_bytes: bytes.len() as u64,
-            });
-        } else {
-            for artifact in &body.artifacts {
-                let bytes = client
-                    .download_verified_blob(&artifact.source.sha256, &artifact.source.mirrors)?;
-                let actual_sha = hex::encode(sha256(&bytes));
-                if actual_sha != artifact.plaintext_sha256.to_ascii_lowercase() {
-                    return Err(ClientError::VerificationFailed(format!(
-                        "free artifact '{}' plaintext SHA-256 mismatch: expected {}, got {actual_sha}",
-                        artifact.id, artifact.plaintext_sha256
-                    )));
-                }
-                let filename = sanitize_filename(&artifact.filename)?;
-                let path = out_dir.join(&filename);
-                fs::write(&path, &bytes)?;
-                outputs.push(DecryptedOutput {
-                    artifact_id: Some(artifact.id.clone()),
-                    label: Some(artifact.label.clone()),
-                    filename,
-                    path,
-                    sha256: actual_sha,
-                    size_bytes: bytes.len() as u64,
-                });
-            }
+    let k_master: Option<[u8; 32]> = if is_free {
+        None
+    } else {
+        let k_master_hex = k_master_hex.ok_or_else(|| {
+            ClientError::InvalidInput(format!(
+                "listing {} is paid; supply the unwrapped K_master from a completed swap",
+                listing.listing_id
+            ))
+        })?;
+        let k_master = decode_32(k_master_hex, "k_master_hex")?;
+        let committed = hex::encode(master_key_commitment(&k_master));
+        if committed != body.master_key_commitment.to_ascii_lowercase() {
+            return Err(ClientError::VerificationFailed(format!(
+                "K_master does not match listing masterKeyCommitment (expected {}, got {committed})",
+                body.master_key_commitment
+            )));
         }
-        return Ok(outputs);
-    }
-
-    let k_master_hex = k_master_hex.ok_or_else(|| {
-        ClientError::InvalidInput(format!(
-            "listing {} is paid; supply the unwrapped K_master from a completed swap",
-            listing.listing_id
-        ))
-    })?;
-    let k_master = decode_32(k_master_hex, "k_master_hex")?;
-    let committed = hex::encode(master_key_commitment(&k_master));
-    if committed != body.master_key_commitment.to_ascii_lowercase() {
-        return Err(ClientError::VerificationFailed(format!(
-            "K_master does not match listing masterKeyCommitment (expected {}, got {committed})",
-            body.master_key_commitment
-        )));
-    }
+        Some(k_master)
+    };
 
     if body.artifacts.is_empty() {
-        let ciphertext =
-            client.download_verified_blob(&body.archive.sha256, &body.archive.mirrors)?;
-        let plaintext = decrypt_archive(&ciphertext, &k_master)?;
-        let actual_sha = hex::encode(sha256(&plaintext));
+        // Single-archive listing (no slicing involved): one file in, one file out.
+        let bytes = match k_master {
+            None => {
+                let bytes =
+                    client.download_verified_blob(&body.archive.sha256, &body.archive.mirrors)?;
+                let actual_sha = hex::encode(sha256(&bytes));
+                if actual_sha != body.archive.sha256.to_ascii_lowercase() {
+                    return Err(ClientError::VerificationFailed(format!(
+                        "free archive SHA-256 mismatch: expected {}, got {actual_sha}",
+                        body.archive.sha256
+                    )));
+                }
+                bytes
+            }
+            Some(k_master) => {
+                let ciphertext =
+                    client.download_verified_blob(&body.archive.sha256, &body.archive.mirrors)?;
+                decrypt_archive(&ciphertext, &k_master)?
+            }
+        };
         let fallback = format!("{}.bin", body.listing_id);
         let filename = sanitize_filename(
             body.contents
@@ -610,44 +581,125 @@ pub fn download_and_decrypt_listing(
                 .unwrap_or(&fallback),
         )?;
         let path = out_dir.join(&filename);
-        fs::write(&path, &plaintext)?;
+        fs::write(&path, &bytes)?;
         outputs.push(DecryptedOutput {
             artifact_id: None,
             label: None,
             filename,
             path,
-            sha256: actual_sha,
-            size_bytes: plaintext.len() as u64,
+            sha256: hex::encode(sha256(&bytes)),
+            size_bytes: bytes.len() as u64,
         });
         return Ok(outputs);
     }
 
+    // Artifact listing: either plain slice files or a randomly sampled container. Sampled
+    // listings keep every artifact in memory only until the original file(s) are rebuilt.
+    let k_master_ref = k_master.as_ref();
+    let sampled = body.random_sampling.is_some();
+    let mut decrypted: HashMap<String, Vec<u8>> = HashMap::new();
     for artifact in &body.artifacts {
-        let salt: [u8; 32] = decode_32(&artifact.key_salt_hex, "keySaltHex")?;
-        let (_, item_key) = derive_item_key(&k_master, &artifact.id, &salt);
-        let ciphertext =
-            client.download_verified_blob(&artifact.source.sha256, &artifact.source.mirrors)?;
-        let plaintext = decrypt_archive(&ciphertext, &item_key)?;
-        let actual_sha = hex::encode(sha256(&plaintext));
-        if actual_sha != artifact.plaintext_sha256.to_ascii_lowercase() {
-            return Err(ClientError::VerificationFailed(format!(
-                "decrypted artifact '{}' plaintext SHA-256 mismatch: expected {}, got {actual_sha}",
-                artifact.id, artifact.plaintext_sha256
-            )));
+        let plaintext = load_artifact_plaintext(client, artifact, k_master_ref)?;
+        if sampled {
+            decrypted.insert(artifact.id.clone(), plaintext);
+        } else {
+            outputs.push(write_decrypted_artifact(artifact, &plaintext, out_dir)?);
         }
-        let filename = sanitize_filename(&artifact.filename)?;
-        let path = out_dir.join(&filename);
-        fs::write(&path, &plaintext)?;
-        outputs.push(DecryptedOutput {
-            artifact_id: Some(artifact.id.clone()),
-            label: Some(artifact.label.clone()),
-            filename,
-            path,
-            sha256: actual_sha,
-            size_bytes: plaintext.len() as u64,
-        });
+    }
+    if sampled {
+        for file in reassemble_sampled_listing(body, &decrypted)? {
+            let filename = sanitize_filename(&file.filename)?;
+            let path = out_dir.join(&filename);
+            fs::write(&path, &file.bytes)?;
+            outputs.push(DecryptedOutput {
+                artifact_id: None,
+                label: None,
+                filename,
+                path,
+                sha256: hex::encode(sha256(&file.bytes)),
+                size_bytes: file.bytes.len() as u64,
+            });
+        }
     }
     Ok(outputs)
+}
+
+/// Fetch one artifact blob and return its verified plaintext: free listings publish artifacts
+/// as plaintext blobs, paid listings encrypt each slice under its own K_item.
+fn load_artifact_plaintext(
+    client: &StorefrontClient,
+    artifact: &ListingArtifact,
+    k_master: Option<&[u8; 32]>,
+) -> Result<Vec<u8>, ClientError> {
+    let ciphertext =
+        client.download_verified_blob(&artifact.source.sha256, &artifact.source.mirrors)?;
+    let plaintext = match k_master {
+        None => ciphertext,
+        Some(k_master) => {
+            let salt: [u8; 32] = decode_32(&artifact.key_salt_hex, "keySaltHex")?;
+            let (_, item_key) = derive_item_key(k_master, &artifact.id, &salt);
+            decrypt_archive(&ciphertext, &item_key)?
+        }
+    };
+    let actual_sha = hex::encode(sha256(&plaintext));
+    if actual_sha != artifact.plaintext_sha256.to_ascii_lowercase() {
+        return Err(ClientError::VerificationFailed(format!(
+            "artifact '{}' plaintext SHA-256 mismatch: expected {}, got {actual_sha}",
+            artifact.id, artifact.plaintext_sha256
+        )));
+    }
+    Ok(plaintext)
+}
+
+/// Write one decrypted artifact to `out_dir` (plain, non-sampled listings).
+fn write_decrypted_artifact(
+    artifact: &ListingArtifact,
+    plaintext: &[u8],
+    out_dir: &Path,
+) -> Result<DecryptedOutput, ClientError> {
+    let filename = sanitize_filename(&artifact.filename)?;
+    let path = out_dir.join(&filename);
+    fs::write(&path, plaintext)?;
+    Ok(DecryptedOutput {
+        artifact_id: Some(artifact.id.clone()),
+        label: Some(artifact.label.clone()),
+        filename,
+        path,
+        sha256: hex::encode(sha256(plaintext)),
+        size_bytes: plaintext.len() as u64,
+    })
+}
+
+/// Rebuild the seller's original file(s) from a randomly sampled listing's container shell.
+fn reassemble_sampled_listing(
+    body: &ListingBody,
+    decrypted: &HashMap<String, Vec<u8>>,
+) -> Result<Vec<crate::reassemble::ReassembledFile>, ClientError> {
+    let Some(value) = body.random_sampling.as_ref() else {
+        return Err(ClientError::InvalidInput(
+            "listing has no random sampling commitment".to_string(),
+        ));
+    };
+    let spec = RandomSamplingSpec::from_value(value).map_err(|error| {
+        ClientError::VerificationFailed(format!(
+            "listing random sampling commitment is invalid: {error}"
+        ))
+    })?;
+    let shell_id = spec.container_shell_artifact_id.as_deref().ok_or_else(|| {
+        ClientError::VerificationFailed(
+            "random sampling commitment does not reference a container shell".to_string(),
+        )
+    })?;
+    let shell = decrypted.get(shell_id).ok_or_else(|| {
+        ClientError::VerificationFailed(format!(
+            "container shell artifact '{shell_id}' is missing from the decrypted listing"
+        ))
+    })?;
+    crate::reassemble::reassemble_random_sampling(shell, decrypted).map_err(|error| {
+        ClientError::VerificationFailed(format!(
+            "reassembling the original file(s) failed: {error}"
+        ))
+    })
 }
 
 /// Build and optionally broadcast the buyer's unilateral CSV timeout refund.
