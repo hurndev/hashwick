@@ -1,11 +1,13 @@
 import React from 'react';
 import {
   ArrowRight,
+  ArrowUpRight,
   ChevronDown,
   GitBranch,
   Globe,
   KeyRound,
   Lock,
+  Mail,
   RotateCcw,
   ShieldCheck,
   Shuffle,
@@ -13,6 +15,16 @@ import {
 } from 'lucide-react';
 import { chainName, chainTicker, type HashwickChain } from '../lib/chainConfig';
 import { BackButton } from './BackButton';
+
+const DISCORD_INVITE_URL = 'https://discord.gg/Zx2Jt2kevz';
+const CONTACT_EMAIL = 'hurndev@proton.me';
+
+/** Discord brand mark (Simple Icons path), tinted via `currentColor`. */
+const DiscordIcon: React.FC<{ className?: string }> = ({ className }) => (
+  <svg viewBox="0 0 24 24" fill="currentColor" className={className} aria-hidden="true">
+    <path d="M20.317 4.37a19.79 19.79 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.21.375-.445.865-.608 1.25a18.27 18.27 0 0 0-5.487 0 12.64 12.64 0 0 0-.617-1.25.077.077 0 0 0-.079-.037A19.736 19.736 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C.533 9.046-.32 13.58.099 18.058a.082.082 0 0 0 .031.056 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028 14.09 14.09 0 0 0 1.226-1.994.076.076 0 0 0-.041-.106 13.107 13.107 0 0 1-1.872-.892.077.077 0 0 1-.008-.128 10.2 10.2 0 0 0 .372-.292.074.074 0 0 1 .077-.01c3.928 1.793 8.18 1.793 12.062 0a.074.074 0 0 1 .078.01c.12.098.246.198.373.292a.077.077 0 0 1-.006.128 12.3 12.3 0 0 1-1.873.891.077.077 0 0 0-.041.107c.36.698.772 1.363 1.225 1.993a.076.076 0 0 0 .084.029 19.84 19.84 0 0 0 6.002-3.03.077.077 0 0 0 .032-.055c.5-5.177-.839-9.674-3.549-13.66a.061.061 0 0 0-.031-.029ZM8.02 15.331c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.157 2.418Zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.946 2.418-2.157 2.418Z" />
+  </svg>
+);
 
 interface AboutPageProps {
   chain?: HashwickChain;
@@ -268,6 +280,53 @@ export const AboutPage: React.FC<AboutPageProps> = ({
           View Flowchart
           <ArrowRight className="h-4 w-4" />
         </button>
+      </section>
+
+      {/* Community & Contact */}
+      <section className="space-y-5">
+        <h2 className="font-wordmark text-xl font-bold tracking-[-0.02em] text-[var(--hw-ink)]">
+          Get in touch
+        </h2>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <a
+            href={DISCORD_INVITE_URL}
+            target="_blank"
+            rel="noreferrer"
+            className="group rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-5 flex flex-col gap-3 hover:border-[var(--hw-border-strong)] transition-colors cursor-pointer"
+          >
+            <div className="h-9 w-9 rounded-xl bg-[var(--hw-surface-subtle)] border border-[var(--hw-border)] flex items-center justify-center shrink-0 text-[var(--hw-accent)]">
+              <DiscordIcon className="h-4 w-4" />
+            </div>
+            <div className="space-y-1.5">
+              <h3 className="text-base font-bold text-[var(--hw-ink)]">Join the Discord</h3>
+              <p className="text-base leading-relaxed text-[var(--hw-ink-muted)]">
+                Chat with other users and the developer.
+              </p>
+            </div>
+            <span className="inline-flex items-center gap-1.5 text-sm font-bold text-[var(--hw-accent)] group-hover:underline">
+              discord.gg/Zx2Jt2kevz
+              <ArrowUpRight className="h-3.5 w-3.5" />
+            </span>
+          </a>
+
+          <a
+            href={`mailto:${CONTACT_EMAIL}`}
+            className="group rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-5 flex flex-col gap-3 hover:border-[var(--hw-border-strong)] transition-colors cursor-pointer"
+          >
+            <div className="h-9 w-9 rounded-xl bg-[var(--hw-surface-subtle)] border border-[var(--hw-border)] flex items-center justify-center shrink-0 text-[var(--hw-verified)]">
+              <Mail className="h-4 w-4" />
+            </div>
+            <div className="space-y-1.5">
+              <h3 className="text-base font-bold text-[var(--hw-ink)]">Email the developer</h3>
+              <p className="text-base leading-relaxed text-[var(--hw-ink-muted)]">
+                Questions, feedback, or a listing issue — send an email directly.
+              </p>
+            </div>
+            <span className="inline-flex items-center gap-1.5 text-sm font-mono-code font-bold text-[var(--hw-verified)] group-hover:underline break-all">
+              {CONTACT_EMAIL}
+            </span>
+          </a>
+        </div>
       </section>
     </div>
   );
