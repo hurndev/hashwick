@@ -424,9 +424,11 @@ SampleBarWidget *makeSampleBar(QWidget *parent, const QList<QPair<double, double
 // (Brand mark rendering lives at global scope below — see hashwickMarkPixmap.)
 
 // White silhouette of the Hashwick mark, tiled into hidden bands at low opacity.
+// Straight (non-premultiplied) alpha: forcing white into a premultiplied image
+// produces invalid data that renders as solid blobs and loses the mark's shape.
 QPixmap hashwickMarkWatermark(int heightPx) {
     QPixmap source = hashwickMarkPixmap(heightPx);
-    QImage image = source.toImage().convertToFormat(QImage::Format_ARGB32_Premultiplied);
+    QImage image = source.toImage().convertToFormat(QImage::Format_ARGB32);
     for (int y = 0; y < image.height(); ++y) {
         QRgb *line = reinterpret_cast<QRgb *>(image.scanLine(y));
         for (int x = 0; x < image.width(); ++x) {
@@ -486,17 +488,19 @@ QPixmap composeBandedImage(int imageWidth, int imageHeight, const QString &group
         const QRectF gapRect(0, gaps[gapIndex].first * scale, canvasW, gaps[gapIndex].second * scale);
         if (gapRect.height() < 2.0)
             continue;
-        const int markH = qMax(1, int(qMin(gapRect.height() * 0.76, 40.0)));
-        const QPixmap mark = hashwickMarkWatermark(markH);
+        const int markH = qMax(18, int(qMin(gapRect.height() * 0.9, 56.0)));
+        // Supersample 2x and downscale on draw so the mark's counters stay crisp.
+        const QPixmap mark = hashwickMarkWatermark(markH * 2);
         double frac = seed + gapIndex * 0.61803398875;
         frac -= std::floor(frac);
         const int offsetPx = int(std::round(frac * 150.0));
         painter.save();
         painter.setClipRect(gapRect);
         painter.setOpacity(0.11);
-        for (double x = gapRect.left() - offsetPx - mark.width(); x < gapRect.right();
-             x += mark.width() + 8) {
-            painter.drawPixmap(int(x), int(gapRect.center().y() - mark.height() / 2.0), mark);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform);
+        for (double x = gapRect.left() - offsetPx - markH; x < gapRect.right(); x += markH + 16) {
+            const QRectF dest(x, gapRect.center().y() - markH / 2.0, markH, markH);
+            painter.drawPixmap(dest, mark);
         }
         painter.restore();
     }
