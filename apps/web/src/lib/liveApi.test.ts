@@ -1,10 +1,14 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   adaptSummaryRow,
   fetchChainStatus,
+  fetchListingByIdLive,
   fetchLiveListings,
   fetchLiveRequests,
+  loadCatalogSnapshot,
+  prefetchListingById,
   resetPolledFetchCacheForTests,
+  saveCatalogSnapshot,
   uploadBlobWithRetry,
   type SummaryListingRow,
 } from './liveApi';
@@ -267,5 +271,54 @@ describe('fetchLiveListings', () => {
 
     expect(first).not.toBeNull();
     expect(second).toBe(first);
+  });
+});
+
+describe('catalog snapshot', () => {
+  const store = new Map<string, string>();
+  beforeEach(() => {
+    store.clear();
+    Object.defineProperty(window, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: (key: string) => store.get(key) ?? null,
+        setItem: (key: string, val: string) => store.set(key, val),
+        removeItem: (key: string) => store.delete(key),
+        clear: () => store.clear(),
+      },
+    });
+  });
+
+  it('round-trips adapted rows through localStorage', () => {
+    const rows = [adaptSummaryRow(summaryRow('snap-1'))];
+    saveCatalogSnapshot(rows);
+    const loaded = loadCatalogSnapshot();
+    expect(loaded).not.toBeNull();
+    expect(loaded!.map((r) => r.listingId)).toEqual(['snap-1']);
+    expect(loaded![0]!.summaryOnly).toBe(true);
+  });
+
+  it('returns null for missing or malformed snapshots', () => {
+    expect(loadCatalogSnapshot()).toBeNull();
+    saveCatalogSnapshot([adaptSummaryRow(summaryRow('seed'))]);
+    const key = [...store.keys()].find((k) => k.startsWith('hashwick.catalogSnapshot'));
+    expect(key).toBeTruthy();
+    store.set(key!, JSON.stringify({ rows: [{ nope: true }] }));
+    expect(loadCatalogSnapshot()).toBeNull();
+  });
+});
+
+describe('listing detail prefetch cache', () => {
+  it('prefetch warms the cache so the detail fetch needs no second request', async () => {
+    const row = { listingId: 'detail-1', signedListing: { body: { listingId: 'detail-1' } } };
+    const fetchMock = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(mockResponse(200, { listing: row }));
+
+    prefetchListingById('detail-1');
+    const fetched = await fetchListingByIdLive('detail-1');
+
+    expect(fetched).toEqual(row);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });
