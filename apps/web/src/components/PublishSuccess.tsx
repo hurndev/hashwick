@@ -4,7 +4,7 @@ import type { HashwickChain } from '../lib/chainConfig';
 import { formatRefundWindow } from '../lib/format';
 import { fetchLiveListings } from '../lib/liveApi';
 import { revealRandomSamplesForListing } from '../lib/sellerRandomSamples';
-import { loadSellerVault } from '../lib/sellerVault';
+import { loadSellerVault } from '../lib/sellerVaultStorage';
 import { CopyableHash } from './CopyableHash';
 
 interface PublishSuccessProps {

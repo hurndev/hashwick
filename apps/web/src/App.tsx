@@ -1,4 +1,13 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, {
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type ComponentType,
+  type ReactNode,
+} from 'react';
 import {
   ArrowLeft,
   LayoutDashboard,
@@ -16,7 +25,7 @@ import { LISTING_CATEGORIES, Listing, STOREFRONT_INFO } from './data/catalog';
 import { computeLiveUsdEstimate, formatRefundWindow } from './lib/format';
 import { isOpenBuyerSwap, isSellerPendingRequest } from './lib/requestStatus';
 import { loadBuyerVault, type StoredBuyerSwap } from './lib/buyerVault';
-import { fetchBrowserSellerListings, loadSellerVault } from './lib/sellerVault';
+import { loadSellerVault, type SellerVault } from './lib/sellerVaultStorage';
 import {
   fetchChainStatus,
   fetchFiatRatesLive,
@@ -50,13 +59,126 @@ import { ChainSwitcher } from './components/ChainSwitcher';
 import { CatalogPage } from './components/CatalogPage';
 import { AboutPage } from './components/AboutPage';
 import { CreatorPage } from './components/CreatorPage';
-import { HowItWorksPage } from './components/HowItWorksPage';
 import { ListingPage } from './components/ListingPage';
-import { ModerationPage } from './components/ModerationPage';
-import { PublishPage } from './components/PublishPage';
 import { PurchasesPage } from './components/PurchasesPage';
-import { SellerDashboardPage } from './components/SellerDashboardPage';
 import { WalletConnectModal } from './components/WalletConnectModal';
+
+/**
+ * Heavy, infrequently-landing routes are code-split out of the initial bundle
+ * (they carry pdf-lib, KaTeX, and the dashboard/editors). Catalog, listing,
+ * purchases, and creator pages stay eager — those are the browsing paths.
+ */
+const CHUNK_RELOAD_KEY = 'hashwick.chunkReloadV1';
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- lazy() constrains to ComponentType<any> internally
+type AnyComponentType = ComponentType<any>;
+
+function lazyRoute(
+  factory: () => Promise<{ default: AnyComponentType }>,
+): React.LazyExoticComponent<AnyComponentType> {
+  return lazy(async () => {
+    try {
+      const mod = await factory();
+      try {
+        window.sessionStorage.removeItem(CHUNK_RELOAD_KEY);
+      } catch {
+        // ignore storage errors
+      }
+      return mod;
+    } catch (err) {
+      // A stale index.html can reference chunk hashes from a previous deploy.
+      // Reload once to pick up the current shell instead of a blank page.
+      let alreadyReloaded = false;
+      try {
+        alreadyReloaded = Boolean(window.sessionStorage.getItem(CHUNK_RELOAD_KEY));
+        if (!alreadyReloaded) window.sessionStorage.setItem(CHUNK_RELOAD_KEY, '1');
+      } catch {
+        // ignore storage errors
+      }
+      if (!alreadyReloaded) {
+        window.location.reload();
+        return new Promise<{ default: AnyComponentType }>(() => {});
+      }
+      throw err;
+    }
+  });
+}
+
+const PublishPage = lazyRoute(() =>
+  import('./components/PublishPage').then((m) => ({ default: m.PublishPage })),
+) as unknown as React.LazyExoticComponent<typeof import('./components/PublishPage').PublishPage>;
+const SellerDashboardPage = lazyRoute(() =>
+  import('./components/SellerDashboardPage').then((m) => ({ default: m.SellerDashboardPage })),
+) as unknown as React.LazyExoticComponent<
+  typeof import('./components/SellerDashboardPage').SellerDashboardPage
+>;
+const ModerationPage = lazyRoute(() =>
+  import('./components/ModerationPage').then((m) => ({ default: m.ModerationPage })),
+) as unknown as React.LazyExoticComponent<
+  typeof import('./components/ModerationPage').ModerationPage
+>;
+const HowItWorksPage = lazyRoute(() =>
+  import('./components/HowItWorksPage').then((m) => ({ default: m.HowItWorksPage })),
+) as unknown as React.LazyExoticComponent<
+  typeof import('./components/HowItWorksPage').HowItWorksPage
+>;
+
+/** Warm the seller chunks on Sell hover/focus so navigation feels instant. */
+/** The full seller module drags the publish/sampling graph; load it only when a vault exists. */
+async function fetchBrowserSellerListingsLazy(vault: SellerVault) {
+  const { fetchBrowserSellerListings } = await import('./lib/sellerVault');
+  return fetchBrowserSellerListings(vault);
+}
+
+function prefetchSellerRoutes() {
+  void import('./components/SellerDashboardPage');
+  void import('./components/PublishPage');
+}
+
+class RouteErrorBoundary extends React.Component<
+  { children: ReactNode },
+  { failed: boolean }
+> {
+  state = { failed: false };
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-10 text-center space-y-3">
+        <p className="text-base font-semibold text-[var(--hw-ink)]">This page failed to load</p>
+        <p className="text-sm text-[var(--hw-ink-muted)]">
+          A newer app version may have been deployed. Reload to continue.
+        </p>
+        <button
+          type="button"
+          onClick={() => window.location.reload()}
+          className="rounded-xl px-4 py-2 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] cursor-pointer"
+        >
+          Reload
+        </button>
+      </div>
+    );
+  }
+}
+
+function LazyRoute({ children }: { children: ReactNode }) {
+  return (
+    <RouteErrorBoundary>
+      <Suspense
+        fallback={
+          <div className="py-20 flex flex-col items-center justify-center gap-3 text-sm text-[var(--hw-ink-muted)]">
+            <Loader2 className="h-6 w-6 animate-spin text-[var(--hw-accent)]" />
+            <span>Loading…</span>
+          </div>
+        }
+      >
+        {children}
+      </Suspense>
+    </RouteErrorBoundary>
+  );
+}
 
 type AppRoute =
   | { page: 'catalog' }
@@ -302,7 +424,7 @@ export const App: React.FC = () => {
         fetchLiveListings(),
         fetchLiveRequests(),
         fetchFiatRatesLive(),
-        sellerVault ? fetchBrowserSellerListings(sellerVault).catch(() => null) : Promise.resolve(null),
+        sellerVault ? fetchBrowserSellerListingsLazy(sellerVault).catch(() => null) : Promise.resolve(null),
       ]);
       setWalletStatus((current) =>
         JSON.stringify(current) === JSON.stringify(status) ? current : status,
@@ -575,6 +697,8 @@ export const App: React.FC = () => {
             </button>
 
             <button
+              onMouseEnter={prefetchSellerRoutes}
+              onFocus={prefetchSellerRoutes}
               onClick={() => {
                 void refreshLiveState(false);
                 navigate({ page: 'seller' });
@@ -673,6 +797,8 @@ export const App: React.FC = () => {
 
             <button
               type="button"
+              onMouseEnter={prefetchSellerRoutes}
+              onFocus={prefetchSellerRoutes}
               onClick={() => {
                 void refreshLiveState(false);
                 navigate({ page: 'seller' });
@@ -871,24 +997,26 @@ export const App: React.FC = () => {
         )}
 
         {route.page === 'seller' && (
-          <SellerDashboardPage
-            walletStatus={walletStatus}
-            connectedWallet={connectedWallet}
-            chain={activeChain}
-            network={activeNetwork}
-            requests={liveRequests}
-            listingRows={mergedSellerListingRows}
-            salesLoading={!requestsLoaded}
-            storefrontRefreshing={refreshing}
-            onOpenListing={(listingId) => navigate({ page: 'listing', listingId })}
-            onEditListing={(listingId) => navigate({ page: 'edit-listing', listingId })}
-            onOpenWalletConnect={() => setWalletModalOpen(true)}
-            onOpenPublish={() => navigate({ page: 'publish' })}
-            onRefresh={refreshLiveState}
-            onBack={() => navigate({ page: 'catalog' })}
-            initialPromptIdentity={promptSellerIdentity}
-            onConsumePromptIdentity={() => setPromptSellerIdentity(false)}
-          />
+          <LazyRoute>
+            <SellerDashboardPage
+              walletStatus={walletStatus}
+              connectedWallet={connectedWallet}
+              chain={activeChain}
+              network={activeNetwork}
+              requests={liveRequests}
+              listingRows={mergedSellerListingRows}
+              salesLoading={!requestsLoaded}
+              storefrontRefreshing={refreshing}
+              onOpenListing={(listingId) => navigate({ page: 'listing', listingId })}
+              onEditListing={(listingId) => navigate({ page: 'edit-listing', listingId })}
+              onOpenWalletConnect={() => setWalletModalOpen(true)}
+              onOpenPublish={() => navigate({ page: 'publish' })}
+              onRefresh={refreshLiveState}
+              onBack={() => navigate({ page: 'catalog' })}
+              initialPromptIdentity={promptSellerIdentity}
+              onConsumePromptIdentity={() => setPromptSellerIdentity(false)}
+            />
+          </LazyRoute>
         )}
 
         {route.page === 'edit-listing' && (() => {
@@ -907,8 +1035,9 @@ export const App: React.FC = () => {
               <span>Loading listing…</span>
             </div>
           ) : editingRow ? (
-            <PublishPage
-              key={`edit:${editingRow.listingId}`}
+            <LazyRoute>
+              <PublishPage
+                key={`edit:${editingRow.listingId}`}
               editingListing={editingRow}
               chain={activeChain}
               network={activeNetwork}
@@ -919,8 +1048,9 @@ export const App: React.FC = () => {
               onOpenWalletConnect={() => setWalletModalOpen(true)}
               onPublished={refreshLiveState}
               onOpenListing={(listingId) => navigate({ page: 'listing', listingId })}
-              onBack={() => navigate({ page: 'seller' })}
-            />
+                onBack={() => navigate({ page: 'seller' })}
+              />
+            </LazyRoute>
           ) : (
             <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-10 text-center space-y-3">
               <p className="text-base font-semibold text-[var(--hw-ink)]">Listing not found</p>
@@ -936,11 +1066,13 @@ export const App: React.FC = () => {
         })()}
 
         {route.page === 'moderation' && (
-          <ModerationPage
-            walletStatus={walletStatus}
-            onRefresh={refreshLiveState}
-            onBack={() => navigate({ page: 'catalog' })}
-          />
+          <LazyRoute>
+            <ModerationPage
+              walletStatus={walletStatus}
+              onRefresh={refreshLiveState}
+              onBack={() => navigate({ page: 'catalog' })}
+            />
+          </LazyRoute>
         )}
 
         {route.page === 'about' && (
@@ -952,25 +1084,29 @@ export const App: React.FC = () => {
         )}
 
         {route.page === 'how-it-works' && (
-          <HowItWorksPage
-            chain={activeChain}
-            onBackToAbout={() => navigate({ page: 'about' })}
-          />
+          <LazyRoute>
+            <HowItWorksPage
+              chain={activeChain}
+              onBackToAbout={() => navigate({ page: 'about' })}
+            />
+          </LazyRoute>
         )}
 
         {route.page === 'publish' && (
-          <PublishPage
-            chain={activeChain}
-            network={activeNetwork}
-            liveMode={isLiveBackend}
-            hasDevWallet={hasDevWallet}
-            connectedWallet={connectedWallet}
-            indexerInfo={indexerInfo}
-            onOpenWalletConnect={() => setWalletModalOpen(true)}
-            onPublished={refreshLiveState}
-            onOpenListing={(listingId) => navigate({ page: 'listing', listingId })}
-            onBack={() => navigate({ page: 'catalog' })}
-          />
+          <LazyRoute>
+            <PublishPage
+              chain={activeChain}
+              network={activeNetwork}
+              liveMode={isLiveBackend}
+              hasDevWallet={hasDevWallet}
+              connectedWallet={connectedWallet}
+              indexerInfo={indexerInfo}
+              onOpenWalletConnect={() => setWalletModalOpen(true)}
+              onPublished={refreshLiveState}
+              onOpenListing={(listingId) => navigate({ page: 'listing', listingId })}
+              onBack={() => navigate({ page: 'catalog' })}
+            />
+          </LazyRoute>
         )}
 
         {route.page === 'catalog' && (

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -17,11 +17,15 @@ import {
   submitSellerReportReplyLive,
   type LiveDefectReport,
 } from '../lib/liveApi';
-import { buildSignedSellerReportReply, loadSellerVault } from '../lib/sellerVault';
+import { buildSignedSellerReportReply, loadSellerVault } from '../lib/sellerVaultStorage';
 import { computeItemTag16Hex, wasmCrypto } from '../lib/wasmCrypto';
 import { CopyableHash } from './CopyableHash';
 import { getActiveChain } from '../lib/chainConfig';
-import { RandomSamplesPanel } from './RandomSamplesPanel';
+// Lazy: the panel pulls the random-sampling slicers (incl. pdf-lib) into its
+// chunk; the listing page shouldn't pay for them on first render.
+const RandomSamplesPanel = lazy(() =>
+  import('./RandomSamplesPanel').then((m) => ({ default: m.RandomSamplesPanel })),
+);
 
 const AUTO_LOAD_PREVIEW_MAX_BYTES = 25 * 1024 * 1024;
 
@@ -390,7 +394,9 @@ export const ListingAbout: React.FC<{ listing: Listing }> = ({ listing }) => {
               </div>
             )}
 
-            <RandomSamplesPanel listing={listing} />
+            <Suspense fallback={null}>
+              <RandomSamplesPanel listing={listing} />
+            </Suspense>
           </div>
 
           {/* Buyer-verified defect reports & signed creator replies */}

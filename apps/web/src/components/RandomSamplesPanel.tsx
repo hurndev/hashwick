@@ -15,7 +15,7 @@ import {
   resolveSliceSourceFilenames,
   selectRandomSampleSlicesBrowser,
 } from '../lib/randomSampling';
-import { canonicalJson } from '../lib/sellerVault';
+import { canonicalJson } from '../lib/sellerVaultStorage';
 import { getActiveChain } from '../lib/chainConfig';
 import { bytesToHex, computeItemTag16Hex, wasmCrypto } from '../lib/wasmCrypto';
 import { SamplePreviewList, type RenderableRandomSample } from './SamplePreviewList';

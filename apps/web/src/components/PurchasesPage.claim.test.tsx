@@ -48,7 +48,7 @@ vi.mock('../lib/wasmCrypto', () => ({
   hexToBytes: (hex: string) => new Uint8Array(Buffer.from(hex, 'hex')),
 }));
 
-vi.mock('../lib/sellerVault', () => ({
+vi.mock('../lib/sellerVaultStorage', () => ({
   sha256HexBrowser: mocks.sha256HexBrowser,
 }));
 

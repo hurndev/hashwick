@@ -60,7 +60,7 @@ import {
   type LivePurchaseRequest,
 } from '../lib/liveApi';
 import { bytesToHex, hexToBytes, wasmCrypto } from '../lib/wasmCrypto';
-import { canonicalOfferBytesBrowser, loadSellerVault, sha256HexBrowser } from '../lib/sellerVault';
+import { canonicalOfferBytesBrowser, loadSellerVault, sha256HexBrowser } from '../lib/sellerVaultStorage';
 import {
   notificationsEnabled,
   notificationsSupported,
@@ -82,7 +82,6 @@ import { ListingCheckoutPanel } from './ListingCheckoutPanel';
 import { DirectExtraCopiesPanel } from './DirectExtraCopiesPanel';
 import { DirectSupportPanel } from './DirectSupportPanel';
 import { downloadBlob, downloadJsonFile } from '../lib/download';
-import { reassembleRandomSampling } from '../lib/randomSampling';
 
 /** Bounded automatic attempts to recover the key from a freshly-detected seller claim. */
 const MAX_CLAIM_RECOVERY_ATTEMPTS = 8;
@@ -1448,6 +1447,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
         completedBytes += artifact.plaintextSizeBytes;
         setDecryptProgress({ processedBytes: completedBytes, totalBytes });
       }
+      const { reassembleRandomSampling } = await import('../lib/randomSampling');
       const rebuilt = await reassembleRandomSampling(shellBytes, decryptedSlices);
       downloadBlob(
         new Blob([new Uint8Array(rebuilt.bytes)], { type: rebuilt.mimeType }),

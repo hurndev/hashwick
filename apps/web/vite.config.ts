@@ -54,6 +54,22 @@ export default defineConfig(({ mode }) => {
     build: {
       target: 'esnext',
       chunkSizeWarningLimit: 2000,
+      rollupOptions: {
+        output: {
+          // React rarely changes between deploys; isolating it keeps app-code
+          // changes from invalidating the largest shared chunk in every cache.
+          manualChunks(id) {
+            if (
+              id.includes('node_modules/react-dom') ||
+              id.includes('node_modules/react/') ||
+              id.includes('node_modules/scheduler')
+            ) {
+              return 'vendor-react';
+            }
+            return undefined;
+          },
+        },
+      },
     },
     optimizeDeps: {
       esbuildOptions: {

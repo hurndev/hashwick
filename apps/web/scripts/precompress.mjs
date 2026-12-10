@@ -5,7 +5,7 @@
 // so compression cost is paid once at build time, never per request.
 // Runs automatically via the `postbuild` npm script after `vite build`.
 
-import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { extname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { brotliCompressSync, constants, gzipSync } from 'node:zlib';

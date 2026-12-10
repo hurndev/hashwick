@@ -42,7 +42,7 @@ import { isEscrowLockedSwap, isRequestOffered } from '../lib/requestStatus';
 import { chainTicker, type HashwickChain, type HashwickNetwork } from '../lib/chainConfig';
 import { downloadJsonFile } from '../lib/download';
 import { hexToBytes, wasmCrypto } from '../lib/wasmCrypto';
-import { sha256HexBrowser } from '../lib/sellerVault';
+import { sha256HexBrowser } from '../lib/sellerVaultStorage';
 import { BackButton } from './BackButton';
 import { CopyableHash } from './CopyableHash';
 

@@ -17,7 +17,7 @@ import {
   fetchPurchaseRequestLive,
   type LivePurchaseRequest,
 } from '../lib/liveApi';
-import { canonicalDirectInvoiceBytesBrowser } from '../lib/sellerVault';
+import { canonicalDirectInvoiceBytesBrowser } from '../lib/sellerVaultStorage';
 import { bchWalletConnector, type ConnectedWalletState } from '../lib/walletConnector';
 import { bytesToHex, wasmCrypto } from '../lib/wasmCrypto';
 import { CopyableHash } from './CopyableHash';
