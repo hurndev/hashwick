@@ -1,0 +1,28 @@
+[package]
+name = "hashwick-qt"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+# Standalone crate: intentionally NOT a member of the root workspace, so reverting this
+# port is `rm -rf crates/hashwick-qt` and nothing else changes.
+[workspace]
+
+[[bin]]
+name = "hashwick-qt"
+path = "src/main.rs"
+
+[dependencies]
+cxx = "1"
+cxx-qt = "0.8"
+cxx-qt-lib = { version = "0.8", features = ["qt_gui"] }
+dirs = "7"
+hashwick-client = { path = "../hashwick-client" }
+hashwick-crypto = { path = "../hashwick-crypto" }
+hashwick-protocol = { path = "../hashwick-protocol" }
+hex = "0.4"
+qrcode = { version = "0.14", default-features = false }
+serde_json = "1"
+
+[build-dependencies]
+cxx-qt-build = "0.8"
