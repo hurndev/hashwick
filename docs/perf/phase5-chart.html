@@ -1,0 +1,18 @@
+<!doctype html><html><head><meta charset=utf-8></head><body><div>
+<h2 style="margin:0 0 4px;font-size:17px">hashwick.org — Phase 5: server/client hygiene</h2>
+<p style="margin:0 0 10px;color:var(--muted);font-size:12.5px">Local measurements on the seeded prod catalog (5 listings). Chain-status latency is the cached-poll path (first call still pays the provider). Batched enrichment removes up to 6N SQLite queries per catalog request — at 5 listings endpoint time is parse-bound (~10 ms both sides), so the win shows as catalogs grow, not here.</p>
+<svg viewBox="0 0 690 190" width="100%" role="img">
+<rect x="0" y="2" width="16" height="11" fill="var(--chart-1)"/><text x="22" y="12" fill="var(--foreground)" font-size="12">Before Phase 5</text>
+<rect x="170" y="2" width="16" height="11" fill="var(--chart-2)"/><text x="192" y="12" fill="var(--foreground)" font-size="12">After Phase 5</text>
+<text x="0" y="38" fill="var(--foreground)" font-size="13" font-weight="600">/api/chain/status latency (ms, median of 5)</text>
+<rect x="0" y="44" height="12" width="380.0" rx="3" fill="var(--chart-1)"/>
+<text x="388.0" y="54" fill="var(--foreground)" font-size="12">550</text>
+<rect x="0" y="60" height="12" width="2.0" rx="3" fill="var(--chart-2)"/>
+<text x="10.0" y="70" fill="var(--foreground)" font-size="12">550 ms → ~0.3 ms cached</text>
+<text x="0" y="104" fill="var(--foreground)" font-size="13" font-weight="600">Upstream provider calls/min (10 clients polling)</text>
+<rect x="0" y="110" height="12" width="380.0" rx="3" fill="var(--chart-1)"/>
+<text x="388.0" y="120" fill="var(--foreground)" font-size="12">30</text>
+<rect x="0" y="126" height="12" width="50.7" rx="3" fill="var(--chart-2)"/>
+<text x="58.7" y="136" fill="var(--foreground)" font-size="12">30/min → ≤4/min</text>
+</svg>
+</div></body></html>

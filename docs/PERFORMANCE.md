@@ -150,10 +150,33 @@ Catalog covers total: 4,760,492 B → 183,994 B (featured@1200 + grid@800),
 ≈26× smaller. Including the featured cover a first landing load drops from
 ≈9.52 MB to ≈0.68 MB (≈14×).
 
+## Phase 5 — conservative server/client hygiene (2026-12-10)
+
+`docs/perf/phase5-chart.html`.
+
+- **Batched enrichment**: catalog and seller-listing enrichment now build
+  one-pass maps (latest presence per listing, all creator profiles/last-seen,
+  pending + defect counts via `GROUP BY`, random-sample counts) instead of
+  up to six SQLite queries per row. No TTL caching — values are computed
+  fresh per request, so badges/auto-hide semantics are unchanged. A parity
+  test (`enrichment-batch.test.ts`) proves batch maps match the per-row
+  getters on seeded data. At 5 listings the endpoint stays parse-bound
+  (~10 ms before and after locally); the win is query count (6N → ~6) as
+  catalogs grow. Still deferred: caching parsed signed bodies (memory risk).
+- **Chain-status cache**: `GET /api/chain/status` serves a 15 s (BCH) / 5 s
+  (Kaspa) TTL cache with single-flight fill; failures are never cached and
+  decision endpoints (`escrow-status`, UTXOs) are untouched. Locally:
+  ~550 ms live Electrum call → ~0.3 ms cached; upstream calls per minute at
+  10 polling clients drop 30 → ≤4.
+- **Client poll hygiene**: polled fetch wrappers memoize on raw wire text
+  and return the previous parsed object by reference when unchanged, so
+  `App.refreshLiveState` uses `===` checks (plus a memoized rows→Listing
+  mapping, invalidated when the USD rate changes) instead of seven
+  `JSON.stringify` deep compares per poll. `refreshLiveState` is now
+  single-flight: overlapping polls coalesce instead of racing.
+
 ## Remaining phases (the rest of the 10×)
 
-- **Phase 5 — server hygiene**: batched `enrichListing` queries, chain-status
-  caching, drop `JSON.stringify` diffing in `App.tsx`.
 - **Phase 6 — CDN** if still needed: hashed assets and immutable blobs are
   already CDN-shaped; edge-cache `/api/listings` 30–60 s with purge on publish.
 
