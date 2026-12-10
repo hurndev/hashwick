@@ -748,6 +748,118 @@ fn sample_positions(samples: &[hashwick_client::VerifiedRandomSample]) -> Vec<Va
     out
 }
 
+fn staging_download_dir() -> PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    std::env::temp_dir().join(format!(
+        "hashwick-qt-staging-{}-{nanos}",
+        std::process::id()
+    ))
+}
+
+fn cleanup_staging_dir(dir: &Path) {
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn download_ready_json(
+    request_id: &str,
+    listing_id: &str,
+    staging_dir: &Path,
+    outputs: &[DecryptedOutput],
+) -> String {
+    json!({
+        "request_id": request_id,
+        "listing_id": listing_id,
+        "staging_dir": staging_dir.to_string_lossy(),
+        "outputs": outputs
+            .iter()
+            .map(|o| json!({
+                "filename": o.filename,
+                "staged_path": o.path.to_string_lossy(),
+                "size_bytes": o.size_bytes,
+            }))
+            .collect::<Vec<_>>(),
+    })
+    .to_string()
+}
+
+fn crc32_ieee(data: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &byte in data {
+        crc ^= byte as u32;
+        for _ in 0..8 {
+            let mask = 0u32.wrapping_sub(crc & 1);
+            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+        }
+    }
+    !crc
+}
+
+/// Write a STORE-only ZIP (no compression) of `(entry_name, bytes)` pairs to `target`.
+fn write_store_zip(target: &Path, entries: &[(String, Vec<u8>)]) -> Result<(), String> {
+    use std::io::Write as _;
+    if entries.len() > 0xFFFF {
+        return Err("too many files for one archive".to_string());
+    }
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let mut out: Vec<u8> = Vec::new();
+    let mut central: Vec<u8> = Vec::new();
+    for (name, data) in entries {
+        let name_bytes = name.as_bytes();
+        let crc = crc32_ieee(data);
+        let offset = out.len() as u32;
+        // Local file header (version 2.0, UTF-8 name flag, store, DOS epoch 2024-01-01).
+        out.extend(0x0403_4B50u32.to_le_bytes());
+        out.extend(20u16.to_le_bytes());
+        out.extend(0x0800u16.to_le_bytes());
+        out.extend(0u16.to_le_bytes());
+        out.extend(0u16.to_le_bytes());
+        out.extend(0x5421u16.to_le_bytes());
+        out.extend(crc.to_le_bytes());
+        out.extend((data.len() as u32).to_le_bytes());
+        out.extend((data.len() as u32).to_le_bytes());
+        out.extend((name_bytes.len() as u16).to_le_bytes());
+        out.extend(0u16.to_le_bytes());
+        out.extend(name_bytes);
+        out.extend(data);
+        // Central directory entry.
+        central.extend(0x0201_4B50u32.to_le_bytes());
+        central.extend(20u16.to_le_bytes());
+        central.extend(20u16.to_le_bytes());
+        central.extend(0x0800u16.to_le_bytes());
+        central.extend(0u16.to_le_bytes());
+        central.extend(0u16.to_le_bytes());
+        central.extend(0x5421u16.to_le_bytes());
+        central.extend(crc.to_le_bytes());
+        central.extend((data.len() as u32).to_le_bytes());
+        central.extend((data.len() as u32).to_le_bytes());
+        central.extend((name_bytes.len() as u16).to_le_bytes());
+        central.extend(0u16.to_le_bytes());
+        central.extend(0u16.to_le_bytes());
+        central.extend(0u16.to_le_bytes());
+        central.extend(0u16.to_le_bytes());
+        central.extend(0u32.to_le_bytes());
+        central.extend(offset.to_le_bytes());
+        central.extend(name_bytes);
+    }
+    let cd_offset = out.len() as u32;
+    let cd_size = central.len() as u32;
+    out.extend(central);
+    out.extend(0x0605_4B50u32.to_le_bytes());
+    out.extend(0u16.to_le_bytes());
+    out.extend(0u16.to_le_bytes());
+    out.extend((entries.len() as u16).to_le_bytes());
+    out.extend((entries.len() as u16).to_le_bytes());
+    out.extend(cd_size.to_le_bytes());
+    out.extend(cd_offset.to_le_bytes());
+    out.extend(0u16.to_le_bytes());
+    std::fs::write(target, &out).map_err(|e| e.to_string())
+}
+
 fn sample_json(
     verified: &VerifiedListing,
     index: usize,
@@ -2418,9 +2530,9 @@ impl ffi::Backend {
         });
     }
 
-    pub fn decrypt_swap(mut self: Pin<&mut Self>, request_id: String, dest_dir: String) {
+    pub fn decrypt_swap(mut self: Pin<&mut Self>, request_id: String) {
         let request_id = request_id.trim().to_string();
-        let (url, vault, listing_id) = {
+        let (url, vault, _listing_id) = {
             let state = self.rust();
             let swap = state
                 .selected_swap
@@ -2445,11 +2557,10 @@ impl ffi::Backend {
             );
             return;
         };
-        let dest = if dest_dir.trim().is_empty() {
-            model::default_download_dir(listing_id.as_deref().unwrap_or(""))
-        } else {
-            PathBuf::from(dest_dir.trim())
-        };
+        // Decrypt into a staging dir first; the UI then prompts for the final
+        // destination (Save File for one output, Save archive for several).
+        let dest = staging_download_dir();
+        let _ = std::fs::create_dir_all(&dest);
         self.as_mut().status_changed(
             format!("Downloading and decrypting {request_id}..."),
             "normal".to_string(),
@@ -2464,11 +2575,12 @@ impl ffi::Backend {
             }))
             .unwrap_or_else(|_| Err("worker panicked; the operation was aborted".to_string()));
             let _ = qt_thread.queue(move |mut q| {
-                let (status, vault_payload) = {
+                let (status, vault_payload, ready) = {
                     let mut state = q.as_mut().rust_mut();
                     state.active_jobs = (state.active_jobs - 1).max(0);
+                    let mut ready: Option<String> = None;
                     let status = match outcome {
-                        Ok((outputs, _)) => {
+                        Ok((outputs, done_listing_id)) => {
                             let selected = state
                                 .selected_swap
                                 .as_ref()
@@ -2482,30 +2594,37 @@ impl ffi::Backend {
                                     state.selected_swap = Some(swap);
                                 }
                             }
-                            let first = outputs.first().map(|o| o.path.to_string_lossy().to_string()).unwrap_or_default();
+                            ready = Some(download_ready_json(
+                                &request_id,
+                                &done_listing_id,
+                                &dest,
+                                &outputs,
+                            ));
                             (
                                 format!(
-                                    "Decrypted {} file(s) into {} (first: {first})",
-                                    outputs.len(),
-                                    dest.to_string_lossy()
+                                    "Decrypted {} file(s); choose where to save.",
+                                    outputs.len()
                                 ),
                                 "ok".to_string(),
                             )
                         }
                         Err(message) => (format!("Decrypt: {message}"), "bad".to_string()),
                     };
-                    (status, vault_json(&state))
+                    (status, vault_json(&state), ready)
                 };
                 let active = q.rust().active_jobs;
                 q.as_mut().busy_changed(active);
                 q.as_mut().vault_changed(vault_payload);
                 emit_swap_inspector(&mut q);
                 q.as_mut().status_changed(status.0, status.1);
+                if let Some(json) = ready {
+                    q.as_mut().download_ready(json);
+                }
             });
         });
     }
 
-    pub fn download_free(mut self: Pin<&mut Self>, listing_id: String, dest_dir: String) {
+    pub fn download_free(mut self: Pin<&mut Self>, listing_id: String) {
         let listing_id = listing_id.trim().to_string();
         let Some(url) = self.rust().connection.as_ref().map(|c| c.url.clone()) else {
             self.as_mut().status_changed(
@@ -2514,11 +2633,10 @@ impl ffi::Backend {
             );
             return;
         };
-        let dest = if dest_dir.trim().is_empty() {
-            model::default_download_dir(&listing_id)
-        } else {
-            PathBuf::from(dest_dir.trim())
-        };
+        // Stage first, prompt for the destination after decryption (see decrypt_swap).
+        let dest = staging_download_dir();
+        let _ = std::fs::create_dir_all(&dest);
+        let listing_for_ready = listing_id.clone();
         self.as_mut().status_changed(
             format!("Downloading free release {listing_id}..."),
             "normal".to_string(),
@@ -2538,15 +2656,15 @@ impl ffi::Backend {
                 q.as_mut().busy_changed(active);
                 match outcome {
                     Ok(outputs) => {
-                        let first = outputs.first().map(|o| o.path.to_string_lossy().to_string()).unwrap_or_default();
+                        let ready = download_ready_json("", &listing_for_ready, &dest, &outputs);
                         q.as_mut().status_changed(
                             format!(
-                                "Downloaded {} file(s) into {} (first: {first})",
-                                outputs.len(),
-                                dest.to_string_lossy()
+                                "Downloaded {} file(s); choose where to save.",
+                                outputs.len()
                             ),
                             "ok".to_string(),
                         );
+                        q.as_mut().download_ready(ready);
                     }
                     Err(message) => {
                         q.as_mut().status_changed(format!("Download: {message}"), "bad".to_string())
@@ -2554,6 +2672,125 @@ impl ffi::Backend {
                 }
             });
         });
+    }
+
+    pub fn save_download_file(
+        mut self: Pin<&mut Self>,
+        staging_dir: String,
+        staged_name: String,
+        target_path: String,
+    ) {
+        let staging_dir = PathBuf::from(staging_dir.trim());
+        let staged_name = staged_name.trim().to_string();
+        let target = PathBuf::from(target_path.trim());
+        self.as_mut().rust_mut().active_jobs += 1;
+        let active = self.rust().active_jobs;
+        self.as_mut().busy_changed(active);
+        let qt_thread = self.qt_thread();
+        std::thread::spawn(move || {
+            let staged_path = staging_dir.join(&staged_name);
+            let outcome = (|| -> Result<(), String> {
+                if let Some(parent) = target.parent() {
+                    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                }
+                std::fs::copy(&staged_path, &target).map_err(|e| e.to_string())?;
+                Ok(())
+            })();
+            cleanup_staging_dir(&staging_dir);
+            let _ = qt_thread.queue(move |mut q| {
+                let status = match outcome {
+                    Ok(()) => {
+                        let mut state = q.as_mut().rust_mut();
+                        state.active_jobs = (state.active_jobs - 1).max(0);
+                        for output in &mut state.swap_outputs {
+                            if output.path == staged_path {
+                                output.path = target.clone();
+                            }
+                        }
+                        (
+                            format!("Saved {} to {}", staged_name, target.to_string_lossy()),
+                            "ok".to_string(),
+                        )
+                    }
+                    Err(message) => {
+                        let mut state = q.as_mut().rust_mut();
+                        state.active_jobs = (state.active_jobs - 1).max(0);
+                        (format!("Save: {message}"), "bad".to_string())
+                    }
+                };
+                let active = q.rust().active_jobs;
+                q.as_mut().busy_changed(active);
+                emit_swap_inspector(&mut q);
+                q.as_mut().status_changed(status.0, status.1);
+            });
+        });
+    }
+
+    pub fn save_download_zip(
+        mut self: Pin<&mut Self>,
+        staging_dir: String,
+        target_path: String,
+    ) {
+        let staging_dir = PathBuf::from(staging_dir.trim());
+        let target = PathBuf::from(target_path.trim());
+        self.as_mut().rust_mut().active_jobs += 1;
+        let active = self.rust().active_jobs;
+        self.as_mut().busy_changed(active);
+        let qt_thread = self.qt_thread();
+        std::thread::spawn(move || {
+            let outcome: Result<usize, String> = (|| {
+                let mut paths: Vec<PathBuf> = Vec::new();
+                let read = std::fs::read_dir(&staging_dir).map_err(|e| e.to_string())?;
+                for entry in read {
+                    let entry = entry.map_err(|e| e.to_string())?;
+                    let path = entry.path();
+                    if path.is_file() {
+                        paths.push(path);
+                    }
+                }
+                paths.sort();
+                let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
+                for path in &paths {
+                    let name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_default();
+                    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+                    entries.push((name, bytes));
+                }
+                let count = entries.len();
+                write_store_zip(&target, &entries)?;
+                Ok(count)
+            })();
+            cleanup_staging_dir(&staging_dir);
+            let _ = qt_thread.queue(move |mut q| {
+                let status = {
+                    let mut state = q.as_mut().rust_mut();
+                    state.active_jobs = (state.active_jobs - 1).max(0);
+                    state.swap_outputs.clear();
+                    match outcome {
+                        Ok(count) => (
+                            format!(
+                                "Saved archive {} ({count} file(s))",
+                                target.to_string_lossy()
+                            ),
+                            "ok".to_string(),
+                        ),
+                        Err(message) => (format!("Save archive: {message}"), "bad".to_string()),
+                    }
+                };
+                let active = q.rust().active_jobs;
+                q.as_mut().busy_changed(active);
+                emit_swap_inspector(&mut q);
+                q.as_mut().status_changed(status.0, status.1);
+            });
+        });
+    }
+
+    pub fn cancel_download(mut self: Pin<&mut Self>, staging_dir: String) {
+        cleanup_staging_dir(&PathBuf::from(staging_dir.trim()));
+        self.as_mut()
+            .status_changed("Download cancelled; nothing was saved.".to_string(), "normal".to_string());
     }
 
     pub fn refund_swap(
@@ -2805,5 +3042,30 @@ impl ffi::Backend {
         emit_vault_views(&mut self);
         emit_catalog_views(&mut self);
         emit_swap_inspector(&mut self);
+    }
+}
+
+#[cfg(test)]
+mod zip_tests {
+    use super::*;
+
+    #[test]
+    fn crc32_matches_standard_check_value() {
+        assert_eq!(crc32_ieee(b"123456789"), 0xCBF4_3926);
+        assert_eq!(crc32_ieee(b""), 0);
+    }
+
+    #[test]
+    fn store_zip_is_written_for_external_validation() {
+        let target = PathBuf::from("/tmp/opencode/qt-test.zip");
+        let entries = vec![
+            ("hello.txt".to_string(), b"hello hashwick".to_vec()),
+            ("docs/readme.md".to_string(), b"# readme\n".to_vec()),
+        ];
+        write_store_zip(&target, &entries).expect("zip write");
+        let bytes = std::fs::read(&target).expect("read zip");
+        assert_eq!(&bytes[0..4], b"PK\x03\x04");
+        assert!(bytes.windows(4).any(|w| w == b"PK\x01\x02"));
+        assert!(bytes.windows(4).any(|w| w == b"PK\x05\x06"));
     }
 }

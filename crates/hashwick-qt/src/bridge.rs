@@ -92,9 +92,20 @@ pub mod ffi {
         #[qinvokable]
         fn sync_swap(self: Pin<&mut Self>, request_id: String);
         #[qinvokable]
-        fn decrypt_swap(self: Pin<&mut Self>, request_id: String, dest_dir: String);
+        fn decrypt_swap(self: Pin<&mut Self>, request_id: String);
         #[qinvokable]
-        fn download_free(self: Pin<&mut Self>, listing_id: String, dest_dir: String);
+        fn download_free(self: Pin<&mut Self>, listing_id: String);
+        #[qinvokable]
+        fn save_download_file(
+            self: Pin<&mut Self>,
+            staging_dir: String,
+            staged_name: String,
+            target_path: String,
+        );
+        #[qinvokable]
+        fn save_download_zip(self: Pin<&mut Self>, staging_dir: String, target_path: String);
+        #[qinvokable]
+        fn cancel_download(self: Pin<&mut Self>, staging_dir: String);
         #[qinvokable]
         fn refund_swap(
             self: Pin<&mut Self>,
@@ -145,6 +156,8 @@ pub mod ffi {
         fn passphrase_required(self: Pin<&mut Self>, path: String);
         #[qsignal]
         fn file_open_requested(self: Pin<&mut Self>, path: String);
+        #[qsignal]
+        fn download_ready(self: Pin<&mut Self>, json: String);
     }
 
     impl cxx_qt::Threading for Backend {}

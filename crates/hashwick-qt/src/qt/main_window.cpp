@@ -700,6 +700,8 @@ MainWindow::MainWindow(hashwick_qt::Backend *backend) : QMainWindow(), m_backend
             [this](::rust::String path) { onPassphraseRequired(fromRustString(path)); });
     connect(m_backend, &hashwick_qt::Backend::file_open_requested, this,
             [this](::rust::String path) { onFileOpenRequested(fromRustString(path)); });
+    connect(m_backend, &hashwick_qt::Backend::download_ready, this,
+            [this](::rust::String json) { onDownloadReady(fromRustString(json)); });
 
     // Auto-poll the selected swap while the Swaps tab is visible (GTK polls every 5s).
     m_syncTimer = new QTimer(this);
@@ -808,6 +810,41 @@ void MainWindow::onPassphraseRequired(const QString &path) {
 
 void MainWindow::onFileOpenRequested(const QString &path) {
     QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+}
+
+void MainWindow::onDownloadReady(const QString &json) {
+    // Decryption finished into a staging dir: prompt for the final destination —
+    // a Save File dialog for a single output, a Save Archive (.zip) dialog for many.
+    const QJsonObject payload = parseObject(json);
+    const QString stagingDir = str(payload, "staging_dir");
+    const QJsonArray outputs = payload.value(QStringLiteral("outputs")).toArray();
+    if (stagingDir.isEmpty() || outputs.isEmpty()) {
+        if (!stagingDir.isEmpty())
+            m_backend->cancel_download(rustString(stagingDir));
+        return;
+    }
+    const QString downloads = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+    const QString baseDir = downloads.isEmpty() ? QStringLiteral(".") : downloads;
+    if (outputs.size() == 1) {
+        const QString filename = str(outputs.at(0).toObject(), "filename");
+        const QString chosen = QFileDialog::getSaveFileName(
+            this, QStringLiteral("Save File"), baseDir + QStringLiteral("/") + filename);
+        if (chosen.isEmpty())
+            m_backend->cancel_download(rustString(stagingDir));
+        else
+            m_backend->save_download_file(rustString(stagingDir), rustString(filename),
+                                          rustString(chosen));
+        return;
+    }
+    const QString suggested =
+        sanitizeComponent(str(payload, "listing_id")) + QStringLiteral(".zip");
+    const QString chosen = QFileDialog::getSaveFileName(
+        this, QStringLiteral("Save Archive"), baseDir + QStringLiteral("/") + suggested,
+        QStringLiteral("Zip Archive (*.zip)"));
+    if (chosen.isEmpty())
+        m_backend->cancel_download(rustString(stagingDir));
+    else
+        m_backend->save_download_zip(rustString(stagingDir), rustString(chosen));
 }
 
 
@@ -1458,14 +1495,8 @@ void MainWindow::rebuildCatalogInspector(const QJsonObject &payload) {
                 QStringLiteral("Free release. SHA-256 is verified after download."), QStringLiteral("ok")));
             auto *downloadButton = makeButton(QStringLiteral("Download Free Release..."), group);
             connect(downloadButton, &QPushButton::clicked, this, [this, listingId]() {
-                const QString suggested =
-                    QStandardPaths::writableLocation(QStandardPaths::DownloadLocation) +
-                    QStringLiteral("/hashwick/") + sanitizeComponent(listingId);
-                const QString dir = QFileDialog::getExistingDirectory(
-                    this, QStringLiteral("Download Free Release"), suggested);
-                if (!dir.isEmpty()) {
-                    m_backend->download_free(rustString(listingId), rustString(dir));
-                }
+                // Decrypts to staging first; onDownloadReady prompts for the save path.
+                m_backend->download_free(rustString(listingId));
             });
             box->addWidget(downloadButton);
             addCancelPending();
@@ -1779,15 +1810,9 @@ void MainWindow::rebuildSwapInspector(const QJsonObject &payload) {
             if (!str(payload, "preimage_t_hex").isEmpty())
                 addKvRow(box, QStringLiteral("Preimage"), str(payload, "preimage_t_hex"), true, true);
             auto *decryptButton = makeButton(QStringLiteral("Download & Decrypt..."), group);
-            connect(decryptButton, &QPushButton::clicked, this, [this, requestId, payload]() {
-                const QString suggested =
-                    QStandardPaths::writableLocation(QStandardPaths::DownloadLocation) +
-                    QStringLiteral("/hashwick/") + sanitizeComponent(str(payload, "listing_id"));
-                const QString dir = QFileDialog::getExistingDirectory(
-                    this, QStringLiteral("Download & Decrypt"), suggested);
-                if (!dir.isEmpty()) {
-                    m_backend->decrypt_swap(rustString(requestId), rustString(dir));
-                }
+            connect(decryptButton, &QPushButton::clicked, this, [this, requestId]() {
+                // Decrypts to staging first; onDownloadReady prompts for the save path.
+                m_backend->decrypt_swap(rustString(requestId));
             });
             box->addWidget(decryptButton);
             const QJsonArray outputs = payload.value(QStringLiteral("outputs")).toArray();

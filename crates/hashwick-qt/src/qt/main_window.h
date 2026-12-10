@@ -61,6 +61,7 @@ private slots:
     void onQrChanged(int width, int height, const QString &rgbaBase64);
     void onPassphraseRequired(const QString &path);
     void onFileOpenRequested(const QString &path);
+    void onDownloadReady(const QString &json);
 
 private:
     // Shell widgets.
