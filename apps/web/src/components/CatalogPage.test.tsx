@@ -142,6 +142,77 @@ describe('CatalogPage', () => {
     expect(screen.queryByText('Manual Release')).not.toBeInTheDocument();
   });
 
+  it('features the latest instant listing, falling back to the latest overall', () => {
+    const { container } = renderCatalog([
+      listing({
+        id: 'manual-newest',
+        title: 'Manual Newest',
+        fulfillment: manualFulfillment,
+      }),
+      listing({ id: 'instant-older', title: 'Instant Older' }),
+    ]);
+
+    const spotlight = container.querySelector('article[aria-label^="View "]');
+    expect(spotlight?.getAttribute('aria-label')).toBe('View Instant Older');
+  });
+
+  it('falls back to the latest listing when none are instant', () => {
+    const { container } = renderCatalog([
+      listing({
+        id: 'manual-1',
+        title: 'Manual First',
+        fulfillment: manualFulfillment,
+      }),
+      listing({
+        id: 'manual-2',
+        title: 'Manual Second',
+        fulfillment: manualFulfillment,
+      }),
+    ]);
+
+    const spotlight = container.querySelector('article[aria-label^="View "]');
+    expect(spotlight?.getAttribute('aria-label')).toBe('View Manual First');
+  });
+
+  it('keeps the featured listing when delivery speeds change after load', () => {
+    const manualNewest = listing({
+      id: 'manual-newest',
+      title: 'Manual Newest',
+      fulfillment: manualFulfillment,
+    });
+    const instantOlder = listing({ id: 'instant-older', title: 'Instant Older' });
+    const { container, rerender } = renderCatalog([manualNewest, instantOlder]);
+
+    expect(
+      container.querySelector('article[aria-label^="View "]')?.getAttribute('aria-label'),
+    ).toBe('View Instant Older');
+
+    rerender(
+      <CatalogPage
+        catalog={[
+          listing({ id: 'manual-newest', title: 'Manual Newest' }),
+          listing({
+            id: 'instant-older',
+            title: 'Instant Older',
+            fulfillment: manualFulfillment,
+          }),
+        ]}
+        searchQuery=""
+        onSearchChange={noop}
+        onOpenListing={noop}
+        onOpenCreator={noop}
+        onOpenHowItWorks={noop}
+        onOpenAbout={noop}
+        onOpenPublish={noop}
+        onOpenSeller={noop}
+      />,
+    );
+
+    expect(
+      container.querySelector('article[aria-label^="View "]')?.getAttribute('aria-label'),
+    ).toBe('View Instant Older');
+  });
+
   it('renders an honest empty storefront instead of demo listings', () => {
     renderCatalog([]);
     expect(screen.getByText('No listings yet')).toBeInTheDocument();

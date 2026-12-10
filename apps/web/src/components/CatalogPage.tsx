@@ -40,6 +40,11 @@ interface CatalogPageProps {
   onOpenSeller: () => void;
 }
 
+function pickFeaturedId(catalog: Listing[]): string | null {
+  const pick = catalog.find((listing) => listing.fulfillment.kind === 'instant') ?? catalog[0];
+  return pick?.id ?? null;
+}
+
 function matchesSearch(listing: Listing, query: string): boolean {
   if (!query) return true;
   return (
@@ -107,10 +112,19 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
     [activeCategory, catalog, normalizedQuery, onlyInstant, onlyVerifiedDomain],
   );
 
-  const featuredListing = useMemo(
-    () => catalog.find((listing) => listing.featured) ?? catalog[0],
-    [catalog],
-  );
+  // Featured spotlight: latest instant listing, else latest overall. Chosen once
+  // when the catalog first loads and then held steady, so a listing flipping
+  // delivery speed as its seller comes/goes online never swaps the spotlight
+  // mid-session. Re-picked only if the featured listing leaves the catalog.
+  const [featuredId, setFeaturedId] = useState<string | null>(() => pickFeaturedId(catalog));
+  useEffect(() => {
+    if (catalog.length === 0) return;
+    if (featuredId && catalog.some((listing) => listing.id === featuredId)) return;
+    setFeaturedId(pickFeaturedId(catalog));
+  }, [catalog, featuredId]);
+  const featuredListing = featuredId
+    ? catalog.find((listing) => listing.id === featuredId) ?? null
+    : null;
   const showSpotlight =
     Boolean(featuredListing) &&
     activeCategory === 'All' &&
