@@ -2,7 +2,9 @@
 
 #include <QMainWindow>
 #include <QMetaMethod>
+#include <QIcon>
 #include <QJsonObject>
+#include <QPixmap>
 #include <QString>
 #include <QVector>
 
@@ -25,6 +27,10 @@ class QLayout;
 namespace hashwick_qt {
 class Backend;
 }
+
+// Brand mark rendering + app icon (defined in main_window.cpp).
+QPixmap hashwickMarkPixmap(int size);
+QIcon hashwickAppIcon();
 
 // Hand-written Qt Widgets shell. All domain logic lives in the Rust CXX-Qt `Backend`
 // QObject; this window renders the JSON payloads it emits and calls its invokables.

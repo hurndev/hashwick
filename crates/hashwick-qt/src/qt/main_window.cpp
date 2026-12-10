@@ -405,24 +405,7 @@ SampleBarWidget *makeSampleBar(QWidget *parent, const QList<QPair<double, double
     return bar;
 }
 
-const char *kHashwickMarkSvg =
-    "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 64 64\" fill=\"none\">"
-    "<defs><linearGradient id=\"g\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\">"
-    "<stop offset=\"0\" stop-color=\"#6A35FF\"/><stop offset=\"1\" stop-color=\"#B23CFF\"/>"
-    "</linearGradient></defs>"
-    "<polygon points=\"10,15 24,9 24,22 37,22 37,28.23 24,33.8 24,56 10,56\" fill=\"url(#g)\"/>"
-    "<polygon points=\"54,49 40,55 40,42 27,42 27,35.77 40,30.2 40,8 54,8\" fill=\"#140A33\"/>"
-    "</svg>";
-
-QPixmap hashwickMarkPixmap(int size) {
-    QSvgRenderer renderer(QString::fromUtf8(kHashwickMarkSvg).toUtf8());
-    QPixmap pixmap(size, size);
-    pixmap.fill(Qt::transparent);
-    QPainter painter(&pixmap);
-    renderer.render(&painter);
-    painter.end();
-    return pixmap;
-}
+// (Brand mark rendering lives at global scope below — see hashwickMarkPixmap.)
 
 // White silhouette of the Hashwick mark, tiled into hidden bands at low opacity.
 QPixmap hashwickMarkWatermark(int heightPx) {
@@ -525,8 +508,37 @@ QString fromRustString(const ::rust::String &value) {
 
 } // namespace
 
+// Brand mark (brand/hashwick-mark-light.svg artwork), rendered at any pixel size.
+static const char *kHashwickMarkSvg =
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 64 64\" fill=\"none\">"
+    "<defs><linearGradient id=\"hw-mark-light-grad\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\">"
+    "<stop offset=\"0\" stop-color=\"#6A35FF\"/><stop offset=\"1\" stop-color=\"#B23CFF\"/>"
+    "</linearGradient></defs>"
+    "<polygon points=\"10,15 24,9 24,22 37,22 37,28.23 24,33.8 24,56 10,56\" "
+    "fill=\"url(#hw-mark-light-grad)\"/>"
+    "<polygon points=\"54,49 40,55 40,42 27,42 27,35.77 40,30.2 40,8 54,8\" fill=\"#140A33\"/>"
+    "</svg>";
+
+QPixmap hashwickMarkPixmap(int size) {
+    QSvgRenderer renderer(QString::fromUtf8(kHashwickMarkSvg).toUtf8());
+    QPixmap pixmap(size, size);
+    pixmap.fill(Qt::transparent);
+    QPainter painter(&pixmap);
+    renderer.render(&painter);
+    painter.end();
+    return pixmap;
+}
+
+QIcon hashwickAppIcon() {
+    QIcon icon;
+    for (const int size : {16, 32, 48, 64, 128, 256})
+        icon.addPixmap(hashwickMarkPixmap(size), QIcon::Normal, QIcon::Off);
+    return icon;
+}
+
 MainWindow::MainWindow(hashwick_qt::Backend *backend) : QMainWindow(), m_backend(backend) {
     setWindowTitle(QStringLiteral("Hashwick"));
+    setWindowIcon(hashwickAppIcon());
     resize(1280, 840);
     setMinimumSize(960, 600);
     setStyleSheet(QStringLiteral(
@@ -575,10 +587,61 @@ MainWindow::MainWindow(hashwick_qt::Backend *backend) : QMainWindow(), m_backend
     QMenu *helpMenu = menuBar->addMenu(QStringLiteral("Help"));
     QAction *aboutAction = helpMenu->addAction(QStringLiteral("About Hashwick"));
     connect(aboutAction, &QAction::triggered, this, [this]() {
-        QMessageBox::about(this, QStringLiteral("About Hashwick"),
-                           QStringLiteral("Hashwick desktop client.\n"
-                                          "Verified, post-quantum digital goods "
-                                          "(Qt6 / CXX-Qt port of the GTK4 client)."));
+        // Mirrors the GTK client's About dialog: logo, name, version, comments,
+        // website, copyright.
+        QDialog dialog(this);
+        dialog.setWindowTitle(QStringLiteral("About Hashwick"));
+        dialog.setWindowIcon(hashwickAppIcon());
+        auto *layout = new QVBoxLayout(&dialog);
+        layout->setContentsMargins(28, 24, 28, 20);
+        layout->setSpacing(10);
+
+        auto *logoLabel = new QLabel(&dialog);
+        logoLabel->setPixmap(hashwickMarkPixmap(96));
+        logoLabel->setAlignment(Qt::AlignCenter);
+        layout->addWidget(logoLabel, 0, Qt::AlignHCenter);
+
+        auto *titleLabel = new QLabel(QStringLiteral("Hashwick"), &dialog);
+        QFont titleFont = titleLabel->font();
+        titleFont.setBold(true);
+        titleFont.setPointSize(18);
+        titleLabel->setFont(titleFont);
+        titleLabel->setAlignment(Qt::AlignCenter);
+        titleLabel->setStyleSheet(QStringLiteral("color: #140a33;"));
+        layout->addWidget(titleLabel);
+
+        auto *versionLabel =
+            new QLabel(QStringLiteral("Version %1").arg(QGuiApplication::applicationVersion()), &dialog);
+        versionLabel->setAlignment(Qt::AlignCenter);
+        versionLabel->setStyleSheet(QStringLiteral("color: #6E6A85;"));
+        layout->addWidget(versionLabel);
+
+        auto *commentsLabel = new QLabel(
+            QStringLiteral("Trust-minimized desktop client for verified digital goods. "
+                           "Signatures, offers and proofs are verified locally; buyer keys "
+                           "and swap backups stay in your vault."),
+            &dialog);
+        commentsLabel->setWordWrap(true);
+        commentsLabel->setAlignment(Qt::AlignCenter);
+        layout->addWidget(commentsLabel);
+
+        auto *websiteLabel = new QLabel(
+            QStringLiteral("<a href=\"https://hashwick.org\">hashwick.org</a>"), &dialog);
+        websiteLabel->setOpenExternalLinks(true);
+        websiteLabel->setAlignment(Qt::AlignCenter);
+        layout->addWidget(websiteLabel);
+
+        auto *copyrightLabel = new QLabel(QStringLiteral("\u00A9 Hashwick Contributors"), &dialog);
+        copyrightLabel->setAlignment(Qt::AlignCenter);
+        copyrightLabel->setStyleSheet(QStringLiteral("color: #6E6A85;"));
+        layout->addWidget(copyrightLabel);
+
+        auto *closeButton = new QPushButton(QStringLiteral("Close"), &dialog);
+        connect(closeButton, &QPushButton::clicked, &dialog, &QDialog::accept);
+        layout->addWidget(closeButton, 0, Qt::AlignHCenter);
+
+        dialog.setFixedWidth(420);
+        dialog.exec();
     });
 
     // Central layout: toolbar, tabs, status bar.
@@ -756,13 +819,18 @@ QWidget *MainWindow::buildToolbar() {
     auto *bar = new QWidget(this);
     bar->setStyleSheet(QStringLiteral("background: #F7F6FB; border-bottom: 1px solid #D8D4E8;"));
     auto *layout = new QHBoxLayout(bar);
-    layout->setContentsMargins(8, 4, 8, 4);
-    layout->setSpacing(8);
+    layout->setContentsMargins(10, 9, 10, 9);
+    layout->setSpacing(9);
+
+    auto *logoLabel = new QLabel(bar);
+    logoLabel->setPixmap(hashwickMarkPixmap(34));
+    logoLabel->setFixedSize(34, 34);
+    layout->addWidget(logoLabel);
 
     auto *brand = makeLabel(QStringLiteral("hashwick"));
     QFont brandFont = brand->font();
     brandFont.setBold(true);
-    brandFont.setPointSize(13);
+    brandFont.setPointSize(14);
     brand->setFont(brandFont);
     brand->setStyleSheet(QStringLiteral("color: #140a33; border: none; background: transparent;"));
     layout->addWidget(brand);
