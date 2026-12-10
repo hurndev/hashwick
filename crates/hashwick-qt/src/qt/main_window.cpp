@@ -631,11 +631,6 @@ MainWindow::MainWindow(hashwick_qt::Backend *backend) : QMainWindow(), m_backend
         websiteLabel->setAlignment(Qt::AlignCenter);
         layout->addWidget(websiteLabel);
 
-        auto *copyrightLabel = new QLabel(QStringLiteral("\u00A9 Hashwick Contributors"), &dialog);
-        copyrightLabel->setAlignment(Qt::AlignCenter);
-        copyrightLabel->setStyleSheet(QStringLiteral("color: #6E6A85;"));
-        layout->addWidget(copyrightLabel);
-
         auto *closeButton = new QPushButton(QStringLiteral("Close"), &dialog);
         connect(closeButton, &QPushButton::clicked, &dialog, &QDialog::accept);
         layout->addWidget(closeButton, 0, Qt::AlignHCenter);
@@ -825,6 +820,7 @@ QWidget *MainWindow::buildToolbar() {
     auto *logoLabel = new QLabel(bar);
     logoLabel->setPixmap(hashwickMarkPixmap(34));
     logoLabel->setFixedSize(34, 34);
+    logoLabel->setStyleSheet(QStringLiteral("background: transparent; border: none;"));
     layout->addWidget(logoLabel);
 
     auto *brand = makeLabel(QStringLiteral("hashwick"));

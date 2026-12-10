@@ -56,7 +56,7 @@ QApplication *hw_create_application(int *argc, unsigned char **argv) {
     app->setApplicationName(QStringLiteral("Hashwick"));
     app->setOrganizationName(QStringLiteral("Hashwick"));
     // Keep in sync with the crate version in Cargo.toml.
-    app->setApplicationVersion(QStringLiteral("0.1.0"));
+    app->setApplicationVersion(QStringLiteral("0.2.0"));
     app->setDesktopFileName(QStringLiteral("hashwick"));
     app->setWindowIcon(hashwickAppIcon());
     installDesktopIntegration();
