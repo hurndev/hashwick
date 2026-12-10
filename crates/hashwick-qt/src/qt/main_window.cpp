@@ -29,6 +29,7 @@
 #include <QPainter>
 #include <QPaintEvent>
 #include <QPlainTextEdit>
+#include <QProgressBar>
 #include <QSet>
 #include <QSvgRenderer>
 #include <QPixmap>
@@ -714,6 +715,8 @@ MainWindow::MainWindow(hashwick_qt::Backend *backend) : QMainWindow(), m_backend
             [this](::rust::String path) { onFileOpenRequested(fromRustString(path)); });
     connect(m_backend, &hashwick_qt::Backend::download_ready, this,
             [this](::rust::String json) { onDownloadReady(fromRustString(json)); });
+    connect(m_backend, &hashwick_qt::Backend::download_progress, this,
+            [this](::rust::String json) { onDownloadProgress(fromRustString(json)); });
 
     // Auto-poll the selected swap while the Swaps tab is visible (GTK polls every 5s).
     m_syncTimer = new QTimer(this);
@@ -859,6 +862,20 @@ void MainWindow::onDownloadReady(const QString &json) {
         m_backend->save_download_zip(rustString(stagingDir), rustString(chosen));
 }
 
+void MainWindow::onDownloadProgress(const QString &json) {
+    if (!m_downloadBar)
+        return;
+    const QJsonObject payload = parseObject(json);
+    if (payload.value(QStringLiteral("done")).toBool(false)) {
+        m_downloadBar->setValue(0);
+        m_downloadBar->setVisible(false);
+        return;
+    }
+    const double fraction = payload.value(QStringLiteral("fraction")).toDouble(0.0);
+    m_downloadBar->setValue(int(std::round(qBound(0.0, fraction, 1.0) * 100.0)));
+    m_downloadBar->setVisible(true);
+}
+
 
 void MainWindow::setStatus(const QString &message, const QString &kind) {
     if (!m_statusMessage)
@@ -1002,6 +1019,14 @@ QWidget *MainWindow::buildStatusBar() {
     m_statusBusy->setStyleSheet(QStringLiteral("color: #5724E6;"));
     m_statusBusy->setVisible(false);
     layout->addWidget(m_statusBusy);
+
+    m_downloadBar = new QProgressBar(bar);
+    m_downloadBar->setRange(0, 100);
+    m_downloadBar->setValue(0);
+    m_downloadBar->setFixedWidth(180);
+    m_downloadBar->setToolTip(QStringLiteral("Download and decryption progress"));
+    m_downloadBar->setVisible(false);
+    layout->addWidget(m_downloadBar);
     return bar;
 }
 

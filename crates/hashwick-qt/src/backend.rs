@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use cxx_qt::{CxxQtType, Threading};
 use hashwick_client::{
-    download_and_decrypt_listing, execute_refund, start_purchase, sync_swap, verify_random_samples,
+    download_and_decrypt_listing_with_progress, execute_refund, start_purchase, sync_swap, verify_random_samples,
     BuyerVault, ClientError, DecryptedOutput, FulfillmentMode, HashwickSwapBackup, IndexerInfo,
     ListListingsQuery, ListingSort, PinCheckResult, PurchaseRequestRecord, RandomSamplesResponse,
     RefundExecutionResult, StartPurchaseOptions, StorefrontClient, SwapSyncUpdate,
@@ -1557,11 +1557,36 @@ fn do_sync(
     Ok((update, updated_swap, listing_verified))
 }
 
+/// Throttled download-progress emitter for worker threads (at most ~12/s).
+fn progress_emitter(
+    qt_thread: cxx_qt::CxxQtThread<ffi::Backend>,
+) -> Arc<dyn Fn(f64) + Send + Sync> {
+    let last_emit = Arc::new(std::sync::Mutex::new(
+        std::time::Instant::now() - std::time::Duration::from_millis(200),
+    ));
+    Arc::new(move |fraction: f64| {
+        let Ok(mut last) = last_emit.lock() else {
+            return;
+        };
+        let now = std::time::Instant::now();
+        if fraction < 1.0 && now.duration_since(*last) < std::time::Duration::from_millis(80) {
+            return;
+        }
+        *last = now;
+        drop(last);
+        let json = json!({ "fraction": fraction }).to_string();
+        let _ = qt_thread.queue(move |mut q| {
+            q.as_mut().download_progress(json);
+        });
+    })
+}
+
 fn do_decrypt(
     vault: &VaultHandle,
     url: &str,
     request_id: &str,
     dest_dir: &Path,
+    progress: &dyn Fn(f64),
 ) -> JobResult<(Vec<DecryptedOutput>, String)> {
     let client = client_for(url)?;
     let (info, _) = client.fetch_info().map_err(|e| e.to_string())?;
@@ -1581,12 +1606,23 @@ fn do_decrypt(
         "swap is not unlocked yet; wait for the seller claim to reveal the preimage".to_string()
     })?;
     let verified = client.get_listing(&listing_id).map_err(|e| e.to_string())?;
-    let outputs = download_and_decrypt_listing(&client, &verified, Some(&k_master), dest_dir)
-        .map_err(|e| e.to_string())?;
+    let outputs = download_and_decrypt_listing_with_progress(
+        &client,
+        &verified,
+        Some(&k_master),
+        dest_dir,
+        progress,
+    )
+    .map_err(|e| e.to_string())?;
     Ok((outputs, listing_id))
 }
 
-fn do_download_free(url: &str, listing_id: &str, dest_dir: &Path) -> JobResult<Vec<DecryptedOutput>> {
+fn do_download_free(
+    url: &str,
+    listing_id: &str,
+    dest_dir: &Path,
+    progress: &dyn Fn(f64),
+) -> JobResult<Vec<DecryptedOutput>> {
     let client = client_for(url)?;
     let verified = client.get_listing(listing_id).map_err(|e| e.to_string())?;
     let body = &verified.listing.signed_listing.body;
@@ -1595,7 +1631,8 @@ fn do_download_free(url: &str, listing_id: &str, dest_dir: &Path) -> JobResult<V
             "listing {listing_id} is paid; use the escrow purchase flow instead"
         ));
     }
-    download_and_decrypt_listing(&client, &verified, None, dest_dir).map_err(|e| e.to_string())
+    download_and_decrypt_listing_with_progress(&client, &verified, None, dest_dir, progress)
+        .map_err(|e| e.to_string())
 }
 
 fn do_refund(
@@ -2569,9 +2606,10 @@ impl ffi::Backend {
         let active = self.rust().active_jobs;
         self.as_mut().busy_changed(active);
         let qt_thread = self.qt_thread();
+        let progress = progress_emitter(qt_thread.clone());
         std::thread::spawn(move || {
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                do_decrypt(&vault, &url, &request_id, &dest)
+                do_decrypt(&vault, &url, &request_id, &dest, &*progress)
             }))
             .unwrap_or_else(|_| Err("worker panicked; the operation was aborted".to_string()));
             let _ = qt_thread.queue(move |mut q| {
@@ -2617,6 +2655,8 @@ impl ffi::Backend {
                 q.as_mut().vault_changed(vault_payload);
                 emit_swap_inspector(&mut q);
                 q.as_mut().status_changed(status.0, status.1);
+                q.as_mut()
+                    .download_progress(json!({ "done": true }).to_string());
                 if let Some(json) = ready {
                     q.as_mut().download_ready(json);
                 }
@@ -2645,15 +2685,18 @@ impl ffi::Backend {
         let active = self.rust().active_jobs;
         self.as_mut().busy_changed(active);
         let qt_thread = self.qt_thread();
+        let progress = progress_emitter(qt_thread.clone());
         std::thread::spawn(move || {
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                do_download_free(&url, &listing_id, &dest)
+                do_download_free(&url, &listing_id, &dest, &*progress)
             }))
             .unwrap_or_else(|_| Err("worker panicked; the operation was aborted".to_string()));
             let _ = qt_thread.queue(move |mut q| {
                 { let mut state = q.as_mut().rust_mut(); state.active_jobs = (state.active_jobs - 1).max(0); }
                 let active = q.rust().active_jobs;
                 q.as_mut().busy_changed(active);
+                q.as_mut()
+                    .download_progress(json!({ "done": true }).to_string());
                 match outcome {
                     Ok(outputs) => {
                         let ready = download_ready_json("", &listing_for_ready, &dest, &outputs);

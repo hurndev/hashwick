@@ -533,6 +533,18 @@ pub fn download_and_decrypt_listing(
     k_master_hex: Option<&str>,
     out_dir: &Path,
 ) -> Result<Vec<DecryptedOutput>, ClientError> {
+    download_and_decrypt_listing_with_progress(client, verified_listing, k_master_hex, out_dir, &|_| {})
+}
+
+/// Like [`download_and_decrypt_listing`], but reports overall progress (0.0–1.0 of
+/// total ciphertext bytes across the archive/artifacts) as blobs stream in.
+pub fn download_and_decrypt_listing_with_progress(
+    client: &StorefrontClient,
+    verified_listing: &VerifiedListing,
+    k_master_hex: Option<&str>,
+    out_dir: &Path,
+    progress: &dyn Fn(f64),
+) -> Result<Vec<DecryptedOutput>, ClientError> {
     let listing = &verified_listing.listing;
     let body = &listing.signed_listing.body;
     if !verified_listing.signature_verified {
@@ -566,12 +578,26 @@ pub fn download_and_decrypt_listing(
         Some(k_master)
     };
 
+    let total_bytes: u64 = if body.artifacts.is_empty() {
+        body.archive.size_bytes
+    } else {
+        body.artifacts.iter().map(|a| a.source.size_bytes).sum()
+    };
+    let report = |done: u64| {
+        if total_bytes > 0 {
+            progress((done as f64 / total_bytes as f64).min(1.0));
+        }
+    };
+
     if body.artifacts.is_empty() {
         // Single-archive listing (no slicing involved): one file in, one file out.
         let bytes = match k_master {
             None => {
-                let bytes =
-                    client.download_verified_blob(&body.archive.sha256, &body.archive.mirrors)?;
+                let bytes = client.download_verified_blob_with_progress(
+                    &body.archive.sha256,
+                    &body.archive.mirrors,
+                    &|got, _| report(got),
+                )?;
                 let actual_sha = hex::encode(sha256(&bytes));
                 if actual_sha != body.archive.sha256.to_ascii_lowercase() {
                     return Err(ClientError::VerificationFailed(format!(
@@ -582,8 +608,11 @@ pub fn download_and_decrypt_listing(
                 bytes
             }
             Some(k_master) => {
-                let ciphertext =
-                    client.download_verified_blob(&body.archive.sha256, &body.archive.mirrors)?;
+                let ciphertext = client.download_verified_blob_with_progress(
+                    &body.archive.sha256,
+                    &body.archive.mirrors,
+                    &|got, _| report(got),
+                )?;
                 decrypt_archive(&ciphertext, &k_master)?
             }
         };
@@ -604,6 +633,7 @@ pub fn download_and_decrypt_listing(
             sha256: hex::encode(sha256(&bytes)),
             size_bytes: bytes.len() as u64,
         });
+        progress(1.0);
         return Ok(outputs);
     }
 
@@ -612,8 +642,13 @@ pub fn download_and_decrypt_listing(
     let k_master_ref = k_master.as_ref();
     let sampled = body.random_sampling.is_some();
     let mut decrypted: HashMap<String, Vec<u8>> = HashMap::new();
+    let mut completed_bytes: u64 = 0;
     for artifact in &body.artifacts {
-        let plaintext = load_artifact_plaintext(client, artifact, k_master_ref)?;
+        let plaintext = load_artifact_plaintext_with_progress(client, artifact, k_master_ref, &|got, _| {
+            report(completed_bytes + got);
+        })?;
+        completed_bytes += artifact.source.size_bytes;
+        report(completed_bytes);
         if sampled {
             decrypted.insert(artifact.id.clone(), plaintext);
         } else {
@@ -635,18 +670,23 @@ pub fn download_and_decrypt_listing(
             });
         }
     }
+    progress(1.0);
     Ok(outputs)
 }
 
 /// Fetch one artifact blob and return its verified plaintext: free listings publish artifacts
 /// as plaintext blobs, paid listings encrypt each slice under its own K_item.
-fn load_artifact_plaintext(
+fn load_artifact_plaintext_with_progress(
     client: &StorefrontClient,
     artifact: &ListingArtifact,
     k_master: Option<&[u8; 32]>,
+    blob_progress: &dyn Fn(u64, u64),
 ) -> Result<Vec<u8>, ClientError> {
-    let ciphertext =
-        client.download_verified_blob(&artifact.source.sha256, &artifact.source.mirrors)?;
+    let ciphertext = client.download_verified_blob_with_progress(
+        &artifact.source.sha256,
+        &artifact.source.mirrors,
+        blob_progress,
+    )?;
     let plaintext = match k_master {
         None => ciphertext,
         Some(k_master) => {

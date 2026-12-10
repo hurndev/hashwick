@@ -9,6 +9,7 @@
 #include <QVector>
 
 class QLabel;
+class QProgressBar;
 class QComboBox;
 class QLineEdit;
 class QPlainTextEdit;
@@ -62,6 +63,7 @@ private slots:
     void onPassphraseRequired(const QString &path);
     void onFileOpenRequested(const QString &path);
     void onDownloadReady(const QString &json);
+    void onDownloadProgress(const QString &json);
 
 private:
     // Shell widgets.
@@ -75,6 +77,7 @@ private:
     QLabel *m_statusVault = nullptr;
     QLabel *m_statusMessage = nullptr;
     QLabel *m_statusBusy = nullptr;
+    QProgressBar *m_downloadBar = nullptr;
 
     // Catalog tab.
     QLineEdit *m_searchEdit = nullptr;

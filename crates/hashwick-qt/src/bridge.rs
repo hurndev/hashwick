@@ -158,6 +158,8 @@ pub mod ffi {
         fn file_open_requested(self: Pin<&mut Self>, path: String);
         #[qsignal]
         fn download_ready(self: Pin<&mut Self>, json: String);
+        #[qsignal]
+        fn download_progress(self: Pin<&mut Self>, json: String);
     }
 
     impl cxx_qt::Threading for Backend {}

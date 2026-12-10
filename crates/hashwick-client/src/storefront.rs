@@ -3,6 +3,7 @@
 //! The client never trusts a storefront row blindly: every listing and creator profile is
 //! re-verified against its ML-DSA-65 signature locally before it reaches the buyer workflow.
 
+use std::io::Read as _;
 use std::time::Duration;
 
 use hashwick_protocol::{
@@ -492,6 +493,18 @@ impl StorefrontClient {
         sha256: &str,
         mirrors: &[String],
     ) -> Result<Vec<u8>, ClientError> {
+        self.download_verified_blob_with_progress(sha256, mirrors, &|_, _| {})
+    }
+
+    /// Like [`Self::download_verified_blob`], but reports `(downloaded, total)` byte
+    /// counts as the blob streams in (totals are 0 when the server sent no length).
+    /// Progress resets to 0 when falling through to the next mirror.
+    pub fn download_verified_blob_with_progress(
+        &self,
+        sha256: &str,
+        mirrors: &[String],
+        progress: &dyn Fn(u64, u64),
+    ) -> Result<Vec<u8>, ClientError> {
         let expected = sha256.trim().to_ascii_lowercase();
         if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(ClientError::InvalidInput(format!(
@@ -524,19 +537,34 @@ impl StorefrontClient {
         let mut errors: Vec<String> = Vec::new();
         for url in candidates {
             match self.blob_http.get(&url).send() {
-                Ok(response) => {
+                Ok(mut response) => {
                     let status = response.status();
                     if !status.is_success() {
                         errors.push(format!("{url}: HTTP {status}"));
                         continue;
                     }
-                    let bytes = match response.bytes() {
-                        Ok(bytes) => bytes,
-                        Err(error) => {
-                            errors.push(format!("{url}: {error}"));
-                            continue;
+                    let total = response.content_length().unwrap_or(0);
+                    progress(0, total);
+                    let mut bytes: Vec<u8> = Vec::new();
+                    let mut buf = [0u8; 65536];
+                    let mut read_error: Option<String> = None;
+                    loop {
+                        match response.read(&mut buf) {
+                            Ok(0) => break,
+                            Ok(n) => {
+                                bytes.extend_from_slice(&buf[..n]);
+                                progress(bytes.len() as u64, total);
+                            }
+                            Err(error) => {
+                                read_error = Some(error.to_string());
+                                break;
+                            }
                         }
-                    };
+                    }
+                    if let Some(error) = read_error {
+                        errors.push(format!("{url}: {error}"));
+                        continue;
+                    }
                     let actual = hex::encode(sha256_bytes(&bytes));
                     if actual != expected {
                         errors.push(format!(
@@ -544,7 +572,7 @@ impl StorefrontClient {
                         ));
                         continue;
                     }
-                    return Ok(bytes.to_vec());
+                    return Ok(bytes);
                 }
                 Err(error) => errors.push(format!("{url}: {error}")),
             }

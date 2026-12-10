@@ -31,6 +31,7 @@ pub use storefront::{
 };
 pub use vault::{BuyerVault, BuyerVaultData, PinCheckResult, PinnedCreator};
 pub use workflow::{
-    download_and_decrypt_listing, execute_refund, start_purchase, sync_swap, DecryptedOutput,
-    RefundExecutionResult, StartPurchaseOptions, SwapSyncUpdate,
+    download_and_decrypt_listing, download_and_decrypt_listing_with_progress, execute_refund,
+    start_purchase, sync_swap, DecryptedOutput, RefundExecutionResult, StartPurchaseOptions,
+    SwapSyncUpdate,
 };
