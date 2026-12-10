@@ -1,0 +1,18 @@
+<!doctype html><html><head><meta charset=utf-8></head><body><div>
+<h2 style="margin:0 0 4px;font-size:17px">hashwick.org — instant paint: snapshot + service worker + prefetch</h2>
+<p style="margin:0 0 10px;color:var(--muted);font-size:12.5px">“Before” uses the Phase 0 production API time-to-first-byte (~390 ms); local server time is ~4–10 ms. “After” is served from localStorage (catalog) or the 30 s detail cache (hover/focus) — no network on the critical path. The JS shell itself still parses first; these remove the data wait after it.</p>
+<svg viewBox="0 0 690 190" width="100%" role="img">
+<rect x="0" y="2" width="16" height="11" fill="var(--chart-1)"/><text x="22" y="12" fill="var(--foreground)" font-size="12">Before (network round-trip)</text>
+<rect x="240" y="2" width="16" height="11" fill="var(--chart-2)"/><text x="262" y="12" fill="var(--foreground)" font-size="12">After instant-paint pass</text>
+<text x="0" y="38" fill="var(--foreground)" font-size="13" font-weight="600">Catalog data wait on load (ms)</text>
+<rect x="0" y="44" height="12" width="380.0" rx="3" fill="var(--chart-1)"/>
+<text x="388.0" y="54" fill="var(--foreground)" font-size="12">390 ms</text>
+<rect x="0" y="60" height="12" width="2.0" rx="3" fill="var(--chart-2)"/>
+<text x="10.0" y="70" fill="var(--foreground)" font-size="12">390 ms (prod API TTFB) → ~0 ms (disk snapshot)</text>
+<text x="0" y="104" fill="var(--foreground)" font-size="13" font-weight="600">Listing detail data wait on click (ms)</text>
+<rect x="0" y="110" height="12" width="380.0" rx="3" fill="var(--chart-1)"/>
+<text x="388.0" y="120" fill="var(--foreground)" font-size="12">390 ms</text>
+<rect x="0" y="126" height="12" width="2.0" rx="3" fill="var(--chart-2)"/>
+<text x="10.0" y="136" fill="var(--foreground)" font-size="12">390 ms (prod API TTFB) → 0 ms (hover-prefetched)</text>
+</svg>
+</div></body></html>

@@ -175,10 +175,39 @@ Catalog covers total: 4,760,492 B → 183,994 B (featured@1200 + grid@800),
   `JSON.stringify` deep compares per poll. `refreshLiveState` is now
   single-flight: overlapping polls coalesce instead of racing.
 
+## Phase 6 — instant paint: snapshot, service worker, prefetch (2026-12-10)
+
+`docs/perf/phase6-chart.html`.
+
+- **Catalog snapshot (SWR)**: the last successful summary rows persist in
+  localStorage, keyed by chain + network + indexer URL (≤4 MB, public
+  catalog data only — never vault/request data). First paint renders from
+  disk flagged stale, then the normal poll revalidates silently; a failed
+  refresh keeps showing last-known listings instead of an empty storefront.
+- **Service worker** (production only): precaches the shell HTML and its
+  hashed assets; `/assets/*` is cache-first, navigations network-first with
+  cached-shell offline fallback, and API/blob/thumbnail traffic is never
+  intercepted. The cache is versioned by a hash of the shell HTML, so
+  deploys roll it cleanly; `serve.mjs` sends `/sw.js` as `no-cache`. Repeat
+  visits load the shell from disk with no network wait.
+- **Detail prefetch**: listing cards and the featured hero warm a 30 s-TTL
+  full-row cache on hover/focus, so opening a listing needs no round-trip
+  (concurrent requests deduped in-flight).
+
+Cold paths are unchanged in cost (~4–10 ms local server time; ~390 ms prod
+API TTFB measured in Phase 0) — the win is removing them from the critical
+path: catalog content is visible on first frame, and detail data is ready
+before the click lands. Covered by unit tests (snapshot round-trip/malformed
+handling, prefetch single-fetch, SW install/cache-first/offline/bypass
+behavior in a vm sandbox).
+
 ## Remaining phases (the rest of the 10×)
 
-- **Phase 6 — CDN** if still needed: hashed assets and immutable blobs are
+- **Phase 7 — CDN** if still needed: hashed assets and immutable blobs are
   already CDN-shaped; edge-cache `/api/listings` 30–60 s with purge on publish.
+  Also remaining from Phase 3's conservative scope: splitting the eager
+  wasmCrypto/libauth chunk (~149 KB brotli) and walletConnector (~38 KB) out
+  of the initial bundle (initial JS currently 379 KB vs the ≤150 KB goal).
 
 ## Budgets (targets)
 
