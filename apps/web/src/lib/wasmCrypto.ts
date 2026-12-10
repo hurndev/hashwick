@@ -205,6 +205,144 @@ export function computeItemTag16Hex(itemId: string, saltHex: string): string {
 
 const ARCHIVE_HEADER_LENGTH = 21;
 const GCM_TAG_LENGTH = 16;
+const ARCHIVE_CHUNK_SIZE = 1024 * 1024;
+const ARCHIVE_MAGIC_BYTES = new TextEncoder().encode('HWKC');
+
+/**
+ * Native WebCrypto archive-chunk crypto.
+ *
+ * Bulk AES-256-GCM runs ~50x faster via SubtleCrypto (hardware AES/GHASH)
+ * than the portable WASM build (~0.6ms vs ~30ms per 1MiB chunk locally).
+ * The format is standard AES-GCM with the Rust implementation's nonce/AAD
+ * derivation, so ciphertexts are byte-identical across implementations --
+ * pinned by known-answer vectors shared with
+ * crates/hashwick-crypto/src/cipher.rs (`archive_chunk_known_answer_vectors`)
+ * and wasmCrypto.native.test.ts. The WASM chunk ops remain as fallback when
+ * SubtleCrypto is unavailable (non-secure context).
+ */
+function hasNativeSubtle(): boolean {
+  return typeof globalThis.crypto !== 'undefined' && !!globalThis.crypto.subtle;
+}
+
+/** nonce = baseNonce with the big-endian u64 chunk counter XORed into bytes 4..12. */
+export function archiveChunkNonce(baseNonce: Uint8Array, chunkIndex: number): Uint8Array {
+  const nonce = new Uint8Array(12);
+  nonce.set(baseNonce.subarray(0, 12));
+  const ctr = new DataView(new ArrayBuffer(8));
+  ctr.setBigUint64(0, BigInt(chunkIndex));
+  for (let i = 0; i < 8; i++) nonce[4 + i]! ^= ctr.getUint8(i);
+  return nonce;
+}
+
+/** AAD = magic | version | chunk_size(BE32) | chunk_index low 7 bytes (BE) | is_final. */
+export function archiveChunkAad(
+  chunkSize: number,
+  chunkIndex: number,
+  isFinal: boolean,
+): Uint8Array {
+  const aad = new Uint8Array(17);
+  aad.set(ARCHIVE_MAGIC_BYTES, 0);
+  aad[4] = 1;
+  const sizeView = new DataView(new ArrayBuffer(4));
+  sizeView.setUint32(0, chunkSize);
+  aad.set(new Uint8Array(sizeView.buffer), 5);
+  const idxView = new DataView(new ArrayBuffer(8));
+  idxView.setBigUint64(0, BigInt(chunkIndex));
+  aad.set(new Uint8Array(idxView.buffer).subarray(1, 8), 9);
+  aad[16] = isFinal ? 1 : 0;
+  return aad;
+}
+
+async function importArchiveKey(
+  kMasterHex: string,
+  usages: KeyUsage[],
+): Promise<CryptoKey> {
+  return crypto.subtle.importKey(
+    'raw',
+    hexToBytes(kMasterHex) as BufferSource,
+    { name: 'AES-GCM' },
+    false,
+    usages,
+  );
+}
+
+async function encryptChunkNative(
+  key: CryptoKey,
+  baseNonce: Uint8Array,
+  chunkSize: number,
+  chunkIndex: number,
+  isFinal: boolean,
+  plaintext: Uint8Array,
+): Promise<Uint8Array<ArrayBuffer>> {
+  const ct = await crypto.subtle.encrypt(
+    {
+      name: 'AES-GCM',
+      iv: archiveChunkNonce(baseNonce, chunkIndex) as BufferSource,
+      additionalData: archiveChunkAad(chunkSize, chunkIndex, isFinal) as BufferSource,
+    },
+    key,
+    plaintext as BufferSource,
+  );
+  return new Uint8Array(ct);
+}
+
+async function decryptChunkNative(
+  key: CryptoKey,
+  baseNonce: Uint8Array,
+  chunkSize: number,
+  chunkIndex: number,
+  isFinal: boolean,
+  ciphertext: Uint8Array,
+): Promise<Uint8Array<ArrayBuffer>> {
+  try {
+    const pt = await crypto.subtle.decrypt(
+      {
+        name: 'AES-GCM',
+        iv: archiveChunkNonce(baseNonce, chunkIndex) as BufferSource,
+        additionalData: archiveChunkAad(chunkSize, chunkIndex, isFinal) as BufferSource,
+      },
+      key,
+      ciphertext as BufferSource,
+    );
+    return new Uint8Array(pt);
+  } catch {
+    throw new Error('decryption failed (wrong key or tampered ciphertext)');
+  }
+}
+
+/** Direct SubtleCrypto chunk encryption (known-answer tested; no WASM involved). */
+export function encryptArchiveChunkNative(
+  kMasterHex: string,
+  baseNonceHex: string,
+  chunkSize: number,
+  chunkIndex: number,
+  isFinal: boolean,
+  plaintext: Uint8Array,
+): Promise<Uint8Array<ArrayBuffer>> {
+  return importArchiveKey(kMasterHex, ['encrypt']).then((key) =>
+    encryptChunkNative(key, hexToBytes(baseNonceHex), chunkSize, chunkIndex, isFinal, plaintext),
+  );
+}
+
+/** Direct SubtleCrypto chunk decryption (known-answer tested; no WASM involved). */
+export function decryptArchiveChunkNative(
+  kMasterHex: string,
+  baseNonceHex: string,
+  chunkSize: number,
+  chunkIndex: number,
+  isFinal: boolean,
+  ciphertext: Uint8Array,
+): Promise<Uint8Array<ArrayBuffer>> {
+  return importArchiveKey(kMasterHex, ['decrypt']).then((key) =>
+    decryptChunkNative(key, hexToBytes(baseNonceHex), chunkSize, chunkIndex, isFinal, ciphertext),
+  );
+}
+
+function sha256HexOfBytes(data: Uint8Array): string {
+  let state = libauthSha256.init();
+  state = libauthSha256.update(state, data);
+  return bytesToHex(libauthSha256.final(state));
+}
 
 async function createArchiveSink(kind: 'encrypted' | 'decrypted'): Promise<{
   write: (chunk: BufferSource) => Promise<void>;
@@ -327,25 +465,114 @@ export const wasmCrypto = {
     return hexToBytes(res.plaintext_hex);
   },
 
-  encryptArchive(plaintext: Uint8Array, kMasterHex?: string): Promise<WasmEncryptedArchive> {
-    return callWasm({
-      op: 'encrypt_archive',
-      plaintext_hex: bytesToHex(plaintext),
-      k_master_hex: kMasterHex ?? null,
-      chunk_size: null,
-    });
+  async encryptArchive(
+    plaintext: Uint8Array,
+    kMasterHex?: string,
+  ): Promise<WasmEncryptedArchive> {
+    if (!hasNativeSubtle()) {
+      return callWasm({
+        op: 'encrypt_archive',
+        plaintext_hex: bytesToHex(plaintext),
+        k_master_hex: kMasterHex ?? null,
+        chunk_size: null,
+      });
+    }
+    const kMaster = kMasterHex
+      ? hexToBytes(kMasterHex)
+      : crypto.getRandomValues(new Uint8Array(32));
+    const resolvedKMasterHex = bytesToHex(kMaster);
+    const baseNonce = crypto.getRandomValues(new Uint8Array(12));
+    const key = await importArchiveKey(resolvedKMasterHex, ['encrypt']);
+    const totalChunks = plaintext.length === 0 ? 1 : Math.ceil(plaintext.length / ARCHIVE_CHUNK_SIZE);
+    const header = new Uint8Array(ARCHIVE_HEADER_LENGTH);
+    header.set(ARCHIVE_MAGIC_BYTES, 0);
+    header[4] = 1;
+    new DataView(header.buffer).setUint32(5, ARCHIVE_CHUNK_SIZE);
+    header.set(baseNonce, 9);
+    const parts: Uint8Array[] = [header];
+    for (let index = 0; index < totalChunks; index++) {
+      const slice = plaintext.subarray(
+        index * ARCHIVE_CHUNK_SIZE,
+        Math.min((index + 1) * ARCHIVE_CHUNK_SIZE, plaintext.length),
+      );
+      parts.push(
+        await encryptChunkNative(
+          key,
+          baseNonce,
+          ARCHIVE_CHUNK_SIZE,
+          index,
+          index + 1 === totalChunks,
+          slice,
+        ),
+      );
+    }
+    const ciphertext = new Uint8Array(parts.reduce((sum, p) => sum + p.length, 0));
+    let offset = 0;
+    for (const part of parts) {
+      ciphertext.set(part, offset);
+      offset += part.length;
+    }
+    return {
+      k_master_hex: resolvedKMasterHex,
+      h_master_hex: sha256HexOfBytes(kMaster),
+      ciphertext_hex: bytesToHex(ciphertext),
+      ciphertext_sha256: sha256HexOfBytes(ciphertext),
+      size_bytes: ciphertext.length,
+    };
   },
 
-  async decryptArchive(ciphertextHex: string, kMasterHex: string): Promise<{ plaintext: Uint8Array; sha256: string }> {
-    const res = await callWasm<{ plaintext_hex: string; plaintext_sha256: string }>({
-      op: 'decrypt_archive',
-      ciphertext_hex: ciphertextHex,
-      k_master_hex: kMasterHex,
-    });
-    return {
-      plaintext: hexToBytes(res.plaintext_hex),
-      sha256: res.plaintext_sha256,
-    };
+  async decryptArchive(
+    ciphertextHex: string,
+    kMasterHex: string,
+  ): Promise<{ plaintext: Uint8Array; sha256: string }> {
+    if (!hasNativeSubtle()) {
+      const res = await callWasm<{ plaintext_hex: string; plaintext_sha256: string }>({
+        op: 'decrypt_archive',
+        ciphertext_hex: ciphertextHex,
+        k_master_hex: kMasterHex,
+      });
+      return {
+        plaintext: hexToBytes(res.plaintext_hex),
+        sha256: res.plaintext_sha256,
+      };
+    }
+    const ciphertext = hexToBytes(ciphertextHex);
+    if (ciphertext.length < ARCHIVE_HEADER_LENGTH + GCM_TAG_LENGTH) {
+      throw new Error('Encrypted archive is truncated.');
+    }
+    if (
+      ciphertext[0] !== 0x48 || // H
+      ciphertext[1] !== 0x57 || // W
+      ciphertext[2] !== 0x4b || // K
+      ciphertext[3] !== 0x43 || // C
+      ciphertext[4] !== 1
+    ) {
+      throw new Error('Encrypted archive has an invalid header.');
+    }
+    const chunkSize = new DataView(ciphertext.buffer, ciphertext.byteOffset, 9).getUint32(5);
+    if (!chunkSize) throw new Error('Encrypted archive has an invalid chunk size.');
+    const baseNonce = ciphertext.slice(9, 21);
+    const key = await importArchiveKey(kMasterHex, ['decrypt']);
+    const body = ciphertext.subarray(ARCHIVE_HEADER_LENGTH);
+    const encChunkLength = chunkSize + GCM_TAG_LENGTH;
+    const totalChunks = Math.max(1, Math.ceil(body.length / encChunkLength));
+    const parts: Uint8Array[] = [];
+    for (let index = 0; index < totalChunks; index++) {
+      const slice = body.subarray(index * encChunkLength, Math.min((index + 1) * encChunkLength, body.length));
+      if (slice.length < GCM_TAG_LENGTH) {
+        throw new Error('Encrypted archive is truncated.');
+      }
+      parts.push(
+        await decryptChunkNative(key, baseNonce, chunkSize, index, index + 1 === totalChunks, slice),
+      );
+    }
+    const plaintext = new Uint8Array(parts.reduce((sum, p) => sum + p.length, 0));
+    let offset = 0;
+    for (const part of parts) {
+      plaintext.set(part, offset);
+      offset += part.length;
+    }
+    return { plaintext, sha256: sha256HexOfBytes(plaintext) };
   },
 
   deriveItemKey(
@@ -372,11 +599,38 @@ export const wasmCrypto = {
     onProgress?: (progress: CryptoProgress) => void,
     kMasterHex?: string,
   ): Promise<WasmArchiveBegin & { archive: StreamedArchive; plaintextSha256: string }> {
-    const begin = await callWasm<WasmArchiveBegin>({
-      op: 'begin_archive_encryption',
-      k_master_hex: kMasterHex ?? null,
-    });
+    // Native begin (SubtleCrypto path): random key/nonce + header are plain
+    // format bytes; the WASM begin op remains the no-SubtleCrypto fallback.
+    const begin: WasmArchiveBegin = hasNativeSubtle()
+      ? (() => {
+          const kMaster = kMasterHex
+            ? hexToBytes(kMasterHex)
+            : crypto.getRandomValues(new Uint8Array(32));
+          const baseNonce = crypto.getRandomValues(new Uint8Array(12));
+          const header = new Uint8Array(ARCHIVE_HEADER_LENGTH);
+          header.set(ARCHIVE_MAGIC_BYTES, 0);
+          header[4] = 1;
+          new DataView(header.buffer).setUint32(5, ARCHIVE_CHUNK_SIZE);
+          header.set(baseNonce, 9);
+          return {
+            k_master_hex: bytesToHex(kMaster),
+            h_master_hex: sha256HexOfBytes(kMaster),
+            base_nonce_hex: bytesToHex(baseNonce),
+            chunk_size: ARCHIVE_CHUNK_SIZE,
+            header_hex: bytesToHex(header),
+          };
+        })()
+      : await callWasm<WasmArchiveBegin>({
+          op: 'begin_archive_encryption',
+          k_master_hex: kMasterHex ?? null,
+        });
     const sink = await createArchiveSink('encrypted');
+    // Native WebCrypto bulk AES (~50x the WASM software path); WASM remains
+    // the fallback when SubtleCrypto is unavailable.
+    const nativeKey = hasNativeSubtle()
+      ? await importArchiveKey(begin.k_master_hex, ['encrypt'])
+      : null;
+    const baseNonceBytes = nativeKey ? hexToBytes(begin.base_nonce_hex) : null;
     let hashState = libauthSha256.init();
     try {
       await sink.write(hexToBytes(begin.header_hex));
@@ -387,16 +641,29 @@ export const wasmCrypto = {
         const end = Math.min(start + chunkSize, source.size);
         const plaintext = new Uint8Array(await source.slice(start, end).arrayBuffer());
         hashState = libauthSha256.update(hashState, plaintext);
-        const chunk = await callWasm<{ ciphertext_hex: string }>({
-          op: 'encrypt_archive_chunk',
-          k_master_hex: begin.k_master_hex,
-          base_nonce_hex: begin.base_nonce_hex,
-          chunk_size: chunkSize,
-          chunk_index: index,
-          is_final: index + 1 === totalChunks,
-          plaintext_hex: bytesToHex(plaintext),
-        });
-        await sink.write(hexToBytes(chunk.ciphertext_hex));
+        const isFinal = index + 1 === totalChunks;
+        if (nativeKey && baseNonceBytes) {
+          const ciphertext = await encryptChunkNative(
+            nativeKey,
+            baseNonceBytes,
+            chunkSize,
+            index,
+            isFinal,
+            plaintext,
+          );
+          await sink.write(ciphertext as BufferSource);
+        } else {
+          const chunk = await callWasm<{ ciphertext_hex: string }>({
+            op: 'encrypt_archive_chunk',
+            k_master_hex: begin.k_master_hex,
+            base_nonce_hex: begin.base_nonce_hex,
+            chunk_size: chunkSize,
+            chunk_index: index,
+            is_final: isFinal,
+            plaintext_hex: bytesToHex(plaintext),
+          });
+          await sink.write(hexToBytes(chunk.ciphertext_hex));
+        }
         onProgress?.({
           phase: 'encrypt',
           processedBytes: end,
@@ -439,22 +706,37 @@ export const wasmCrypto = {
     const bodyLength = ciphertext.size - ARCHIVE_HEADER_LENGTH;
     const totalChunks = Math.max(1, Math.ceil(bodyLength / encryptedChunkLength));
     const sink = await createArchiveSink('decrypted');
+    const nativeKey = hasNativeSubtle() ? await importArchiveKey(kMasterHex, ['decrypt']) : null;
+    const baseNonceBytes = nativeKey ? header.slice(9, 21) : null;
     let hashState = libauthSha256.init();
     try {
       for (let index = 0; index < totalChunks; index++) {
         const start = ARCHIVE_HEADER_LENGTH + index * encryptedChunkLength;
         const end = Math.min(start + encryptedChunkLength, ciphertext.size);
         const encryptedChunk = new Uint8Array(await ciphertext.slice(start, end).arrayBuffer());
-        const chunk = await callWasm<{ plaintext_hex: string }>({
-          op: 'decrypt_archive_chunk',
-          k_master_hex: kMasterHex,
-          base_nonce_hex: baseNonceHex,
-          chunk_size: chunkSize,
-          chunk_index: index,
-          is_final: index + 1 === totalChunks,
-          ciphertext_hex: bytesToHex(encryptedChunk),
-        });
-        const ptBytes = hexToBytes(chunk.plaintext_hex);
+        const isFinal = index + 1 === totalChunks;
+        let ptBytes: Uint8Array<ArrayBuffer>;
+        if (nativeKey && baseNonceBytes) {
+          ptBytes = await decryptChunkNative(
+            nativeKey,
+            baseNonceBytes,
+            chunkSize,
+            index,
+            isFinal,
+            encryptedChunk,
+          );
+        } else {
+          const chunk = await callWasm<{ plaintext_hex: string }>({
+            op: 'decrypt_archive_chunk',
+            k_master_hex: kMasterHex,
+            base_nonce_hex: baseNonceHex,
+            chunk_size: chunkSize,
+            chunk_index: index,
+            is_final: isFinal,
+            ciphertext_hex: bytesToHex(encryptedChunk),
+          });
+          ptBytes = hexToBytes(chunk.plaintext_hex);
+        }
         hashState = libauthSha256.update(hashState, ptBytes);
         await sink.write(ptBytes);
         onProgress?.({
