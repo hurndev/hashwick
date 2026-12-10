@@ -46,6 +46,12 @@ sudo apt install build-essential cmake ninja-build pkg-config qt6-base-dev libqt
 - **"Could not find Qt installation"** — the Qt6 CMake config files are not
   installed (dev packages above), or CMake cached the failed search: install
   the dev packages, then delete `crates/hashwick-qt/target/` and rebuild.
+  On Void, `qmake6` lives in `/usr/lib/qt6/bin` (not on `PATH`), and
+  `cxx-qt-build` locates Qt via `qmake6` — add that dir to `PATH` first:
+  `export PATH=/usr/lib/qt6/bin:$PATH`. If CMake still cannot find the
+  config, locate it with `find /usr -name Qt6Config.cmake 2>/dev/null` and
+  set `CMAKE_PREFIX_PATH` to the prefix above the `lib/cmake` directory
+  (e.g. `/usr/lib/qt6` when the config is under `/usr/lib/qt6/lib/cmake`).
 - Verify detection with `ls /usr/lib/cmake/Qt6Widgets` (Void/Arch) or
   `qmake6 -query QT_INSTALL_PREFIX`.
 - Headless smoke test (no window shown):
