@@ -15,7 +15,6 @@ interface PublishSummaryProps {
   connectedWallet: ConnectedWalletState | null;
   hasDevWallet: boolean;
   liveMode: boolean;
-  onOpenWalletConnect?: () => void;
   onReviewTransaction?: () => void;
   walletConfirmationPending: boolean;
   publishError: string | null;
@@ -34,7 +33,6 @@ export const PublishSummary: React.FC<PublishSummaryProps> = ({
   connectedWallet,
   hasDevWallet,
   liveMode,
-  onOpenWalletConnect,
   onReviewTransaction,
   walletConfirmationPending,
   publishError,
@@ -45,7 +43,6 @@ export const PublishSummary: React.FC<PublishSummaryProps> = ({
   const ticker = chainTicker(chain);
   const isKaspa = chain === 'kaspa';
   const canPublishWithoutWallet = isKaspa && (submissionFeeBch === 0 || isEditing);
-  const needsWallet = liveMode && !connectedWallet && !hasDevWallet && !canPublishWithoutWallet;
   // The fee note (and its row) only make sense when a fee is actually charged; editing is free.
   const showsFeeInfo = isEditing || submissionFeeBch > 0;
   return (
@@ -83,17 +80,6 @@ export const PublishSummary: React.FC<PublishSummaryProps> = ({
           <span className="font-mono-code font-semibold text-[var(--hw-verified)]">0% forever</span>
         </div>
       </div>
-
-      {needsWallet && onOpenWalletConnect && (
-        <button
-          type="button"
-          onClick={onOpenWalletConnect}
-          className="w-full inline-flex items-center justify-center gap-2 rounded-xl py-2.5 text-sm font-bold border border-[var(--hw-accent)] bg-[var(--hw-accent-soft)] text-[var(--hw-accent)] hover:opacity-90 transition-opacity cursor-pointer"
-        >
-          <Wallet className="h-4 w-4" />
-          Connect {ticker} wallet
-        </button>
-      )}
 
       {(isEditing || submissionFeeBch > 0) && (
         <p className="pt-3 border-t border-[var(--hw-border)] text-sm text-[var(--hw-ink-muted)] leading-relaxed flex items-start gap-2">

@@ -4,6 +4,7 @@ import {
   FileArchive,
   Shuffle,
   Upload,
+  Wallet,
   X,
 } from 'lucide-react';
 import { LISTING_CATEGORIES, STOREFRONT_INFO, type Category } from '../data/catalog';
@@ -1418,21 +1419,33 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                       <Check className="h-3.5 w-3.5" />
                       Your {connectedWallet.walletName} wallet
                     </span>
+                  ) : canFillFromWallet && connectedWallet ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPayoutAddress(
+                          payoutMode === 'anonymous'
+                            ? (walletPayoutXpub ?? '')
+                            : connectedWallet.address,
+                        )
+                      }
+                      className="text-sm font-medium text-[var(--hw-accent)] hover:underline cursor-pointer shrink-0"
+                    >
+                      Use connected wallet
+                    </button>
                   ) : (
-                    canFillFromWallet &&
-                    connectedWallet && (
+                    liveMode &&
+                    !connectedWallet &&
+                    !hasDevWallet &&
+                    !(isKaspa && (submissionFeeBch === 0 || isEditing)) &&
+                    onOpenWalletConnect && (
                       <button
                         type="button"
-                        onClick={() =>
-                          setPayoutAddress(
-                            payoutMode === 'anonymous'
-                              ? (walletPayoutXpub ?? '')
-                              : connectedWallet.address,
-                          )
-                        }
-                        className="text-sm font-medium text-[var(--hw-accent)] hover:underline cursor-pointer shrink-0"
+                        onClick={onOpenWalletConnect}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--hw-accent)] bg-[var(--hw-accent-soft)] px-3 py-1.5 text-sm font-semibold text-[var(--hw-accent)] hover:opacity-90 transition-opacity cursor-pointer shrink-0"
                       >
-                        Use connected wallet
+                        <Wallet className="h-4 w-4" />
+                        Connect {ticker} wallet
                       </button>
                     )
                   )}
@@ -2013,7 +2026,6 @@ export const PublishPage: React.FC<PublishPageProps> = ({
             connectedWallet={connectedWallet}
             hasDevWallet={hasDevWallet}
             liveMode={liveMode}
-            onOpenWalletConnect={onOpenWalletConnect}
             onReviewTransaction={() => void runPublishFlow('review')}
             walletConfirmationPending={walletConfirmationPending}
             publishError={publishError}
