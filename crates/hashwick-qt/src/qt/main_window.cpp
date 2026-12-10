@@ -596,7 +596,7 @@ MainWindow::MainWindow(hashwick_qt::Backend *backend) : QMainWindow(), m_backend
 
     QMenu *viewMenu = menuBar->addMenu(QStringLiteral("View"));
     const QStringList tabNames{QStringLiteral("Catalog"), QStringLiteral("Swaps"),
-                               QStringLiteral("Vault & Trust")};
+                               QStringLiteral("Vault")};
     for (int i = 0; i < tabNames.size(); ++i) {
         QAction *tabAction = viewMenu->addAction(tabNames[i]);
         tabAction->setShortcut(QKeySequence(Qt::CTRL | (Qt::Key_1 + i)));
@@ -671,7 +671,7 @@ MainWindow::MainWindow(hashwick_qt::Backend *backend) : QMainWindow(), m_backend
     m_tabs = new QTabWidget(central);
     m_tabs->addTab(buildCatalogPage(), QStringLiteral("Catalog"));
     m_tabs->addTab(buildSwapsPage(), QStringLiteral("Swaps"));
-    m_tabs->addTab(buildVaultPage(), QStringLiteral("Vault & Trust"));
+    m_tabs->addTab(buildVaultPage(), QStringLiteral("Vault"));
     root->addWidget(m_tabs, 1);
     root->addWidget(buildStatusBar());
     setCentralWidget(central);
