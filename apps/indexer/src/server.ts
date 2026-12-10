@@ -74,7 +74,12 @@ import {
 } from './thumbnails.js';
 import { verifyMutualNostrAttestation } from './nostr.js';
 import { clientKey, FixedWindowRateLimiter } from './rateLimit.js';
-import { IndexerStore, type ApprovalStatus, type StoredListingRow } from './store.js';
+import {
+  IndexerStore,
+  type ApprovalStatus,
+  type SellerPresenceRow,
+  type StoredListingRow,
+} from './store.js';
 
 export interface IndexerServerOptions {
   dbPath: string;
@@ -798,25 +803,63 @@ export async function startIndexerServer(
   }, 10 * 60 * 1000);
   orphanBlobReaper.unref();
 
-  const enrichListing = (row: StoredListingRow) => {
-    const presence = store.getPresence(row.listingId);
+  /**
+   * Batched enrichment reads for catalog-sized responses: one pass per table
+   * instead of up to six queries per row. Single-row paths call
+   * `enrichListing` without a context and keep the per-row store getters.
+   */
+  interface EnrichmentContext {
+    presence: Map<string, SellerPresenceRow>;
+    profiles: Map<string, SignedCreatorProfile>;
+    lastSeen: Map<string, number>;
+    pendingCounts: Map<string, number>;
+    defectCounts: Map<string, number>;
+    sampleCounts: Map<string, number>;
+  }
+
+  const buildEnrichmentContext = (): EnrichmentContext => ({
+    presence: store.getPresenceByListing(),
+    profiles: store.getCreatorProfilesById(),
+    lastSeen: store.getCreatorLastSeenById(),
+    pendingCounts: store.countPendingRequestsByListing(),
+    defectCounts: store.countDefectReportsByListing(),
+    sampleCounts: store.getRandomSampleCountsByListing(),
+  });
+
+  const enrichListing = (row: StoredListingRow, ctx?: EnrichmentContext) => {
+    const presence = ctx
+      ? (ctx.presence.get(row.listingId) ?? null)
+      : store.getPresence(row.listingId);
     const now = Date.now();
     const sellerOnline = Boolean(presence && now - presence.lastSeenMs <= presenceTtlMs);
     const liveFulfillmentMode: 'instant' | 'next-block' | 'manual' = sellerOnline
       ? presence!.mode
       : 'manual';
     const hasRandomSampling = Boolean(row.signedListing.body.randomSampling);
-    const sampleSet = hasRandomSampling ? store.getRandomSampleSet(row.listingId) : null;
+    let hasSampleSet = false;
+    let sampleRevealedCount = 0;
+    if (hasRandomSampling) {
+      if (ctx) {
+        hasSampleSet = ctx.sampleCounts.has(row.listingId);
+        sampleRevealedCount = ctx.sampleCounts.get(row.listingId) ?? 0;
+      } else {
+        const sampleSet = store.getRandomSampleSet(row.listingId);
+        hasSampleSet = sampleSet !== null;
+        sampleRevealedCount = sampleSet?.body.samples.length ?? 0;
+      }
+    }
     const randomSamplingStatus: 'none' | 'awaiting_block' | 'awaiting_reveal' | 'ready' =
       !hasRandomSampling
         ? 'none'
-        : sampleSet
+        : hasSampleSet
           ? 'ready'
           : row.anchorBlockHash
             ? 'awaiting_reveal'
             : 'awaiting_block';
 
-    const profile = store.getCreatorProfile(row.creatorId);
+    const profile = ctx
+      ? (ctx.profiles.get(row.creatorId) ?? null)
+      : store.getCreatorProfile(row.creatorId);
     const body = row.signedListing.body;
     const isFree = Boolean(body.isFreeRelease || body.priceSats === 0);
 
@@ -830,7 +873,9 @@ export async function startIndexerServer(
         body.fulfillment?.typicalWaitLabel,
       );
       autoHideThresholdHours = computeAutoHideThresholdHours(expectedHours);
-      const creatorLastSeen = store.getCreatorLastSeenMs(row.creatorId) ?? 0;
+      const creatorLastSeen = ctx
+        ? (ctx.lastSeen.get(row.creatorId) ?? 0)
+        : (store.getCreatorLastSeenMs(row.creatorId) ?? 0);
       const updatedMs = Date.parse(row.updatedAt) || Date.parse(row.createdAt) || 0;
       const effectiveLastSeenMs = Math.max(
         creatorLastSeen,
@@ -846,10 +891,14 @@ export async function startIndexerServer(
       creatorProfile: profile,
       sellerOnline,
       liveFulfillmentMode,
-      pendingRequestsCount: store.countPendingRequests(row.listingId),
-      defectReportCount: store.countDefectReports(row.listingId),
+      pendingRequestsCount: ctx
+        ? (ctx.pendingCounts.get(row.listingId) ?? 0)
+        : store.countPendingRequests(row.listingId),
+      defectReportCount: ctx
+        ? (ctx.defectCounts.get(row.listingId) ?? 0)
+        : store.countDefectReports(row.listingId),
       randomSamplingStatus,
-      randomSampleRevealedCount: sampleSet ? sampleSet.body.samples.length : 0,
+      randomSampleRevealedCount: sampleRevealedCount,
       autoHidden,
       autoHideThresholdHours,
     };
@@ -1114,6 +1163,40 @@ export async function startIndexerServer(
   };
 
   let cachedRates: { snapshot: FiatRatesSnapshot; fetchedAtMs: number } | null = null;
+  /**
+   * Short-TTL cache for `/api/chain/status`: every connected client's poll
+   * otherwise becomes a live Electrum/REST call. Kaspa's DAA score advances
+   * ~10/s but only drives display/countdown labels, so a few seconds of
+   * staleness is cosmetic; BCH height changes every ~10 min. Failures are
+   * never cached, and concurrent fills share one in-flight upstream call.
+   */
+  const chainStatusTtlMs = chain === 'kaspa' ? 5_000 : 15_000;
+  let cachedChainStatus: { fetchedAtMs: number; payload: Record<string, unknown> } | null = null;
+  let chainStatusInflight: Promise<Record<string, unknown>> | null = null;
+  const getChainStatusPayload = async (): Promise<Record<string, unknown>> => {
+    if (cachedChainStatus && Date.now() - cachedChainStatus.fetchedAtMs < chainStatusTtlMs) {
+      return cachedChainStatus.payload;
+    }
+    if (!chainStatusInflight) {
+      chainStatusInflight = (async () => {
+        let payload: Record<string, unknown>;
+        if (chain === 'kaspa') {
+          const dag = await opts.kaspaClient!.getBlockDagInfo();
+          const virtualDaaScore = Number(dag.virtualDaaScore);
+          payload = { chain: 'kaspa', network: opts.network, blockHeight: virtualDaaScore, virtualDaaScore };
+        } else {
+          const blockHeight = await opts.provider!.getBlockHeight();
+          payload = { chain: 'bch', network: opts.network, blockHeight };
+        }
+        cachedChainStatus = { fetchedAtMs: Date.now(), payload };
+        return payload;
+      })().finally(() => {
+        chainStatusInflight = null;
+      });
+    }
+    return chainStatusInflight;
+  };
+
   const getFiatRates = async (): Promise<FiatRatesSnapshot> => {
     if (opts.fiatRatesOverride) {
       return {
@@ -1326,27 +1409,15 @@ export async function startIndexerServer(
 
       // 1b. Public stateless chain helpers (no private keys; enables browser-native buyers without local bridge!)
       if (req.method === 'GET' && path === '/api/chain/status') {
-        if (chain === 'kaspa') {
-          if (!opts.kaspaClient) {
-            sendJson(res, 503, { error: 'Chain provider not configured on this indexer', code: 'CHAIN_UNAVAILABLE' });
-            return;
-          }
-          const dag = await opts.kaspaClient.getBlockDagInfo();
-          const virtualDaaScore = Number(dag.virtualDaaScore);
-          sendJson(res, 200, {
-            chain: 'kaspa',
-            network: opts.network,
-            blockHeight: virtualDaaScore,
-            virtualDaaScore,
-          });
-          return;
-        }
-        if (!opts.provider) {
+        if (chain === 'kaspa' && !opts.kaspaClient) {
           sendJson(res, 503, { error: 'Chain provider not configured on this indexer', code: 'CHAIN_UNAVAILABLE' });
           return;
         }
-        const blockHeight = await opts.provider.getBlockHeight();
-        sendJson(res, 200, { chain: 'bch', network: opts.network, blockHeight });
+        if (chain !== 'kaspa' && !opts.provider) {
+          sendJson(res, 503, { error: 'Chain provider not configured on this indexer', code: 'CHAIN_UNAVAILABLE' });
+          return;
+        }
+        sendJson(res, 200, await getChainStatusPayload());
         return;
       }
 
@@ -2185,7 +2256,8 @@ export async function startIndexerServer(
           query: url.searchParams.get('q') ?? undefined,
           creatorId: url.searchParams.get('creatorId') ?? undefined,
         });
-        let items = rows.map(enrichListing);
+        const enrichmentCtx = rows.length > 0 ? buildEnrichmentContext() : undefined;
+        let items = rows.map((row) => enrichListing(row, enrichmentCtx));
         if (modeFilter) {
           items = items.filter((item) => item.liveFulfillmentMode === modeFilter);
         }
@@ -3480,14 +3552,15 @@ export async function startIndexerServer(
           sendJson(res, 403, { error: 'Invalid ML-DSA-65 seller listings signature' });
           return;
         }
-        const rows = store
+        const sellerRows = store
           .listListings({
             creatorId: sigCheck.creator_id,
             includePending: true,
             includeDelisted: false,
           })
-          .filter((row) => row.approvalStatus !== 'rejected')
-          .map(enrichListing);
+          .filter((row) => row.approvalStatus !== 'rejected');
+        const sellerCtx = sellerRows.length > 0 ? buildEnrichmentContext() : undefined;
+        const rows = sellerRows.map((row) => enrichListing(row, sellerCtx));
         sendJson(res, 200, { listings: rows });
         return;
       }

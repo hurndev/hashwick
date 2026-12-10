@@ -1026,6 +1026,98 @@ export class IndexerStore {
     return Number(row?.cnt ?? 0);
   }
 
+  // --- Batched enrichment reads (Phase 5) ---
+  // One pass over each table per catalog request, replacing the per-row
+  // getters above in `enrichListing`. Semantics mirror the single-row
+  // methods exactly (latest presence per listing, same pending-status set,
+  // malformed profile/sample rows skipped instead of served).
+
+  /** Latest presence row per listing (mirrors `getPresence`). */
+  getPresenceByListing(): Map<string, SellerPresenceRow> {
+    const rows = this.db
+      .prepare(`SELECT * FROM seller_presence ORDER BY last_seen_ms DESC`)
+      .all() as Array<Record<string, unknown>>;
+    const out = new Map<string, SellerPresenceRow>();
+    for (const row of rows) {
+      const listingId = String(row.listing_id);
+      if (!out.has(listingId)) {
+        out.set(listingId, {
+          listingId,
+          creatorId: String(row.creator_id),
+          mode: String(row.mode) === 'next-block' ? 'next-block' : 'instant',
+          lastSeenMs: Number(row.last_seen_ms),
+        });
+      }
+    }
+    return out;
+  }
+
+  /** All creator profiles by creator id (mirrors `getCreatorProfile`). */
+  getCreatorProfilesById(): Map<string, SignedCreatorProfile> {
+    const rows = this.db
+      .prepare(`SELECT creator_id, signed_json FROM creator_profiles`)
+      .all() as Array<{ creator_id: string; signed_json: string }>;
+    const out = new Map<string, SignedCreatorProfile>();
+    for (const row of rows) {
+      try {
+        out.set(String(row.creator_id), JSON.parse(String(row.signed_json)) as SignedCreatorProfile);
+      } catch {
+        // Ignore malformed profile rows; listings still render from their own signed body.
+      }
+    }
+    return out;
+  }
+
+  /** All creator last-seen timestamps by creator id (mirrors `getCreatorLastSeenMs`). */
+  getCreatorLastSeenById(): Map<string, number> {
+    const rows = this.db
+      .prepare(`SELECT creator_id, last_seen_ms FROM creator_activity`)
+      .all() as Array<{ creator_id: string; last_seen_ms: number }>;
+    const out = new Map<string, number>();
+    for (const row of rows) out.set(String(row.creator_id), Number(row.last_seen_ms));
+    return out;
+  }
+
+  /** Pending purchase-request counts by listing (mirrors `countPendingRequests`). */
+  countPendingRequestsByListing(): Map<string, number> {
+    const rows = this.db
+      .prepare(
+        `SELECT listing_id, COUNT(*) AS cnt FROM purchase_requests
+         WHERE status IN ('requested', 'funded', 'waiting_confirm')
+         GROUP BY listing_id`,
+      )
+      .all() as Array<{ listing_id: string; cnt: number }>;
+    return new Map(rows.map((r) => [String(r.listing_id), Number(r.cnt)]));
+  }
+
+  /** Defect-report counts by listing (mirrors `countDefectReports`). */
+  countDefectReportsByListing(): Map<string, number> {
+    const rows = this.db
+      .prepare(
+        `SELECT listing_id, COUNT(*) AS cnt FROM defect_reports GROUP BY listing_id`,
+      )
+      .all() as Array<{ listing_id: string; cnt: number }>;
+    return new Map(rows.map((r) => [String(r.listing_id), Number(r.cnt)]));
+  }
+
+  /** Revealed random-sample counts by listing (mirrors `getRandomSampleSet` length). */
+  getRandomSampleCountsByListing(): Map<string, number> {
+    const rows = this.db
+      .prepare(`SELECT listing_id, signed_json FROM random_sample_sets`)
+      .all() as Array<{ listing_id: string; signed_json: string }>;
+    const out = new Map<string, number>();
+    for (const row of rows) {
+      try {
+        const parsed = JSON.parse(String(row.signed_json)) as SignedRandomSampleSet;
+        const samples = parsed?.body?.samples;
+        out.set(String(row.listing_id), Array.isArray(samples) ? samples.length : 0);
+      } catch {
+        out.set(String(row.listing_id), 0);
+      }
+    }
+    return out;
+  }
+
   addDefectReport(report: ProofOfPurchaseReport): void {
     this.db
       .prepare(
