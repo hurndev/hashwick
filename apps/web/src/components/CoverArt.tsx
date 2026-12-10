@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { AlertTriangle } from 'lucide-react';
 import type { Category, SignedMediaSource } from '../data/catalog';
 
 export type ListingCategory = Exclude<Category, 'All'>;
@@ -70,39 +71,77 @@ export const VerifiedCoverArt: React.FC<{
 }> = ({ cover, category, altText, className, fit }) => {
   const url = cover?.url ?? null;
   const expectedSha = cover?.sha256?.toLowerCase() ?? null;
-  const [state, setState] = useState<'pending' | 'ok' | 'mismatch' | 'unverified'>('pending');
+  const thumbBase = cover?.thumbBaseUrl ?? null;
+  const [state, setState] = useState<'pending' | 'verified' | 'mismatch' | 'unverified'>(
+    'pending',
+  );
+  const [timedOut, setTimedOut] = useState(false);
 
   useEffect(() => {
+    setState('pending');
+    setTimedOut(false);
     if (!url || !expectedSha) {
       setState('unverified');
       return;
     }
     let cancelled = false;
-    setState('pending');
+    const timer = window.setTimeout(() => {
+      if (!cancelled) setTimedOut(true);
+    }, 10_000);
     void (async () => {
       try {
         const res = await fetch(url);
         if (!res.ok) throw new Error(`cover fetch ${res.status}`);
         const actual = await sha256HexOf(await res.arrayBuffer());
-        if (!cancelled) setState(actual === expectedSha ? 'ok' : 'mismatch');
+        if (!cancelled) setState(actual === expectedSha ? 'verified' : 'mismatch');
       } catch {
         if (!cancelled) setState('unverified');
+      } finally {
+        window.clearTimeout(timer);
       }
     })();
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
   }, [url, expectedSha]);
 
-  const showImage = Boolean(url) && (state === 'ok' || state === 'unverified');
+  // While verification is in flight (or after it fails), show the catalog
+  // thumbnail the visitor already loaded — never the category placeholder
+  // flash. Only a verified hash swaps in the full-resolution original.
+  let imageUrl: string | null = null;
+  let thumbSrcSet: string | undefined;
+  if (state === 'verified' && url) {
+    imageUrl = url;
+  } else if (state !== 'mismatch') {
+    if (thumbBase) {
+      imageUrl = `${thumbBase}?w=800`;
+      thumbSrcSet = buildCoverSrcSet(thumbBase);
+    } else if (state === 'unverified') {
+      imageUrl = url;
+    }
+  }
+  const showWarning =
+    state === 'mismatch' || state === 'unverified' || (state === 'pending' && timedOut);
+
   return (
-    <CoverArt
-      category={category}
-      imageUrl={showImage ? url : null}
-      altText={altText}
-      className={className}
-      fit={fit}
-    />
+    <div className={`relative h-full w-full ${className ?? ''}`}>
+      <CoverArt
+        category={category}
+        imageUrl={imageUrl}
+        thumbSrcSet={thumbSrcSet}
+        thumbSizes={thumbSrcSet ? '(max-width: 1024px) 100vw, 40vw' : undefined}
+        altText={altText}
+        className="absolute inset-0 h-full w-full"
+        fit={fit}
+      />
+      {showWarning && (
+        <div className="absolute bottom-2 left-2 z-10 inline-flex items-center gap-1.5 rounded-md bg-black/70 px-2 py-1 text-xs font-medium text-white">
+          <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+          Cover could not be verified
+        </div>
+      )}
+    </div>
   );
 };
 

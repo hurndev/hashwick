@@ -1701,7 +1701,7 @@ export async function fetchLiveListings(): Promise<LiveListingsResult> {
  * as the badges already are; concurrent requests share one in-flight fetch.
  */
 const listingDetailCache = new Map<string, { at: number; row: RemoteSignedListingRow }>();
-const listingDetailInflight = new Map<string, Promise<RemoteSignedListingRow | null>>();
+const listingDetailInflight = new Map<string, Promise<ListingByIdResult>>();
 const LISTING_DETAIL_TTL_MS = 30_000;
 const LISTING_DETAIL_CACHE_MAX = 50;
 
@@ -1710,40 +1710,59 @@ export function prefetchListingById(listingId: string): void {
   void fetchListingByIdLive(listingId);
 }
 
-/** Fetch a single listing row by ID, including auto-hidden listings (null on 404/error). */
-export async function fetchListingByIdLive(
+export type ListingByIdResult =
+  | { status: 'ok'; row: RemoteSignedListingRow }
+  | { status: 'not-found' }
+  | { status: 'unavailable' };
+
+/**
+ * Fetch a single listing row by ID, distinguishing a definitive 404 from a
+ * transient failure so callers can retry the latter without misreporting
+ * genuinely absent listings. Only successes are cached (30s TTL).
+ */
+export async function fetchListingByIdLiveDetailed(
   listingId: string,
-): Promise<RemoteSignedListingRow | null> {
+): Promise<ListingByIdResult> {
   const hit = listingDetailCache.get(listingId);
-  if (hit && Date.now() - hit.at < LISTING_DETAIL_TTL_MS) return hit.row;
+  if (hit && Date.now() - hit.at < LISTING_DETAIL_TTL_MS) {
+    return { status: 'ok', row: hit.row };
+  }
   const pending = listingDetailInflight.get(listingId);
   if (pending) return pending;
-  const request = (async (): Promise<RemoteSignedListingRow | null> => {
+  const request = (async (): Promise<ListingByIdResult> => {
     try {
       const res = await fetch(`${INDEXER_URL}/api/listings/${encodeURIComponent(listingId)}`, {
         signal: AbortSignal.timeout(8_000),
       });
-      if (!res.ok) return null;
+      if (res.status === 404) return { status: 'not-found' };
+      if (!res.ok) return { status: 'unavailable' };
       const json = (await res.json().catch(() => null)) as
         | { listing?: RemoteSignedListingRow }
         | null;
       const row = json?.listing ?? null;
-      if (row) {
-        if (listingDetailCache.size >= LISTING_DETAIL_CACHE_MAX) {
-          const oldest = listingDetailCache.keys().next().value;
-          if (oldest !== undefined) listingDetailCache.delete(oldest);
-        }
-        listingDetailCache.set(listingId, { at: Date.now(), row });
+      if (!row) return { status: 'unavailable' };
+      if (listingDetailCache.size >= LISTING_DETAIL_CACHE_MAX) {
+        const oldest = listingDetailCache.keys().next().value;
+        if (oldest !== undefined) listingDetailCache.delete(oldest);
       }
-      return row;
+      listingDetailCache.set(listingId, { at: Date.now(), row });
+      return { status: 'ok', row };
     } catch {
-      return null;
+      return { status: 'unavailable' };
     } finally {
       listingDetailInflight.delete(listingId);
     }
   })();
   listingDetailInflight.set(listingId, request);
   return request;
+}
+
+/** Fetch a single listing row by ID, including auto-hidden listings (null on 404/error). */
+export async function fetchListingByIdLive(
+  listingId: string,
+): Promise<RemoteSignedListingRow | null> {
+  const result = await fetchListingByIdLiveDetailed(listingId);
+  return result.status === 'ok' ? result.row : null;
 }
 
 /** Fetch all of a creator's listings, including auto-hidden ones (empty array on failure). */

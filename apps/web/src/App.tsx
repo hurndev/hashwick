@@ -32,6 +32,7 @@ import {
   fetchFiatRatesLive,
   fetchIndexerInfoLive,
   fetchListingByIdLive,
+  fetchListingByIdLiveDetailed,
   fetchLiveListings,
   fetchLiveRequests,
   fetchLiveWalletStatus,
@@ -354,6 +355,18 @@ export const App: React.FC = () => {
   const [listingsError, setListingsError] = useState<string | null>(null);
   // True when the last request-list fetch failed; liveRequests then holds last known data.
   const [requestsStale, setRequestsStale] = useState(false);
+  // Stale-data banners get a grace period: a single failed poll (deploy
+  // restart, network blip, snapshot seeding before first revalidation)
+  // must not flash warnings that the next poll clears seconds later.
+  const [showStaleBanners, setShowStaleBanners] = useState(false);
+  useEffect(() => {
+    if (!listingsStale && !requestsStale) {
+      setShowStaleBanners(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setShowStaleBanners(true), 6_000);
+    return () => window.clearTimeout(timer);
+  }, [listingsStale, requestsStale]);
   // True until the first successful request-list fetch — until then, "0 sales" would be a lie.
   const [requestsLoaded, setRequestsLoaded] = useState(false);
   const [initialLoading, setInitialLoading] = useState(true);
@@ -597,32 +610,60 @@ export const App: React.FC = () => {
   // also covers direct links to auto-hidden listings (which public
   // `/api/listings` filters out).
   const routeListingId = route.page === 'listing' ? route.listingId : null;
+  const [directListingFailed, setDirectListingFailed] = useState(false);
+  const [directRetryKey, setDirectRetryKey] = useState(0);
   useEffect(() => {
     if (!routeListingId) {
       setDirectListing(null);
       setDirectListingLoading(false);
+      setDirectListingFailed(false);
       return;
     }
     const catalogEntry = liveListings?.find((item) => item.id === routeListingId);
     if (catalogEntry && !catalogEntry.summaryOnly) {
       setDirectListing(null);
       setDirectListingLoading(false);
+      setDirectListingFailed(false);
       return;
     }
     if (directListing?.id === routeListingId) return; // full row already fetched
     let active = true;
+    let retryTimer: number | undefined;
     // Drop a stale direct listing while the new ID loads.
     setDirectListing((previous) => (previous?.id === routeListingId ? previous : null));
+    setDirectListingFailed(false);
     setDirectListingLoading(true);
-    void fetchListingByIdLive(routeListingId).then((row) => {
-      if (!active) return;
-      setDirectListing(row ? mapRemoteRowToListing(row, 0) : null);
-      setDirectListingLoading(false);
-    });
+    // Retry transient failures with backoff: reference-stable catalog state
+    // (polled-fetch memoization) means this effect may not rerun on its own,
+    // and a failed fetch must not strand the page on "not found".
+    const attempt = (n: number) => {
+      void fetchListingByIdLiveDetailed(routeListingId).then((result) => {
+        if (!active) return;
+        if (result.status === 'ok') {
+          setDirectListing(mapRemoteRowToListing(result.row, 0));
+          setDirectListingLoading(false);
+          return;
+        }
+        if (result.status === 'not-found') {
+          // Definitive 404: no retry — the not-found branch below is correct.
+          setDirectListing(null);
+          setDirectListingLoading(false);
+          return;
+        }
+        if (n < 2) {
+          retryTimer = window.setTimeout(() => attempt(n + 1), 1500);
+        } else {
+          setDirectListingFailed(true);
+          setDirectListingLoading(false);
+        }
+      });
+    };
+    attempt(0);
     return () => {
       active = false;
+      if (retryTimer) window.clearTimeout(retryTimer);
     };
-  }, [routeListingId, liveListings, directListing]);
+  }, [routeListingId, liveListings, directListing, directRetryKey]);
 
   // Edit route needs the full signed row too (revision signing derives from it).
   const routeEditId = route.page === 'edit-listing' ? route.listingId : null;
@@ -926,7 +967,7 @@ export const App: React.FC = () => {
             Live storefront unavailable. Retrying automatically.
           </div>
         )}
-        {requestsStale && (
+        {requestsStale && showStaleBanners && (
           <div
             role="status"
             className="mb-5 rounded-xl border border-[var(--hw-warning)]/30 bg-[var(--hw-warning-soft)] px-4 py-2.5 text-sm text-[var(--hw-warning)]"
@@ -975,7 +1016,7 @@ export const App: React.FC = () => {
                 <Loader2 className="h-6 w-6 animate-spin text-[var(--hw-accent)]" />
                 <span>Loading listing…</span>
               </div>
-            ) : !listingsLoaded ? (
+            ) : !listingsLoaded || directListingFailed ? (
               <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-12 text-center space-y-4">
                 <h1 className="text-lg font-bold text-[var(--hw-ink)]">Storefront unreachable</h1>
                 <p className="text-sm text-[var(--hw-ink-muted)]">
@@ -986,7 +1027,11 @@ export const App: React.FC = () => {
                 </p>
                 <div className="flex items-center justify-center gap-3 pt-1">
                   <button
-                    onClick={() => void refreshLiveState()}
+                    onClick={() => {
+                      setDirectListingFailed(false);
+                      setDirectRetryKey((k) => k + 1);
+                      void refreshLiveState();
+                    }}
                     className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] cursor-pointer"
                   >
                     <RefreshCw className="h-3.5 w-3.5" />
@@ -1164,7 +1209,7 @@ export const App: React.FC = () => {
             catalog={catalog}
             loading={!listingsLoaded && !listingsError}
             listingsLoaded={listingsLoaded}
-            listingsStale={listingsStale}
+            listingsStale={listingsStale && showStaleBanners}
             listingsError={listingsError}
             onRetry={() => void refreshLiveState()}
             searchQuery={searchQuery}

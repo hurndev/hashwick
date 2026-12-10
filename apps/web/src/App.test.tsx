@@ -4,8 +4,9 @@ import { App } from './App';
 import { bchWalletConnector } from './lib/walletConnector';
 import { kaspaWalletConnector } from './lib/kaspaWalletConnector';
 
-const { fetchLiveListingsMock } = vi.hoisted(() => ({
+const { fetchLiveListingsMock, fetchListingByIdDetailedMock } = vi.hoisted(() => ({
   fetchLiveListingsMock: vi.fn(),
+  fetchListingByIdDetailedMock: vi.fn(async () => ({ status: 'unavailable' as const })),
 }));
 
 vi.mock('./lib/liveApi', async (importOriginal) => {
@@ -23,6 +24,7 @@ vi.mock('./lib/liveApi', async (importOriginal) => {
       source: 'test',
     })),
     fetchListingByIdLive: vi.fn(async () => null),
+    fetchListingByIdLiveDetailed: fetchListingByIdDetailedMock,
     getCachedUsdPerCoin: vi.fn(() => undefined),
   };
 });
@@ -30,6 +32,8 @@ vi.mock('./lib/liveApi', async (importOriginal) => {
 describe('App listing deep links', () => {
   beforeEach(() => {
     fetchLiveListingsMock.mockReset();
+    fetchListingByIdDetailedMock.mockReset();
+    fetchListingByIdDetailedMock.mockResolvedValue({ status: 'unavailable' });
     window.history.replaceState(null, '', '#/listing/unknown-listing');
     vi.spyOn(bchWalletConnector, 'getState').mockReturnValue(null);
     vi.spyOn(bchWalletConnector, 'subscribe').mockReturnValue(() => undefined);
@@ -49,13 +53,16 @@ describe('App listing deep links', () => {
 
     render(<App />);
 
-    expect(await screen.findByText('Storefront unreachable')).toBeInTheDocument();
+    expect(
+      await screen.findByText('Storefront unreachable', {}, { timeout: 5_000 }),
+    ).toBeInTheDocument();
     expect(screen.getByText(/Listing fetch timed out/)).toBeInTheDocument();
     expect(screen.queryByText('Listing not found')).not.toBeInTheDocument();
   });
 
   it('keeps the existing "Listing not found" state when listings loaded but the id is absent', async () => {
     fetchLiveListingsMock.mockResolvedValue({ ok: true, listings: [] });
+    fetchListingByIdDetailedMock.mockResolvedValue({ status: 'not-found' } as never);
 
     render(<App />);
 
