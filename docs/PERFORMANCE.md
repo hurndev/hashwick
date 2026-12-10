@@ -113,12 +113,45 @@ because ListingPage purchase flows and session restore use them eagerly.
 Those, plus ListingPage itself, are the remaining levers toward the ≤150 KB
 initial-JS budget (current: 379 KB).
 
+## Phase 4 — cover thumbnails (2026-12-10)
+
+`docs/perf/phase4-chart.html`. Design A (server-derived, display-only):
+
+- `GET /thumbs/<sha256>?w=480|800|1200` derives a WebP (quality 75) from the
+  stored blob on first request (sharp; magic-byte raster sniffing only — no
+  SVG; 25 MP input-pixel cap; animated inputs collapse to first frame),
+  caches it immutably on disk beside the blob dir, and applies the same
+  public-access gate as `/blobs/<sha>`. Originals are untouched.
+- **Startup backfill**: on boot the indexer derives all three widths for
+  every cover referenced by an approved, active listing, in the background
+  after listen. Idempotent (skip-if-present), so a prod upgrade converts the
+  existing catalog immediately — verified against the live catalog:
+  `derived=12 present=0` for the 4 current covers.
+- Web catalog surfaces (grid cards, featured hero) use a 480/800/1200
+  `srcset` ladder with container-appropriate `sizes`; the browser picks by
+  viewport width × devicePixelRatio (and Save-Data). Seller-hosted mirrors
+  without an indexer blob fall back to the full cover.
+- The listing **detail page hash-verifies the full cover** against the
+  signed listing's SHA-256 before displaying it (mismatch → category art;
+  fetch failure → unverified fallback). Thumbnails never appear at the
+  purchase decision point. Desktop clients are unaffected (they already
+  fetch and hash-verify full cover blobs).
+
+Measured on the real prod cover blobs:
+
+| Cover | Original | 480w | 800w | 1200w |
+|---|---|---|---|---|
+| random-photos (legacy) | 4,063,244 B | 21,920 B | 55,552 B | 123,496 B |
+| karamazov | 326,247 B | 18,822 B | 42,652 B | 73,550 B |
+| deepseek-music | 361,607 B | 5,086 B | 11,918 B | 27,356 B |
+| whitepaper | 9,394 B | 5,928 B | 5,928 B | 5,928 B |
+
+Catalog covers total: 4,760,492 B → 183,994 B (featured@1200 + grid@800),
+≈26× smaller. Including the featured cover a first landing load drops from
+≈9.52 MB to ≈0.68 MB (≈14×).
+
 ## Remaining phases (the rest of the 10×)
 
-- **Phase 3 — code splitting**: `React.lazy` per route; initial JS target
-  ≤150 KB brotli. Self-hosted subsetted fonts.
-- **Phase 4 — cover thumbnails**: content-addressed derivatives at blob
-  ingestion (one legacy cover is 4.06 MB); catalog loads thumbs.
 - **Phase 5 — server hygiene**: batched `enrichListing` queries, chain-status
   caching, drop `JSON.stringify` diffing in `App.tsx`.
 - **Phase 6 — CDN** if still needed: hashed assets and immutable blobs are

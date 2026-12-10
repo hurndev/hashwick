@@ -33,6 +33,12 @@ export interface SignedMediaSource {
   mimeType: string;
   sha256: string;
   sizeBytes: number;
+  /**
+   * Indexer thumbnail base (`<indexer>/thumbs/<sha256>`) when the cover is
+   * indexer-hosted and raster: catalog surfaces append `?w=480|800|1200`.
+   * Display-only derivative — never the image of record.
+   */
+  thumbBaseUrl?: string | null;
 }
 
 export type FreePreviewKind = 'audio' | 'pdf' | 'other';

@@ -582,6 +582,42 @@ function remoteSourceToMedia(
   };
 }
 
+const THUMBNAIL_MIME_TYPES = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+  'image/avif',
+]);
+
+/**
+ * Indexer thumbnail base for a cover, when the indexer actually hosts the
+ * blob (first mirror is this storefront's `/blobs/<sha>`) and the mime is a
+ * raster image the indexer can derive from. Seller-hosted mirrors return
+ * null — catalog surfaces fall back to the full cover URL there.
+ */
+export function coverThumbBaseUrl(source: {
+  sha256: string;
+  mimeType: string;
+  mirrors: string[];
+}): string | null {
+  const mime = source.mimeType.split(';')[0]?.trim().toLowerCase();
+  if (!mime || !THUMBNAIL_MIME_TYPES.has(mime)) return null;
+  const first = source.mirrors[0] ?? '';
+  const blobPath = `/blobs/${source.sha256}`;
+  let hosted = first.startsWith(blobPath);
+  if (!hosted) {
+    try {
+      const u = new URL(first);
+      const base = new URL(INDEXER_URL);
+      hosted = u.origin === base.origin && u.pathname === blobPath;
+    } catch {
+      hosted = false;
+    }
+  }
+  return hosted ? `${INDEXER_URL}/thumbs/${source.sha256}` : null;
+}
+
 function previewKindFor(mimeType: string): FreePreviewKind {
   if (mimeType.startsWith('audio/')) return 'audio';
   if (mimeType === 'application/pdf') return 'pdf';
@@ -694,7 +730,9 @@ export function mapRemoteRowToListing(row: RemoteSignedListingRow, index: number
       ciphertextSizeBytes: item.source.sizeBytes,
       mirrors: item.source.mirrors,
     })),
-    cover: b.cover ? remoteSourceToMedia(b.cover) : null,
+    cover: b.cover
+      ? { ...remoteSourceToMedia(b.cover), thumbBaseUrl: coverThumbBaseUrl(b.cover) }
+      : null,
     previewMedia:
       b.previews?.map((preview) => ({
         title: preview.title,

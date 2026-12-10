@@ -1,20 +1,32 @@
-import React from 'react';
-import type { Category } from '../data/catalog';
+import React, { useEffect, useState } from 'react';
+import type { Category, SignedMediaSource } from '../data/catalog';
 
 export type ListingCategory = Exclude<Category, 'All'>;
 
 interface CoverArtProps {
   category: ListingCategory;
   imageUrl?: string | null;
+  /** Responsive derivative candidates (catalog surfaces); `imageUrl` is the fallback. */
+  thumbSrcSet?: string;
+  thumbSizes?: string;
   altText?: string;
   className?: string;
   /** `contain` shows the whole image with breathing room; `cover` fills and crops. */
   fit?: 'cover' | 'contain';
 }
 
+/** Width ladder served by the indexer's `/thumbs/<sha>?w=` endpoint. */
+export const COVER_THUMB_WIDTHS = [480, 800, 1200] as const;
+
+export function buildCoverSrcSet(thumbBaseUrl: string): string {
+  return COVER_THUMB_WIDTHS.map((w) => `${thumbBaseUrl}?w=${w} ${w}w`).join(', ');
+}
+
 export const CoverArt: React.FC<CoverArtProps> = ({
   category,
   imageUrl,
+  thumbSrcSet,
+  thumbSizes,
   altText = 'Listing cover art',
   className = 'w-full h-full',
   fit = 'cover',
@@ -23,6 +35,8 @@ export const CoverArt: React.FC<CoverArtProps> = ({
     return (
       <img
         src={imageUrl}
+        srcSet={thumbSrcSet}
+        sizes={thumbSrcSet ? thumbSizes : undefined}
         alt={altText}
         className={`${className} ${fit === 'contain' ? 'object-contain' : 'object-cover'}`}
         loading="lazy"
@@ -32,6 +46,64 @@ export const CoverArt: React.FC<CoverArtProps> = ({
   }
 
   return <CategoryCoverArt category={category} className={className} fit={fit} />;
+};
+
+async function sha256HexOf(bytes: ArrayBuffer): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/**
+ * Detail-page cover: the full seller-committed blob, hash-verified against
+ * the signed listing before display. Catalog thumbnails are display-only
+ * derivatives, so the purchase decision point re-verifies the original:
+ * a mismatch swaps in category art instead of the wrong image, while a
+ * fetch failure (e.g. CORS-blocked seller mirror) falls back to rendering
+ * it directly rather than hiding legitimate cover art.
+ */
+export const VerifiedCoverArt: React.FC<{
+  cover?: SignedMediaSource | null;
+  category: ListingCategory;
+  altText?: string;
+  className?: string;
+  fit?: 'cover' | 'contain';
+}> = ({ cover, category, altText, className, fit }) => {
+  const url = cover?.url ?? null;
+  const expectedSha = cover?.sha256?.toLowerCase() ?? null;
+  const [state, setState] = useState<'pending' | 'ok' | 'mismatch' | 'unverified'>('pending');
+
+  useEffect(() => {
+    if (!url || !expectedSha) {
+      setState('unverified');
+      return;
+    }
+    let cancelled = false;
+    setState('pending');
+    void (async () => {
+      try {
+        const res = await fetch(url);
+        if (!res.ok) throw new Error(`cover fetch ${res.status}`);
+        const actual = await sha256HexOf(await res.arrayBuffer());
+        if (!cancelled) setState(actual === expectedSha ? 'ok' : 'mismatch');
+      } catch {
+        if (!cancelled) setState('unverified');
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [url, expectedSha]);
+
+  const showImage = Boolean(url) && (state === 'ok' || state === 'unverified');
+  return (
+    <CoverArt
+      category={category}
+      imageUrl={showImage ? url : null}
+      altText={altText}
+      className={className}
+      fit={fit}
+    />
+  );
 };
 
 const CategoryCoverArt: React.FC<{

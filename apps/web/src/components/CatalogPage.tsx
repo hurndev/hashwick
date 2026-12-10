@@ -14,7 +14,7 @@ import {
 import { CATEGORIES, type Category, type Listing } from '../data/catalog';
 import { chainTicker, type HashwickChain } from '../lib/chainConfig';
 import { cleanCardFormatSummary } from '../lib/format';
-import { CoverArt } from './CoverArt';
+import { buildCoverSrcSet, CoverArt } from './CoverArt';
 import { FulfillmentBadge } from './FulfillmentBadge';
 import { ListingCard } from './ListingCard';
 
@@ -340,6 +340,12 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
               <CoverArt
                 category={featuredListing.category}
                 imageUrl={featuredListing.cover?.url ?? null}
+                thumbSrcSet={
+                  featuredListing.cover?.thumbBaseUrl
+                    ? buildCoverSrcSet(featuredListing.cover.thumbBaseUrl)
+                    : undefined
+                }
+                thumbSizes="(max-width: 768px) 100vw, 576px"
                 altText={`${featuredListing.title} cover art`}
                 fit="contain"
                 className="absolute inset-0 h-full w-full group-hover:scale-[1.02] transition-transform duration-500"

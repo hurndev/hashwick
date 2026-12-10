@@ -18,7 +18,7 @@ import type { CheckoutStage } from '../lib/checkoutMachine';
 import type { PurchaseMode } from '../lib/checkoutTypes';
 import { formatFiatCents } from '../lib/liveApi';
 import { BackButton } from './BackButton';
-import { CoverArt } from './CoverArt';
+import { VerifiedCoverArt } from './CoverArt';
 import { FulfillmentBadge } from './FulfillmentBadge';
 
 interface ListingOverviewProps {
@@ -100,9 +100,9 @@ export const ListingOverview: React.FC<ListingOverviewProps> = ({
         {/* Left Column: Artwork + Contents + Specs */}
         <div className="lg:col-span-5 space-y-5 lg:sticky lg:top-24">
           <div className="overflow-hidden rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface-subtle)] aspect-[4/3] shadow-sm">
-            <CoverArt
+            <VerifiedCoverArt
+              cover={listing.cover}
               category={listing.category}
-              imageUrl={listing.cover?.url ?? null}
               altText={`${listing.title} cover art`}
               fit="contain"
             />

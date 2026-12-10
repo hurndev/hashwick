@@ -4,7 +4,7 @@ import type { Listing } from '../data/catalog';
 import { chainTicker, type HashwickChain } from '../lib/chainConfig';
 import { cleanCardFormatSummary } from '../lib/format';
 import { formatFiatCents } from '../lib/liveApi';
-import { CoverArt } from './CoverArt';
+import { buildCoverSrcSet, CoverArt } from './CoverArt';
 import { FulfillmentBadge } from './FulfillmentBadge';
 
 interface ListingCardProps {
@@ -50,6 +50,10 @@ export const ListingCard: React.FC<ListingCardProps> = ({
         <CoverArt
           category={listing.category}
           imageUrl={listing.cover?.url ?? null}
+          thumbSrcSet={
+            listing.cover?.thumbBaseUrl ? buildCoverSrcSet(listing.cover.thumbBaseUrl) : undefined
+          }
+          thumbSizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 384px"
           altText={`${listing.title} cover art`}
           fit="contain"
           className="w-full h-full group-hover:scale-[1.03] transition-transform duration-500"

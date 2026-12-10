@@ -1,0 +1,18 @@
+<!doctype html><html><head><meta charset=utf-8></head><body><div>
+<h2 style="margin:0 0 4px;font-size:17px">hashwick.org — Phase 4: cover thumbnails</h2>
+<p style="margin:0 0 10px;color:var(--muted);font-size:12.5px">Measured on the real live cover blobs (local indexer seeded with prod data; startup backfill derived all 12 thumbnails — 4 covers × 3 widths). Browsers pick 480/800/1200w from srcset by viewport and pixel ratio; the detail page still loads the hash-verified original.</p>
+<svg viewBox="0 0 690 190" width="100%" role="img">
+<rect x="0" y="2" width="16" height="11" fill="var(--chart-1)"/><text x="22" y="12" fill="var(--foreground)" font-size="12">Before (full-res covers)</text>
+<rect x="230" y="2" width="16" height="11" fill="var(--chart-2)"/><text x="252" y="12" fill="var(--foreground)" font-size="12">After Phase 4 (thumbnails)</text>
+<text x="0" y="38" fill="var(--foreground)" font-size="13" font-weight="600">Largest cover (legacy JPEG)</text>
+<rect x="0" y="44" height="12" width="341.4" rx="3" fill="var(--chart-1)"/>
+<text x="349.4" y="54" fill="var(--foreground)" font-size="12">4.06 MB</text>
+<rect x="0" y="60" height="12" width="10.4" rx="3" fill="var(--chart-2)"/>
+<text x="18.4" y="70" fill="var(--foreground)" font-size="12">123 KB · 32.9× smaller (@1200w)</text>
+<text x="0" y="104" fill="var(--foreground)" font-size="13" font-weight="600">All catalog covers (4 listings)</text>
+<rect x="0" y="110" height="12" width="400.0" rx="3" fill="var(--chart-1)"/>
+<text x="408.0" y="120" fill="var(--foreground)" font-size="12">4.76 MB</text>
+<rect x="0" y="126" height="12" width="15.5" rx="3" fill="var(--chart-2)"/>
+<text x="23.5" y="136" fill="var(--foreground)" font-size="12">184 KB · 25.9× smaller (featured@1200 + grid@800)</text>
+</svg>
+</div></body></html>
