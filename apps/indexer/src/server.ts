@@ -1,4 +1,6 @@
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { brotliCompressSync, constants as zlibConstants, gzipSync } from 'node:zlib';
 import { resolveTxt } from 'node:dns/promises';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
@@ -64,6 +66,12 @@ import { binToHex, cashAddressToLockingBytecode, decodeTransaction, hexToBin } f
 import { schnorr, secp256k1 } from '@noble/curves/secp256k1';
 import type { ElectrumNetworkProvider, NetworkProvider } from 'cashscript';
 import { BlobQuotaExceededError, BlobStore } from './blobs.js';
+import {
+  backfillCoverThumbs,
+  deriveThumbnail,
+  isThumbWidth,
+  type ThumbWidth,
+} from './thumbnails.js';
 import { verifyMutualNostrAttestation } from './nostr.js';
 import { clientKey, FixedWindowRateLimiter } from './rateLimit.js';
 import { IndexerStore, type ApprovalStatus, type StoredListingRow } from './store.js';
@@ -459,6 +467,9 @@ export async function startIndexerServer(
   const trustProxy = opts.trustProxy ?? process.env.HASHWICK_TRUST_PROXY === 'true';
   const store = new IndexerStore(opts.dbPath);
   const blobs = new BlobStore(opts.blobDir, maxUploadBytes, opts.maxTotalBlobBytes);
+  // Derived cover thumbnails live beside the blob dir, keyed `<sha>-<width>.webp`.
+  const thumbsDir = join(dirname(opts.blobDir), 'thumbs');
+  const thumbInflight = new Map<string, Promise<Buffer | null>>();
   const requestLimiter = new FixedWindowRateLimiter(opts.requestRatePerMinute ?? 30, 60_000);
   const blobLimiter = new FixedWindowRateLimiter(opts.blobUploadRatePerMinute ?? 2_400, 60_000);
   const chainLimiter = new FixedWindowRateLimiter(opts.chainRatePerMinute ?? 120, 60_000);
@@ -2024,6 +2035,104 @@ export async function startIndexerServer(
           if (!res.writableEnded) res.end();
         });
         stream.pipe(res);
+        return;
+      }
+
+      // 2b. Derived cover thumbnails (`/thumbs/<sha256>?w=480|800|1200`).
+      // Display-only derivatives for catalog surfaces; the full blob at
+      // `/blobs/<sha256>` remains the seller-committed image of record.
+      // Derived on first request from the stored blob, cached immutably on
+      // disk, and gated by the same public-access rule as the blob itself.
+      const thumbMatch = path.match(/^\/thumbs\/([0-9a-f]{64})$/);
+      if ((req.method === 'GET' || req.method === 'HEAD') && thumbMatch) {
+        const sha256 = thumbMatch[1]!;
+        const widthParam = url.searchParams.get('w');
+        if (widthParam !== null && !isThumbWidth(widthParam)) {
+          sendJson(res, 400, { error: 'w must be one of 480, 800, 1200', code: 'INVALID_QUERY' });
+          return;
+        }
+        const width = (widthParam === null ? 800 : Number(widthParam)) as ThumbWidth;
+        const notFoundHeaders = {
+          'x-content-type-options': 'nosniff',
+          'content-security-policy': "default-src 'none'; sandbox",
+        };
+        const isAdminThumb = adminTokenMatches(req.headers['x-admin-token'], opts.adminToken);
+        if (!isAdminThumb && !store.isBlobPubliclyAccessible(sha256)) {
+          sendJson(res, 404, { error: 'Blob not found', code: 'BLOB_NOT_FOUND' }, notFoundHeaders);
+          return;
+        }
+        const meta = blobs.stat(sha256);
+        if (!meta || meta.sizeBytes > 32 * 1024 * 1024) {
+          sendJson(
+            res,
+            404,
+            { error: 'Thumbnail unavailable for this blob', code: 'THUMB_UNAVAILABLE' },
+            notFoundHeaders,
+          );
+          return;
+        }
+        const thumbPath = join(thumbsDir, `${sha256}-${width}.webp`);
+        let thumb: Buffer | null = existsSync(thumbPath) ? readFileSync(thumbPath) : null;
+        if (!thumb) {
+          const key = `${sha256}:${width}`;
+          let pending = thumbInflight.get(key);
+          if (!pending) {
+            pending = (async () => {
+              const source = blobs.get(sha256);
+              if (!source) return null;
+              const derived = await deriveThumbnail(source, width);
+              if (derived) {
+                try {
+                  mkdirSync(thumbsDir, { recursive: true });
+                  writeFileSync(thumbPath, derived);
+                } catch {
+                  // Serve the derivative even if the disk cache write failed.
+                }
+              }
+              return derived;
+            })();
+            thumbInflight.set(key, pending);
+            pending.finally(() => thumbInflight.delete(key)).catch(() => {});
+          }
+          thumb = await pending.catch(() => null);
+        }
+        if (!thumb) {
+          sendJson(
+            res,
+            404,
+            { error: 'Thumbnail unavailable for this blob', code: 'THUMB_UNAVAILABLE' },
+            notFoundHeaders,
+          );
+          return;
+        }
+        const etag = `"${createHash('sha256').update(thumb).digest('hex')}"`;
+        const thumbHeaders: Record<string, string> = {
+          'content-type': 'image/webp',
+          'cache-control': 'public, max-age=31536000, immutable',
+          etag,
+          'content-length': String(thumb.length),
+          'x-content-type-options': 'nosniff',
+          'content-security-policy': "default-src 'none'; sandbox",
+          'access-control-allow-origin': '*',
+        };
+        const ifNoneMatch = req.headers['if-none-match'];
+        if (
+          typeof ifNoneMatch === 'string' &&
+          ifNoneMatch
+            .split(',')
+            .map((v) => v.trim().replace(/^W\//, ''))
+            .includes(etag)
+        ) {
+          res.writeHead(304, thumbHeaders);
+          res.end();
+          return;
+        }
+        res.writeHead(200, thumbHeaders);
+        if (req.method === 'HEAD') {
+          res.end();
+          return;
+        }
+        res.end(thumb);
         return;
       }
 
@@ -4530,6 +4639,30 @@ export async function startIndexerServer(
   await new Promise<void>((resolve) => {
     server.listen(port, bindHost, () => resolve());
   });
+
+  // Upgrade backfill: convert covers of listings that already exist on this
+  // storefront into cached thumbnails. Runs in the background after listen so
+  // readiness never waits on image work; idempotent across restarts.
+  void backfillCoverThumbs({
+    listCoverShas: () =>
+      store
+        .listListings()
+        .map((row) => row.signedListing.body.cover?.sha256)
+        .filter((sha): sha is string => Boolean(sha)),
+    getBlob: (sha) => blobs.get(sha),
+    statBlob: (sha) => blobs.stat(sha),
+    thumbsDir,
+  })
+    .then((r) => {
+      if (r.derived > 0 || r.skipped.length > 0) {
+        console.log(
+          `[hashwick-indexer] thumbnail backfill: derived=${r.derived} present=${r.present} skipped=${r.skipped.length}`,
+        );
+      }
+    })
+    .catch(() => {
+      // Backfill is best-effort; lazy per-request derivation covers misses.
+    });
 
   const addr = server.address();
   const boundPort = typeof addr === 'object' && addr ? addr.port : port;

@@ -14,7 +14,8 @@
     "@hashwick/contracts": "0.1.0",
     "@hashwick/protocol": "0.1.0",
     "@noble/curves": "^1.8.0",
-    "cashscript": "^0.14.0"
+    "cashscript": "^0.14.0",
+    "sharp": "^0.35.6"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",
