@@ -27,16 +27,22 @@ pub struct CatalogRowData {
     pub status: String,
     pub status_class: &'static str,
     pub mode: String,
+    /// Full price with the exact atomic value — shown as the cell tooltip when the compact
+    /// cell text does not fit.
+    pub price_detail: String,
 }
 
 impl CatalogRowData {
     /// Build the display row, formatting the price in the storefront's own atomic units.
     pub fn new(listing: VerifiedListing, chain: HashwickChain, per_coin: u64) -> Self {
         let body = &listing.listing.signed_listing.body;
-        let price = if model::is_free_listing(&listing) {
-            "Free".to_string()
+        let (price, price_detail) = if model::is_free_listing(&listing) {
+            ("Free".to_string(), "Free release".to_string())
         } else {
-            theme::format_coins_with(chain, body.price_sats, per_coin)
+            (
+                theme::format_coins_compact(chain, body.price_sats, per_coin),
+                theme::format_coins_with(chain, body.price_sats, per_coin),
+            )
         };
         let (status, status_class) = if !listing.signature_verified {
             ("Bad signature".to_string(), "hw-bad")
@@ -59,6 +65,7 @@ impl CatalogRowData {
             } else {
                 model::mode_label(listing.listing.live_fulfillment_mode).to_string()
             },
+            price_detail,
             listing,
         }
     }

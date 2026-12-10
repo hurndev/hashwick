@@ -14,6 +14,66 @@ use crate::worker;
 use super::common;
 use super::{PinUiState, Shell, StatusKind, VerifiedListingSlot};
 
+/// Smallest width the inspector pane is squeezed to before the table pane gives up
+/// horizontal space instead. At the window's 960px minimum size the inspector gets
+/// 960 − 785 (table) − separator ≈ 169px, inside this bound.
+const INSPECTOR_MIN_WIDTH: i32 = 140;
+
+/// Keep the catalog table's total width constant while dragging a column divider.
+///
+/// GtkColumnView's header drag only sets the dragged column's fixed width, which grows
+/// or shrinks the whole table. Here the neighbouring column absorbs the opposite delta
+/// (the previous column, when the last column itself is dragged), so only the dragged
+/// divider moves. Widths are clamped to per-column minimums; at a minimum the excess
+/// simply comes out of the total's slack.
+fn install_resize_compensation(
+    columns: &[gtk4::ColumnViewColumn],
+    min_widths: &[i32],
+) -> std::rc::Rc<std::cell::RefCell<Vec<i32>>> {
+    let widths = std::rc::Rc::new(std::cell::RefCell::new(
+        columns.iter().map(|c| c.fixed_width()).collect::<Vec<_>>(),
+    ));
+    let applying = std::rc::Rc::new(std::cell::Cell::new(false));
+    for (index, column) in columns.iter().enumerate() {
+        let widths = widths.clone();
+        let applying = applying.clone();
+        let columns = columns.to_vec();
+        let min_widths = min_widths.to_vec();
+        column.connect_fixed_width_notify(move |column| {
+            if applying.get() {
+                return;
+            }
+            let raw = column.fixed_width();
+            let new = raw.clamp(min_widths[index], 2400);
+            let mut widths = widths.borrow_mut();
+            let delta = new - widths[index];
+            widths[index] = new;
+            if new != raw {
+                applying.set(true);
+                column.set_fixed_width(new);
+                applying.set(false);
+            }
+            if delta == 0 || columns.len() < 2 {
+                return;
+            }
+            let neighbor = if index + 1 < columns.len() {
+                index + 1
+            } else {
+                index - 1
+            };
+            let neighbor_new = (widths[neighbor] - delta).clamp(min_widths[neighbor], 2400);
+            if neighbor_new == widths[neighbor] {
+                return;
+            }
+            widths[neighbor] = neighbor_new;
+            applying.set(true);
+            columns[neighbor].set_fixed_width(neighbor_new);
+            applying.set(false);
+        });
+    }
+    widths
+}
+
 // ---------------------------------------------------------------------------------------------
 // Tab construction
 // ---------------------------------------------------------------------------------------------
@@ -72,70 +132,91 @@ impl Shell {
         // Edge-to-edge split: dense table left, structured inspector right.
         let paned = gtk4::Paned::new(gtk4::Orientation::Horizontal);
         paned.set_vexpand(true);
-        // Start with the table only slightly wider than it needs to be, so the inspector
-        // gets the rest of the window. Measured once, after the paned is realized.
-        let sized = std::rc::Rc::new(std::cell::Cell::new(false));
-        paned.connect_realize(move |paned| {
-            if sized.replace(true) {
-                return;
-            }
-            if let Some(child) = paned.start_child() {
-                let (minimum, _, _, _) = child.measure(gtk4::Orientation::Horizontal, -1);
-                paned.set_position(minimum + 24);
-            }
-        });
-        // Never let either pane collapse: GtkPaned measures its position from the start
-        // child, so if the inspector is crushed to zero width at narrow window sizes it
-        // cannot grow back when the window is widened again.
+        // Start with the table pane exactly as wide as the columns (their fixed widths
+        // sum to 785px) so there is no empty strip beside Mode; the inspector gets the
+        // rest of the window. Measuring the start child is unreliable here: a scrolled
+        // ColumnView reports its content minimum (tiny, ellipsized labels) instead of
+        // the sum of the fixed column widths.
+        paned.set_position(785);
+        // The table pane keeps the table's full width (it horizontal-scrolls only if the
+        // window cannot fit both panes at their minimums); the inspector pane takes every
+        // extra pixel beyond that and gives space back first when the window narrows,
+        // down to its own minimum width, instead of the table being squeezed.
         paned.set_shrink_start_child(false);
-        paned.set_shrink_end_child(false);
+        paned.set_shrink_end_child(true);
 
         let view = gtk4::ColumnView::new(Some(self.w.catalog_selection.clone()));
-        view.set_hexpand(true);
-        view.append_column(&self.catalog_column(
-            "Title",
-            None,
-            true,
-            0.0,
-            false,
-            |row, label| label.set_text(&row.title),
-        ));
-        view.append_column(&self.catalog_column(
-            "Price",
-            Some(150),
-            false,
-            1.0,
-            true,
-            |row, label| label.set_text(&row.price),
-        ));
-        view.append_column(&self.catalog_column(
-            "Creator",
-            Some(130),
-            false,
-            0.0,
-            false,
-            |row, label| label.set_text(&row.creator),
-        ));
-        view.append_column(&self.catalog_column(
-            "Status",
-            Some(110),
-            false,
-            0.0,
-            false,
-            |row, label| {
+        let columns = [
+            self.catalog_column("Title", 355, 0.0, false, |row, label| {
+                label.set_text(&row.title);
+                label.set_tooltip_text(Some(&row.title));
+            }),
+            self.catalog_column("Price", 100, 0.0, true, |row, label| {
+                label.set_text(&row.price);
+                // The full decimal + exact atomic breakdown stays available on hover.
+                label.set_tooltip_text(Some(&row.price_detail));
+            }),
+            self.catalog_column("Creator", 170, 0.0, false, |row, label| {
+                label.set_text(&row.creator);
+                label.set_tooltip_text(Some(&row.creator));
+            }),
+            self.catalog_column("Status", 75, 0.0, false, |row, label| {
                 label.set_text(&row.status);
                 set_status_class(label, row.status_class);
-            },
-        ));
-        view.append_column(&self.catalog_column(
-            "Mode",
-            Some(100),
-            false,
-            0.0,
-            false,
-            |row, label| label.set_text(&row.mode),
-        ));
-        paned.set_start_child(Some(&view));
+                label.set_tooltip_text(Some(&row.status));
+            }),
+            self.catalog_column("Mode", 85, 0.0, false, |row, label| {
+                label.set_text(&row.mode);
+                label.set_tooltip_text(Some(&row.mode));
+            }),
+        ];
+        for column in &columns {
+            view.append_column(column);
+        }
+        let column_widths = install_resize_compensation(&columns, &[80, 52, 56, 60, 48]);
+        // Live pane sizing: whenever the window is resized, keep the table pane at least
+        // as wide as the columns actually are, so the inspector pane only ever takes
+        // space beyond the table (shrinking itself, with scrolling, when the window is
+        // narrow). The allocation-width guard stops the handler re-firing on its own
+        // position change when GtkPaned clamps the requested position anyway.
+        let last_paned_width = std::rc::Rc::new(std::cell::Cell::new(-1));
+        let paned_widths = column_widths.clone();
+        let paned_for_poll = paned.clone();
+        gtk4::glib::timeout_add_local(std::time::Duration::from_millis(50), move || {
+            let alloc_width = paned_for_poll.allocated_width();
+            if alloc_width == last_paned_width.get() {
+                return gtk4::glib::ControlFlow::Continue;
+            }
+            last_paned_width.set(alloc_width);
+            let total: i32 = paned_widths.borrow().iter().sum();
+            // Only enforce when the window can fit the table plus the inspector's
+            // minimum; below that, forcing the position would fight the window
+            // manager (GTK expands the window back to satisfy child minimums), so
+            // let the table scroll horizontally until the window grows again.
+            if alloc_width >= total + INSPECTOR_MIN_WIDTH
+                && paned_for_poll.position() < total
+            {
+                paned_for_poll.set_position(total);
+            }
+            gtk4::glib::ControlFlow::Continue
+        });
+        // Every column has a fixed width and none expands, so the table's total width
+        // never changes on its own. (GtkColumnView would otherwise take a drag's width
+        // difference from an expanding column and make unrelated barriers jump; the
+        // compensation above instead transfers width between neighbouring columns, and
+        // the scrolled window absorbs overflow horizontally instead of squeezing.)
+        let table_scroll = gtk4::ScrolledWindow::new();
+        table_scroll.set_policy(
+            gtk4::PolicyType::Automatic,
+            gtk4::PolicyType::Automatic,
+        );
+        // No expansion: extra width belongs to the inspector pane, not to empty space
+        // beside the table. The minimum width request makes GtkPaned treat the full
+        // column total as the table pane's floor (its content minimum is far smaller).
+        table_scroll.set_hexpand(false);
+        table_scroll.set_size_request(column_widths.borrow().iter().sum(), -1);
+        table_scroll.set_child(Some(&view));
+        paned.set_start_child(Some(&table_scroll));
 
         let scrolled = &self.w.catalog_scroll;
         scrolled.set_policy(
@@ -148,8 +229,12 @@ impl Shell {
         self.w.catalog_inspector.set_margin_start(8);
         self.w.catalog_inspector.set_margin_end(8);
         scrolled.set_child(Some(&self.w.catalog_inspector));
-        scrolled.set_size_request(430, -1);
-        scrolled.set_hexpand(false);
+        // Minimum before the table pane has to give up width; expands to fill whatever
+        // the window offers beyond the table. Kept small so the window can still shrink
+        // to its 960px minimum with the inspector squeezed (and scrolling internally)
+        // instead of the window manager snapping it back open.
+        scrolled.set_size_request(INSPECTOR_MIN_WIDTH, -1);
+        scrolled.set_hexpand(true);
         paned.set_end_child(Some(scrolled));
         page.append(&paned);
 
@@ -197,8 +282,7 @@ impl Shell {
     fn catalog_column(
         &self,
         title: &str,
-        width: Option<i32>,
-        expand: bool,
+        width: i32,
         xalign: f32,
         mono: bool,
         bind: impl Fn(&CatalogRowData, &gtk4::Label) + 'static,
@@ -208,6 +292,9 @@ impl Shell {
             let item = item.downcast_ref::<gtk4::ListItem>().expect("list item");
             let label = gtk4::Label::new(None);
             label.set_xalign(xalign);
+            // Columns are user-resizable: text that no longer fits ends in an ellipsis, with the
+            // full value available as a hover tooltip set by the bind closure.
+            label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
             if mono {
                 label.add_css_class("monospace");
             }
@@ -227,10 +314,8 @@ impl Shell {
             bind(&row, &label);
         });
         let column = gtk4::ColumnViewColumn::new(Some(title), Some(factory));
-        if let Some(width) = width {
-            column.set_fixed_width(width);
-        }
-        column.set_expand(expand);
+        column.set_fixed_width(width);
+        column.set_resizable(true);
         column
     }
 

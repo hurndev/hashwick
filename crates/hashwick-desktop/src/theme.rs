@@ -198,6 +198,12 @@ pub fn format_coins_with(chain: HashwickChain, atomic: u64, per_coin: u64) -> St
     )
 }
 
+/// Compact table-cell price: the decimal coin amount only, no atomic-unit suffix. The exact
+/// atomic value belongs in the cell's tooltip / inspector, not the dense catalog row.
+pub fn format_coins_compact(chain: HashwickChain, atomic: u64, per_coin: u64) -> String {
+    format!("{} {}", atomic_to_decimal(atomic, per_coin), coin_label(chain))
+}
+
 /// Render an atomic quantity as an exact decimal string (trailing zeros trimmed).
 pub fn atomic_to_decimal(atomic: u64, per_coin: u64) -> String {
     if per_coin == 0 {
@@ -263,6 +269,22 @@ mod tests {
         assert_eq!(
             format_coins_with(HashwickChain::Bch, 1_500, 1_000),
             "1.5 BCH (1,500 sats)"
+        );
+    }
+
+    #[test]
+    fn compact_price_omits_the_atomic_unit_suffix() {
+        assert_eq!(
+            format_coins_compact(HashwickChain::Bch, 123_456_789, 100_000_000),
+            "1.23456789 BCH"
+        );
+        assert_eq!(
+            format_coins_compact(HashwickChain::Kaspa, 2_500_000_000, 100_000_000),
+            "25 KAS"
+        );
+        assert_eq!(
+            format_coins_compact(HashwickChain::Bch, 1_500, 1_000),
+            "1.5 BCH"
         );
     }
 
