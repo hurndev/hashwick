@@ -36,7 +36,9 @@ import {
   fetchLiveRequests,
   fetchLiveWalletStatus,
   getCachedUsdPerCoin,
+  loadCatalogSnapshot,
   mapRemoteRowToListing,
+  saveCatalogSnapshot,
   type LiveChainStatus,
   type LiveIndexerInfo,
   type LivePurchaseRequest,
@@ -426,6 +428,7 @@ export const App: React.FC = () => {
     mapped: Listing[];
     usdPerCoin: number | undefined;
   } | null>(null);
+  const snapshotSeededRef = useRef(false);
 
   const refreshLiveState = useCallback(
     (showActivity = true): Promise<void> => {
@@ -433,6 +436,25 @@ export const App: React.FC = () => {
       const run = (async () => {
         if (showActivity) setRefreshing(true);
         try {
+      // Instant first paint from the persisted catalog snapshot (public
+      // summaries only), flagged stale until the network refresh below
+      // confirms it — a failed refresh keeps showing last-known listings.
+      if (!snapshotSeededRef.current) {
+        snapshotSeededRef.current = true;
+        const snapshotRows = loadCatalogSnapshot();
+        if (snapshotRows) {
+          const mapped = snapshotRows.map((row, index) => mapRemoteRowToListing(row, index));
+          mappedListingsCacheRef.current = {
+            rows: snapshotRows,
+            mapped,
+            usdPerCoin: getCachedUsdPerCoin(),
+          };
+          setLiveListingRows(snapshotRows);
+          setLiveListings(mapped);
+          setListingsLoaded(true);
+          setListingsStale(true);
+        }
+      }
       const sellerVault = loadSellerVault();
       const [status, chain, info, listingsResult, requestsResult, , sellerRows] = await Promise.all([
         fetchLiveWalletStatus(),
@@ -471,6 +493,7 @@ export const App: React.FC = () => {
           current === listingsResult.listings ? current : listingsResult.listings,
         );
         setLiveListings((current) => (current === nextListings ? current : nextListings));
+        saveCatalogSnapshot(listingsResult.listings);
       } else {
         // A failed listing fetch must never look like "no listings": keep the last known catalog
         // and flag it, so a transient outage cannot masquerade as an empty storefront.

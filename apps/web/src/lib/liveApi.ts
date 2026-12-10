@@ -19,6 +19,7 @@ import {
 import {
   getActiveChain,
   getActiveKaspaNetwork,
+  getActiveNetwork,
   getInstantRefundTimeoutBlocks,
   hoursToRefundBlocks,
   isKaspaChain,
@@ -1596,6 +1597,46 @@ export type LiveListingsResult =
   | { ok: false; error: string };
 
 /**
+ * Persistent catalog snapshot (stale-while-revalidate): the last successful
+ * summary rows, kept in localStorage keyed by chain+network+indexer so the
+ * catalog can paint instantly from disk and revalidate silently. Public
+ * catalog data only — never vault/request data. Guarded to a few MB; rows
+ * are the lean summaries, so typical snapshots are tens of KB.
+ */
+const CATALOG_SNAPSHOT_PREFIX = 'hashwick.catalogSnapshot.v1:';
+const CATALOG_SNAPSHOT_MAX_BYTES = 4_000_000;
+
+function catalogSnapshotKey(): string {
+  return `${CATALOG_SNAPSHOT_PREFIX}${getActiveChain()}:${getActiveNetwork()}:${INDEXER_URL}`;
+}
+
+export function loadCatalogSnapshot(): RemoteSignedListingRow[] | null {
+  try {
+    const raw = window.localStorage.getItem(catalogSnapshotKey());
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { rows?: unknown };
+    if (!Array.isArray(parsed.rows) || parsed.rows.length === 0) return null;
+    const rows = parsed.rows as RemoteSignedListingRow[];
+    if (!rows.every((r) => typeof r?.listingId === 'string' && r?.signedListing?.body)) {
+      return null;
+    }
+    return rows;
+  } catch {
+    return null;
+  }
+}
+
+export function saveCatalogSnapshot(rows: RemoteSignedListingRow[]): void {
+  try {
+    const text = JSON.stringify({ savedAt: new Date().toISOString(), rows });
+    if (text.length > CATALOG_SNAPSHOT_MAX_BYTES) return;
+    window.localStorage.setItem(catalogSnapshotKey(), text);
+  } catch {
+    // ignore storage quota/unavailable errors; the snapshot is an optimization
+  }
+}
+
+/**
  * Catalog fetch over the lean summary projection, following the server's
  * limit/offset pagination transparently (100 rows/page) so transport stays
  * chunked as catalogs grow. Rows are adapted to the usual row shape with
@@ -1653,22 +1694,56 @@ export async function fetchLiveListings(): Promise<LiveListingsResult> {
   }
 }
 
+/**
+ * Short-lived full-row cache for detail prefetches (card hover/focus): the
+ * catalog only carries summaries, so clicking a card otherwise waits a full
+ * round-trip for the signed body. 30s TTL keeps seller-online/price a fresh
+ * as the badges already are; concurrent requests share one in-flight fetch.
+ */
+const listingDetailCache = new Map<string, { at: number; row: RemoteSignedListingRow }>();
+const listingDetailInflight = new Map<string, Promise<RemoteSignedListingRow | null>>();
+const LISTING_DETAIL_TTL_MS = 30_000;
+const LISTING_DETAIL_CACHE_MAX = 50;
+
+/** Warm the detail cache for a listing (hover/focus prefetch); fire-and-forget. */
+export function prefetchListingById(listingId: string): void {
+  void fetchListingByIdLive(listingId);
+}
+
 /** Fetch a single listing row by ID, including auto-hidden listings (null on 404/error). */
 export async function fetchListingByIdLive(
   listingId: string,
 ): Promise<RemoteSignedListingRow | null> {
-  try {
-    const res = await fetch(`${INDEXER_URL}/api/listings/${encodeURIComponent(listingId)}`, {
-      signal: AbortSignal.timeout(8_000),
-    });
-    if (!res.ok) return null;
-    const json = (await res.json().catch(() => null)) as
-      | { listing?: RemoteSignedListingRow }
-      | null;
-    return json?.listing ?? null;
-  } catch {
-    return null;
-  }
+  const hit = listingDetailCache.get(listingId);
+  if (hit && Date.now() - hit.at < LISTING_DETAIL_TTL_MS) return hit.row;
+  const pending = listingDetailInflight.get(listingId);
+  if (pending) return pending;
+  const request = (async (): Promise<RemoteSignedListingRow | null> => {
+    try {
+      const res = await fetch(`${INDEXER_URL}/api/listings/${encodeURIComponent(listingId)}`, {
+        signal: AbortSignal.timeout(8_000),
+      });
+      if (!res.ok) return null;
+      const json = (await res.json().catch(() => null)) as
+        | { listing?: RemoteSignedListingRow }
+        | null;
+      const row = json?.listing ?? null;
+      if (row) {
+        if (listingDetailCache.size >= LISTING_DETAIL_CACHE_MAX) {
+          const oldest = listingDetailCache.keys().next().value;
+          if (oldest !== undefined) listingDetailCache.delete(oldest);
+        }
+        listingDetailCache.set(listingId, { at: Date.now(), row });
+      }
+      return row;
+    } catch {
+      return null;
+    } finally {
+      listingDetailInflight.delete(listingId);
+    }
+  })();
+  listingDetailInflight.set(listingId, request);
+  return request;
 }
 
 /** Fetch all of a creator's listings, including auto-hidden ones (empty array on failure). */

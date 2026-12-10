@@ -3,7 +3,7 @@ import { AlertTriangle, ArrowUpRight, Globe, Pause } from 'lucide-react';
 import type { Listing } from '../data/catalog';
 import { chainTicker, type HashwickChain } from '../lib/chainConfig';
 import { cleanCardFormatSummary } from '../lib/format';
-import { formatFiatCents } from '../lib/liveApi';
+import { formatFiatCents, prefetchListingById } from '../lib/liveApi';
 import { buildCoverSrcSet, CoverArt } from './CoverArt';
 import { FulfillmentBadge } from './FulfillmentBadge';
 
@@ -38,6 +38,8 @@ export const ListingCard: React.FC<ListingCardProps> = ({
   return (
     <article
       onClick={() => onOpenListing(listing.id)}
+      onMouseEnter={() => prefetchListingById(listing.id)}
+      onFocus={() => prefetchListingById(listing.id)}
       onKeyDown={handleKeyDown}
       role="link"
       tabIndex={0}

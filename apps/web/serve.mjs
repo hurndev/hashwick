@@ -37,7 +37,12 @@ const MIME = {
 };
 
 function cacheControlFor(urlPath) {
-  if (urlPath === '/' || urlPath.endsWith('/index.html') || urlPath === '/index.html') {
+  if (
+    urlPath === '/' ||
+    urlPath.endsWith('/index.html') ||
+    urlPath === '/index.html' ||
+    urlPath === '/sw.js'
+  ) {
     return 'no-cache';
   }
   // Vite content-hashes everything under /assets/ (it changes iff content does).

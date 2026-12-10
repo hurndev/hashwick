@@ -14,6 +14,7 @@ import {
 import { CATEGORIES, type Category, type Listing } from '../data/catalog';
 import { chainTicker, type HashwickChain } from '../lib/chainConfig';
 import { cleanCardFormatSummary } from '../lib/format';
+import { prefetchListingById } from '../lib/liveApi';
 import { buildCoverSrcSet, CoverArt } from './CoverArt';
 import { FulfillmentBadge } from './FulfillmentBadge';
 import { ListingCard } from './ListingCard';
@@ -330,6 +331,8 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
         <section>
           <article
             onClick={() => onOpenListing(featuredListing.id)}
+            onMouseEnter={() => prefetchListingById(featuredListing.id)}
+            onFocus={() => prefetchListingById(featuredListing.id)}
             onKeyDown={(event) => openListingFromKeyboard(event, featuredListing.id)}
             role="link"
             tabIndex={0}

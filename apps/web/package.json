@@ -10,7 +10,7 @@
     "serve": "node serve.mjs",
     "preview": "vite preview",
     "lint": "eslint .",
-    "test": "vitest run && node --test src/lib/wasmCrypto.stream.test.mjs",
+    "test": "vitest run && node --test src/lib/wasmCrypto.stream.test.mjs src/sw.test.mjs",
     "test:unit": "vitest run",
     "typecheck": "tsc --noEmit"
   },
