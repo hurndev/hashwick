@@ -1589,6 +1589,9 @@ export async function prepareListingRevisionFromBrowserVault(params: {
     autoSpeed?: 'instant' | 'next-block';
     typicalWaitLabel?: string;
     refundTimeoutBlocks?: number;
+    /** Tri-state cover handling: undefined keeps the current cover, null removes it,
+     *  bytes/mimeType uploads a replacement public cover blob. */
+    cover?: { bytes: Uint8Array; mimeType: string } | null;
   };
 }): Promise<BrowserPreparedListing> {
   if (params.current.creatorPublicKeyHex !== params.vault.identity.public_key_hex) {
@@ -1604,6 +1607,12 @@ export async function prepareListingRevisionFromBrowserVault(params: {
     params.updates?.tipAddress !== undefined
       ? params.updates.tipAddress.trim() || null
       : current.tipAddress ?? null;
+  const nextCover =
+    params.updates?.cover !== undefined
+      ? params.updates.cover
+        ? await uploadPublicMediaBlob(params.updates.cover.bytes, params.updates.cover.mimeType)
+        : null
+      : (current.cover ?? null);
   const nextBody: BrowserListingBody = {
     ...restCurrent,
     revision: current.revision + 1,
@@ -1618,6 +1627,7 @@ export async function prepareListingRevisionFromBrowserVault(params: {
     subtitle: params.updates?.subtitle?.trim() ?? current.subtitle,
     description: params.updates?.description?.trim() ?? current.description,
     category: params.updates?.category ?? current.category,
+    cover: nextCover,
     priceSats: params.updates?.priceSats ?? current.priceSats,
     ...(params.updates?.allowPayWhatYouWant !== undefined
       ? { allowPayWhatYouWant: params.updates.allowPayWhatYouWant }

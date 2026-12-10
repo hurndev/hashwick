@@ -1,17 +1,22 @@
 // @vitest-environment node
-import { describe, expect, it } from 'vitest';
+import { readFile } from 'node:fs/promises';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { deriveSellerSeedMaterialFromPhrase } from '@hashwick/contracts/browser';
 import { getActiveChain, setActiveChain } from './chainConfig';
 import { mapRemoteRowToListing, type RemoteSignedListingRow } from './liveApi';
 import {
+  canonicalListingBytesBrowser,
   deriveListingMasterKeyHex,
+  prepareListingRevisionFromBrowserVault,
   resolveListingMasterKeyHex,
   restoreSellerVaultFromPhrase,
   sha256HexBrowser,
+  type BrowserListingBody,
+  type BrowserSignedListing,
   type SellerCatalogEntry,
   type SellerVault,
 } from './sellerVault';
-import { hexToBytes } from './wasmCrypto';
+import { hexToBytes, wasmCrypto } from './wasmCrypto';
 
 /** Canonical Wave 1 cross-platform test vector. */
 const TEST_PHRASE = `${'abandon '.repeat(23)}art`;
@@ -301,5 +306,159 @@ describe('mapRemoteRowToListing creator profile overlay', () => {
 
     expect(listing.autoHidden).toBe(false);
     expect(listing.autoHideThresholdHours).toBeNull();
+  });
+});
+
+describe('prepareListingRevisionFromBrowserVault cover handling', () => {
+  beforeAll(async () => {
+    const wasmBytes = await readFile(new URL('../../public/hashwick.wasm', import.meta.url));
+    const arrayBuffer = wasmBytes.buffer.slice(
+      wasmBytes.byteOffset,
+      wasmBytes.byteOffset + wasmBytes.byteLength,
+    ) as ArrayBuffer;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+      if (String(input).includes('hashwick.wasm')) {
+        return new Response(arrayBuffer, {
+          status: 200,
+          headers: { 'content-type': 'application/wasm' },
+        });
+      }
+      return new Response('not found', { status: 404 });
+    });
+  });
+
+  const listingId = 'listing-cover-1';
+  const existingCover = {
+    sha256: 'aa'.repeat(32),
+    sizeBytes: 10,
+    mimeType: 'image/jpeg',
+    mirrors: ['https://example.test/blobs/' + 'aa'.repeat(32)],
+  };
+
+  async function makeRealVaultAndCurrent(): Promise<{
+    vault: SellerVault;
+    current: BrowserSignedListing;
+  }> {
+    const identity = await wasmCrypto.generateIdentity('11'.repeat(32));
+    const kem = await wasmCrypto.generateKem('22'.repeat(64));
+    const vault: SellerVault = {
+      version: 1,
+      creatorName: 'Tester',
+      verifiedDomain: '',
+      payoutAddress: '',
+      identity: {
+        creator_id: identity.creator_id,
+        creator_id_hash_hex: identity.creator_id_hash_hex,
+        creator_id_prefix_hex: identity.creator_id_prefix_hex,
+        public_key_hex: identity.public_key_hex,
+        secret_key_hex: identity.secret_key_hex,
+      },
+      kemKey: { encapsKeyHex: kem.encaps_key_hex, decapsKeyHex: kem.decaps_key_hex },
+      escrowClaimKey: { privateKeyHex: '03'.repeat(32), publicKeyHex: '04'.repeat(32) },
+      catalog: { [listingId]: catalogEntry(listingId, '44'.repeat(32), '55'.repeat(32)) },
+      sessions: {},
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    };
+    const body: BrowserListingBody = {
+      version: 1,
+      listingId,
+      revision: 1,
+      status: 'active',
+      creatorId: identity.creator_id,
+      creatorName: 'Tester',
+      verifiedDomain: null,
+      title: 'Original title',
+      subtitle: '',
+      description: 'Description',
+      category: 'Other',
+      formatSummary: 'ZIP',
+      contents: ['file.zip'],
+      priceSats: 1_000,
+      fulfillment: {
+        mode: 'manual',
+        daemonEndpoint: null,
+        typicalWaitLabel: 'a day',
+        refundTimeoutBlocks: 100,
+      },
+      masterKeyCommitment: '55'.repeat(32),
+      archive: {
+        sha256: 'cc'.repeat(32),
+        sizeBytes: 1,
+        mimeType: 'application/octet-stream',
+        mirrors: [],
+      },
+      cover: existingCover,
+      previews: [],
+      publishedAt: '2026-01-01T00:00:00.000Z',
+    };
+    const { signature_hex } = await wasmCrypto.sign(
+      identity.public_key_hex,
+      identity.secret_key_hex,
+      canonicalListingBytesBrowser(body),
+    );
+    return {
+      vault,
+      current: {
+        body,
+        creatorPublicKeyHex: identity.public_key_hex,
+        signatureHex: signature_hex,
+      },
+    };
+  }
+
+  it('preserves the existing cover when the update omits cover', async () => {
+    const { vault, current } = await makeRealVaultAndCurrent();
+    const prepared = await prepareListingRevisionFromBrowserVault({
+      vault,
+      current,
+      updates: { title: 'New title' },
+    });
+    expect(prepared.signedListing.body.revision).toBe(2);
+    expect(prepared.signedListing.body.title).toBe('New title');
+    expect(prepared.signedListing.body.cover).toEqual(existingCover);
+    const verified = await wasmCrypto.verifySignature(
+      vault.identity.public_key_hex,
+      canonicalListingBytesBrowser(prepared.signedListing.body),
+      prepared.signedListing.signatureHex,
+    );
+    expect(verified.valid).toBe(true);
+  });
+
+  it('removes the cover when the update passes cover: null', async () => {
+    const { vault, current } = await makeRealVaultAndCurrent();
+    const prepared = await prepareListingRevisionFromBrowserVault({
+      vault,
+      current,
+      updates: { cover: null },
+    });
+    expect(prepared.signedListing.body.cover).toBeNull();
+  });
+
+  it('replaces the cover with an uploaded public blob when bytes are given', async () => {
+    const { vault, current } = await makeRealVaultAndCurrent();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        ok: true,
+        json: async () => ({ sha256: 'bb'.repeat(32), sizeBytes: 4 }),
+      })),
+    );
+    try {
+      const prepared = await prepareListingRevisionFromBrowserVault({
+        vault,
+        current,
+        updates: {
+          cover: { bytes: new Uint8Array([1, 2, 3, 4]), mimeType: 'image/png' },
+        },
+      });
+      expect(prepared.signedListing.body.cover?.sha256).toBe('bb'.repeat(32));
+      expect(prepared.signedListing.body.cover?.mimeType).toBe('image/png');
+      expect(prepared.signedListing.body.cover?.mirrors[0]).toContain(
+        '/blobs/' + 'bb'.repeat(32),
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

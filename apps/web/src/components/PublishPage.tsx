@@ -288,6 +288,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
   const [sampleCountManuallyEdited, setSampleCountManuallyEdited] = useState(false);
   const [exactSampleAnalysis, setExactSampleAnalysis] = useState<SamplePackageAnalysis | null>(null);
   const [coverFile, setCoverFile] = useState<File | null>(null);
+  const [coverRemoved, setCoverRemoved] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const [working, setWorking] = useState(false);
   const [workingLabel, setWorkingLabel] = useState(
@@ -659,6 +660,14 @@ export const PublishPage: React.FC<PublishPageProps> = ({
             autoSpeed,
             typicalWaitLabel: isFreeRelease ? 'Free download' : effectiveTypicalWaitLabel,
             refundTimeoutBlocks: effectiveRefundTimeoutBlocks,
+            cover: coverFile
+              ? {
+                  bytes: new Uint8Array(await coverFile.arrayBuffer()),
+                  mimeType: coverFile.type || 'image/jpeg',
+                }
+              : coverRemoved
+                ? null
+                : undefined,
           },
         });
 
@@ -1892,8 +1901,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
               </section>
             )}
 
-            {/* Cover Art & Free Previews (new listings only) */}
-            {!isEditing && (
+            {/* Cover Art (new listings, and change/remove on revisions) */}
             <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-6 space-y-5">
               <div className="space-y-1">
                 <h2 className="text-sm font-semibold text-[var(--hw-ink)]">
@@ -1918,7 +1926,10 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                       type="file"
                       accept="image/*"
                       className="hidden"
-                      onChange={(e) => setCoverFile(e.target.files?.[0] ?? null)}
+                      onChange={(e) => {
+                        setCoverFile(e.target.files?.[0] ?? null);
+                        setCoverRemoved(false);
+                      }}
                     />
                   </label>
                   {coverFile && (
@@ -1931,11 +1942,41 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                       Remove cover
                     </button>
                   )}
+                  {isEditing && editBody?.cover && !coverFile && !coverRemoved && (
+                    <div className="space-y-2">
+                      {editBody.cover.mirrors?.[0] && (
+                        <img
+                          src={editBody.cover.mirrors[0]}
+                          alt="Current cover"
+                          className="h-24 w-auto rounded-lg border border-[var(--hw-border)] object-cover"
+                        />
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setCoverRemoved(true)}
+                        className="inline-flex items-center gap-1.5 text-sm font-medium text-[var(--hw-ink-muted)] hover:text-[var(--hw-warning)] cursor-pointer"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                        Remove cover
+                      </button>
+                    </div>
+                  )}
+                  {isEditing && editBody?.cover && coverRemoved && !coverFile && (
+                    <p className="text-sm text-[var(--hw-ink-muted)]">
+                      Cover will be removed on save.{' '}
+                      <button
+                        type="button"
+                        onClick={() => setCoverRemoved(false)}
+                        className="font-medium underline cursor-pointer"
+                      >
+                        Undo
+                      </button>
+                    </p>
+                  )}
                 </div>
               </div>
 
             </div>
-            )}
 
             {/* Shared Order Fulfillment Settings */}
             {pricingMode !== 'free' && (
