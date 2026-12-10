@@ -1,0 +1,18 @@
+<!doctype html><html><head><meta charset=utf-8></head><body><div>
+<h2 style="margin:0 0 4px;font-size:17px">Browser archive encryption — WASM AES-GCM vs WebCrypto</h2>
+<p style="margin:0 0 10px;color:var(--muted);font-size:12.5px">Measured locally (Node): per-MiB pipeline includes the streaming SHA-256 (libauth, 5.3 ms/MiB) which is now the floor. Ciphertext is byte-identical — pinned by Rust↔TS known-answer vectors. Decryption mirrors encryption.</p>
+<svg viewBox="0 0 690 190" width="100%" role="img">
+<rect x="0" y="2" width="16" height="11" fill="var(--chart-1)"/><text x="22" y="12" fill="var(--foreground)" font-size="12">Before (WASM AES-GCM)</text>
+<rect x="200" y="2" width="16" height="11" fill="var(--chart-2)"/><text x="222" y="12" fill="var(--foreground)" font-size="12">After (WebCrypto)</text>
+<text x="0" y="38" fill="var(--foreground)" font-size="13" font-weight="600">Encrypt+hash pipeline, per MiB (ms)</text>
+<rect x="0" y="44" height="12" width="380.0" rx="3" fill="var(--chart-1)"/>
+<text x="388.0" y="54" fill="var(--foreground)" font-size="12">35.3</text>
+<rect x="0" y="60" height="12" width="66.7" rx="3" fill="var(--chart-2)"/>
+<text x="74.7" y="70" fill="var(--foreground)" font-size="12">35.3 ms → 6.2 ms · 5.7× faster</text>
+<text x="0" y="104" fill="var(--foreground)" font-size="13" font-weight="600">Encrypt a 100 MB file (seconds)</text>
+<rect x="0" y="110" height="12" width="380.0" rx="3" fill="var(--chart-1)"/>
+<text x="388.0" y="120" fill="var(--foreground)" font-size="12">3.53</text>
+<rect x="0" y="126" height="12" width="66.7" rx="3" fill="var(--chart-2)"/>
+<text x="74.7" y="136" fill="var(--foreground)" font-size="12">3.53 s → 0.62 s</text>
+</svg>
+</div></body></html>
