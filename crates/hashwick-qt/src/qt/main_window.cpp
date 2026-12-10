@@ -324,13 +324,15 @@ QWidget *scrollableInspector(QWidget *&container, QBoxLayout *&layout) {
     return scroll;
 }
 
-// Keep a table's splitter pane exactly as wide as its columns (plus frame/scrollbar
-// allowance) so the inspector pane attaches flush to the last column: shrinking a
+// Keep a table's splitter pane attached to its columns (plus frame/scrollbar
+// allowance) so the inspector pane sits flush against the last column: shrinking a
 // column hands the freed width to the inspector, growing one takes it back. The
-// container's min=max width makes the attachment hold at any window size.
+// container minimum is the column total, so the table can never be covered; there is
+// deliberately no maximum, so dragging the splitter handle right still works manually
+// (the next column resize snaps the pane back to the attached width).
 void attachTableToSplitter(QSplitter *splitter, QWidget *tableContainer, QTableView *view) {
     auto *header = view->horizontalHeader();
-    const auto update = [splitter, tableContainer, view, header]() {
+    const auto update = [splitter, tableContainer, view, header](bool snapToTable) {
         int total = 0;
         for (int section = 0; section < header->count(); ++section)
             total += header->sectionSize(section);
@@ -339,25 +341,26 @@ void attachTableToSplitter(QSplitter *splitter, QWidget *tableContainer, QTableV
             2 * view->frameWidth() + 6 + (vbar && vbar->isVisible() ? vbar->width() : 0);
         const int target = total + allowance;
         tableContainer->setMinimumWidth(target);
-        tableContainer->setMaximumWidth(target);
-        if (splitter->width() > 0) {
+        if (snapToTable && splitter->width() > 0) {
             const int inspector = qMax(0, splitter->width() - target - splitter->handleWidth());
             splitter->setSizes({target, inspector});
         }
     };
     QObject::connect(header, &QHeaderView::sectionResized, view,
-                     [update](int, int, int) { update(); });
-    // The vertical scrollbar appearing/disappearing changes the viewport width.
+                     [update](int, int, int) { update(true); });
+    // The vertical scrollbar appearing/disappearing changes the viewport width;
+    // model changes only refresh the minimum, never undo a manual pane size.
     if (auto *model = view->model()) {
         QObject::connect(model, &QAbstractItemModel::rowsInserted, view,
-                         [update](const QModelIndex &, int, int) { update(); });
+                         [update](const QModelIndex &, int, int) { update(false); });
         QObject::connect(model, &QAbstractItemModel::rowsRemoved, view,
-                         [update](const QModelIndex &, int, int) { update(); });
-        QObject::connect(model, &QAbstractItemModel::modelReset, view, [update]() { update(); });
+                         [update](const QModelIndex &, int, int) { update(false); });
+        QObject::connect(model, &QAbstractItemModel::modelReset, view,
+                         [update]() { update(false); });
         QObject::connect(model, &QAbstractItemModel::layoutChanged, view,
-                         [update]() { update(); });
+                         [update]() { update(false); });
     }
-    update();
+    update(false);
 }
 
 // QString <-> rust::String boundary conversions for the CXX-Qt Backend API.
