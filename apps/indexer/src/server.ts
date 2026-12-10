@@ -1,4 +1,5 @@
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
+import { brotliCompressSync, constants as zlibConstants, gzipSync } from 'node:zlib';
 import { resolveTxt } from 'node:dns/promises';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import {
@@ -154,6 +155,24 @@ export interface RunningIndexer {
   close(): Promise<void>;
 }
 
+/**
+ * Compressed variants of recent GET payloads, keyed by ETag. Catalog payloads
+ * are multi-MB and polled by every connected client; compressing once per
+ * distinct payload (instead of per request) keeps the CPU cost amortized
+ * while conditional requests answer most polls with a bodyless 304.
+ */
+type CompressedVariants = Partial<Record<'br' | 'gzip', Buffer>>;
+const compressedVariantCache = new Map<string, CompressedVariants>();
+const COMPRESSED_VARIANT_CACHE_MAX = 16;
+const COMPRESS_MIN_BYTES = 4096;
+
+function apiCacheControl(pathname: string): string {
+  // Storefront identity/policy changes only on operator action.
+  if (pathname === '/api/indexer-info') return 'public, max-age=300';
+  // Everything else revalidates against its ETag (cheap 304 when unchanged).
+  return 'no-cache';
+}
+
 function sendJson(
   res: ServerResponse,
   status: number,
@@ -161,16 +180,79 @@ function sendJson(
   extraHeaders?: Record<string, string>,
 ): void {
   const payload = JSON.stringify(body);
-  res.writeHead(status, {
+  const headers: Record<string, string> = {
     'content-type': 'application/json; charset=utf-8',
     'access-control-allow-origin': '*',
     'access-control-allow-methods': 'GET, HEAD, POST, PUT, OPTIONS',
     'access-control-allow-headers': 'content-type, x-admin-token, range',
-    'access-control-expose-headers': 'retry-after, x-hashwick-api-version',
+    'access-control-expose-headers': 'retry-after, x-hashwick-api-version, etag',
     'x-hashwick-api-version': '1',
     ...extraHeaders,
-  });
-  res.end(payload);
+  };
+
+  const req = (res as ServerResponse & { req?: IncomingMessage }).req;
+  let responseBody: string | Buffer = payload;
+  if (req?.method === 'GET' && status === 200 && !headers.etag && !headers['cache-control']) {
+    let pathname: string | null = null;
+    try {
+      pathname = new URL(req.url ?? '/', 'http://localhost').pathname;
+    } catch {
+      pathname = null;
+    }
+    if (pathname?.startsWith('/api/')) {
+      const etag = `"${createHash('sha256').update(payload).digest('hex')}"`;
+      const cacheControl = apiCacheControl(pathname);
+      headers.etag = etag;
+      headers['cache-control'] = cacheControl;
+      const ifNoneMatch = req.headers['if-none-match'];
+      if (
+        typeof ifNoneMatch === 'string' &&
+        ifNoneMatch
+          .split(',')
+          .map((v) => v.trim().replace(/^W\//, ''))
+          .includes(etag)
+      ) {
+        res.writeHead(304, headers);
+        res.end();
+        return;
+      }
+      if (Buffer.byteLength(payload) >= COMPRESS_MIN_BYTES) {
+        const acceptEncoding = String(req.headers['accept-encoding'] ?? '').toLowerCase();
+        const encoding = acceptEncoding.includes('br')
+          ? 'br'
+          : acceptEncoding.includes('gzip')
+            ? 'gzip'
+            : null;
+        if (encoding) {
+          let variants = compressedVariantCache.get(etag);
+          if (!variants) {
+            variants = {};
+            compressedVariantCache.set(etag, variants);
+            while (compressedVariantCache.size > COMPRESSED_VARIANT_CACHE_MAX) {
+              const oldest = compressedVariantCache.keys().next().value;
+              if (oldest === undefined) break;
+              compressedVariantCache.delete(oldest);
+            }
+          }
+          if (!variants[encoding]) {
+            variants[encoding] =
+              encoding === 'br'
+                ? brotliCompressSync(payload, {
+                    params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 6 },
+                  })
+                : gzipSync(payload, { level: 6 });
+          }
+          responseBody = variants[encoding];
+          headers['content-encoding'] = encoding;
+          headers['content-length'] = String(responseBody.length);
+          headers.vary = 'Accept-Encoding';
+        }
+      }
+    }
+  }
+
+  res.writeHead(status, headers);
+  res.end(responseBody);
 }
 
 /**
