@@ -8,5 +8,6 @@ fn main() {
         .qt_module("Core")
         .qt_module("Gui")
         .qt_module("Widgets")
+        .qt_module("Svg")
         .build();
 }

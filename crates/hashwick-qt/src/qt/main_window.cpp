@@ -24,7 +24,11 @@
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QPainter>
+#include <QPaintEvent>
 #include <QPlainTextEdit>
+#include <QSet>
+#include <QSvgRenderer>
 #include <QPixmap>
 #include <QPushButton>
 #include <QScrollArea>
@@ -361,6 +365,152 @@ void attachTableToSplitter(QSplitter *splitter, QWidget *tableContainer, QTableV
                          [update]() { update(false); });
     }
     update(false);
+}
+
+// ---- Random-sample visuals (mirrors web SamplePreviewList / SamplePositionBar) ----
+
+// Small coverage bar showing which part of a file (or which image bands) were sampled.
+class SampleBarWidget : public QWidget {
+public:
+    QList<QPair<double, double>> segments; // (startFraction, widthFraction)
+    explicit SampleBarWidget(QWidget *parent = nullptr) : QWidget(parent) { setFixedSize(96, 8); }
+
+protected:
+    void paintEvent(QPaintEvent *) override {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        const double w = width();
+        const double h = height();
+        painter.setPen(QPen(QColor(QStringLiteral("#B9A8E8")), 0.75));
+        painter.setBrush(QColor(QStringLiteral("#F3F0FB")));
+        painter.drawRoundedRect(QRectF(0.5, 0.5, w - 1, h - 1), h / 2, h / 2);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(QColor(QStringLiteral("#0FB57F")));
+        for (const auto &segment : segments) {
+            const double widthPct = qBound(0.0, segment.second * 100.0, 100.0);
+            const double displayPct = qMax(6.0, widthPct);
+            const double leftPct = qMin(100.0 - displayPct, qBound(0.0, segment.first * 100.0, 100.0));
+            const QRectF rect(leftPct / 100.0 * w + 1.0, 1.5, qMax(1.0, displayPct / 100.0 * w - 2.0),
+                              h - 3.0);
+            painter.drawRoundedRect(rect, (h - 3.0) / 2, (h - 3.0) / 2);
+        }
+    }
+};
+
+SampleBarWidget *makeSampleBar(QWidget *parent, const QList<QPair<double, double>> &segments,
+                               const QString &tooltip) {
+    auto *bar = new SampleBarWidget(parent);
+    bar->segments = segments;
+    bar->setToolTip(tooltip);
+    return bar;
+}
+
+const char *kHashwickMarkSvg =
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 64 64\" fill=\"none\">"
+    "<defs><linearGradient id=\"g\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\">"
+    "<stop offset=\"0\" stop-color=\"#6A35FF\"/><stop offset=\"1\" stop-color=\"#B23CFF\"/>"
+    "</linearGradient></defs>"
+    "<polygon points=\"10,15 24,9 24,22 37,22 37,28.23 24,33.8 24,56 10,56\" fill=\"url(#g)\"/>"
+    "<polygon points=\"54,49 40,55 40,42 27,42 27,35.77 40,30.2 40,8 54,8\" fill=\"#140A33\"/>"
+    "</svg>";
+
+QPixmap hashwickMarkPixmap(int size) {
+    QSvgRenderer renderer(QString::fromUtf8(kHashwickMarkSvg).toUtf8());
+    QPixmap pixmap(size, size);
+    pixmap.fill(Qt::transparent);
+    QPainter painter(&pixmap);
+    renderer.render(&painter);
+    painter.end();
+    return pixmap;
+}
+
+// White silhouette of the Hashwick mark, tiled into hidden bands at low opacity.
+QPixmap hashwickMarkWatermark(int heightPx) {
+    QPixmap source = hashwickMarkPixmap(heightPx);
+    QImage image = source.toImage().convertToFormat(QImage::Format_ARGB32_Premultiplied);
+    for (int y = 0; y < image.height(); ++y) {
+        QRgb *line = reinterpret_cast<QRgb *>(image.scanLine(y));
+        for (int x = 0; x < image.width(); ++x) {
+            const int alpha = qAlpha(line[x]);
+            line[x] = qRgba(255, 255, 255, alpha);
+        }
+    }
+    return QPixmap::fromImage(image);
+}
+
+double hashStringUnit(const QString &input) {
+    quint32 hash = 2166136261u;
+    for (const QChar ch : input) {
+        hash ^= quint32(ch.unicode());
+        hash *= 16777619u;
+    }
+    return double(hash) / double(UINT32_MAX);
+}
+
+struct RevealedBand {
+    int bandIndex = 0;
+    int y = 0;
+    int height = 0;
+    int srcY = 0;
+    QPixmap pixmap;
+};
+
+// Compose the full-photo canvas: revealed bands at their true Y positions over a
+// dark field, with watermark-marked empty gaps where bands stay hidden (web parity).
+QPixmap composeBandedImage(int imageWidth, int imageHeight, const QString &groupKey,
+                           const QList<RevealedBand> &bands) {
+    const double scale =
+        qMin(400.0 / qMax(1, imageWidth), 360.0 / qMax(1, imageHeight));
+    const int canvasW = qMax(1, int(std::round(imageWidth * scale)));
+    const int canvasH = qMax(1, int(std::round(imageHeight * scale)));
+    QImage canvas(canvasW, canvasH, QImage::Format_ARGB32_Premultiplied);
+    canvas.fill(QColor(QStringLiteral("#0c0e13")));
+    QPainter painter(&canvas);
+
+    QList<QPair<int, int>> spans;
+    for (const auto &band : bands)
+        spans.append({band.y, band.y + band.height});
+    std::sort(spans.begin(), spans.end());
+    QList<QPair<int, int>> gaps;
+    int cursor = 0;
+    for (const auto &span : spans) {
+        if (span.first > cursor)
+            gaps.append({cursor, span.first - cursor});
+        cursor = qMax(cursor, span.second);
+    }
+    if (cursor < imageHeight)
+        gaps.append({cursor, imageHeight - cursor});
+
+    const double seed = hashStringUnit(
+        QStringLiteral("%1:%2x%3").arg(groupKey, QString::number(imageWidth), QString::number(imageHeight)));
+    for (int gapIndex = 0; gapIndex < gaps.size(); ++gapIndex) {
+        const QRectF gapRect(0, gaps[gapIndex].first * scale, canvasW, gaps[gapIndex].second * scale);
+        if (gapRect.height() < 2.0)
+            continue;
+        const int markH = qMax(1, int(qMin(gapRect.height() * 0.76, 40.0)));
+        const QPixmap mark = hashwickMarkWatermark(markH);
+        double frac = seed + gapIndex * 0.61803398875;
+        frac -= std::floor(frac);
+        const int offsetPx = int(std::round(frac * 150.0));
+        painter.save();
+        painter.setClipRect(gapRect);
+        painter.setOpacity(0.11);
+        for (double x = gapRect.left() - offsetPx - mark.width(); x < gapRect.right();
+             x += mark.width() + 8) {
+            painter.drawPixmap(int(x), int(gapRect.center().y() - mark.height() / 2.0), mark);
+        }
+        painter.restore();
+    }
+
+    for (const auto &band : bands) {
+        if (band.pixmap.isNull() || band.height <= 0)
+            continue;
+        const QRectF src(0, band.srcY, band.pixmap.width(), band.height);
+        const QRectF dst(0, band.y * scale, canvasW, band.height * scale);
+        painter.drawImage(dst, band.pixmap.toImage(), src);
+    }
+    painter.end();
+    return QPixmap::fromImage(canvas);
 }
 
 // QString <-> rust::String boundary conversions for the CXX-Qt Backend API.
@@ -1016,17 +1166,130 @@ void MainWindow::rebuildCatalogInspector(const QJsonObject &payload) {
                 if (!str(samples, "anchor_text").isEmpty())
                     addKvRow(box, QStringLiteral("Anchor block"), str(samples, "anchor_text"), false, true);
                 const QJsonArray entries = samples.value(QStringLiteral("verified_samples")).toArray();
+                // Group image strips by photo (web parity): one card per photo with
+                // revealed bands at their true heights and watermarked empty gaps;
+                // everything else renders as a single-sample card.
+                struct DisplayEntry {
+                    bool isGroup = false;
+                    QJsonObject sample;
+                    QList<QJsonObject> strips;
+                };
+                QList<DisplayEntry> displayEntries;
+                QMap<QString, int> groupIndexByKey;
                 for (const QJsonValue &value : entries) {
                     const QJsonObject sample = value.toObject();
+                    const QJsonObject layout = sample.value(QStringLiteral("image_layout")).toObject();
+                    const bool groupedImage =
+                        str(sample, "preview_kind") == QLatin1String("image")
+                        && !str(sample, "preview_image_path").isEmpty() && !layout.isEmpty()
+                        && !str(layout, "group_key").isEmpty();
+                    if (groupedImage) {
+                        const QString key = str(layout, "group_key");
+                        const auto it = groupIndexByKey.find(key);
+                        if (it == groupIndexByKey.end()) {
+                            groupIndexByKey[key] = displayEntries.size();
+                            displayEntries.append(DisplayEntry{true, sample, {sample}});
+                        } else {
+                            displayEntries[it.value()].strips.append(sample);
+                        }
+                    } else {
+                        displayEntries.append(DisplayEntry{false, sample, {}});
+                    }
+                }
+                for (const auto &entry : displayEntries) {
+                    if (entry.isGroup) {
+                        const QJsonObject layout =
+                            entry.sample.value(QStringLiteral("image_layout")).toObject();
+                        const int imageWidth = layout.value(QStringLiteral("width")).toInt();
+                        const int imageHeight = layout.value(QStringLiteral("height")).toInt();
+                        const int totalBands = layout.value(QStringLiteral("total_bands")).toInt();
+                        QString displayTitle = str(entry.sample, "title_primary");
+                        if (displayTitle.isEmpty())
+                            displayTitle = str(entry.sample, "title");
+                        auto *blockGroup = new QGroupBox(displayTitle, group);
+                        auto *block = new QVBoxLayout(blockGroup);
+                        block->setContentsMargins(8, 8, 8, 8);
+
+                        QList<RevealedBand> revealed;
+                        QSet<int> revealedIndices;
+                        for (const QJsonObject &strip : entry.strips) {
+                            const QPixmap stripPixmap(str(strip, "preview_image_path"));
+                            const QJsonArray stripBands =
+                                strip.value(QStringLiteral("image_layout"))
+                                    .toObject()
+                                    .value(QStringLiteral("bands"))
+                                    .toArray();
+                            for (const QJsonValue &bandValue : stripBands) {
+                                const QJsonObject band = bandValue.toObject();
+                                RevealedBand revealedBand;
+                                revealedBand.bandIndex = band.value(QStringLiteral("band_index")).toInt();
+                                revealedBand.y = band.value(QStringLiteral("y")).toInt();
+                                revealedBand.height = band.value(QStringLiteral("height")).toInt();
+                                revealedBand.srcY = band.value(QStringLiteral("src_y")).toInt();
+                                revealedBand.pixmap = stripPixmap;
+                                revealed.append(revealedBand);
+                                revealedIndices.insert(revealedBand.bandIndex);
+                            }
+                        }
+                        if (totalBands > 0 && imageWidth > 0 && imageHeight > 0 && !revealed.isEmpty()) {
+                            QList<int> sortedIndices(revealedIndices.begin(), revealedIndices.end());
+                            std::sort(sortedIndices.begin(), sortedIndices.end());
+                            QList<QPair<double, double>> segments;
+                            for (const int bandIndex : sortedIndices)
+                                segments.append({double(bandIndex) / totalBands, 1.0 / totalBands});
+                            const QString barTooltip =
+                                QStringLiteral("%1 of %2 bands · %3 × %4")
+                                    .arg(sortedIndices.size())
+                                    .arg(totalBands)
+                                    .arg(imageWidth)
+                                    .arg(imageHeight);
+                            auto *headerRow = new QHBoxLayout();
+                            headerRow->addStretch(1);
+                            headerRow->addWidget(makeSampleBar(blockGroup, segments, barTooltip));
+                            block->addLayout(headerRow);
+
+                            auto *imageLabel = makeLabel(QString{});
+                            imageLabel->setPixmap(composeBandedImage(
+                                imageWidth, imageHeight, str(layout, "group_key"), revealed));
+                            imageLabel->setAlignment(Qt::AlignCenter);
+                            imageLabel->setToolTip(barTooltip);
+                            block->addWidget(imageLabel);
+                        }
+                        box->addWidget(blockGroup);
+                        continue;
+                    }
+
+                    const QJsonObject sample = entry.sample;
                     const int index = sample.value(QStringLiteral("index")).toInt();
-                    auto *blockGroup = new QGroupBox(str(sample, "title"), group);
+                    QString titlePrimary = str(sample, "title_primary");
+                    if (titlePrimary.isEmpty())
+                        titlePrimary = str(sample, "title");
+                    auto *blockGroup = new QGroupBox(titlePrimary, group);
                     auto *block = new QVBoxLayout(blockGroup);
                     block->setContentsMargins(8, 8, 8, 8);
-                    if (!str(sample, "source_filename").isEmpty())
-                        block->addWidget(hintLabel(QStringLiteral("from %1").arg(str(sample, "source_filename"))));
-                    addKvRow(block, str(sample, "filename"),
-                             QStringLiteral("%1 %2").arg(str(sample, "mime_type"), str(sample, "size_text")),
-                             false, true);
+
+                    auto *headerRow = new QHBoxLayout();
+                    const QString titleDetail = str(sample, "title_detail");
+                    if (!titleDetail.isEmpty())
+                        headerRow->addWidget(hintLabel(titleDetail));
+                    headerRow->addStretch(1);
+                    const QJsonObject position = sample.value(QStringLiteral("position")).toObject();
+                    if (!position.isEmpty()) {
+                        const double startFraction = position.value(QStringLiteral("start_fraction")).toDouble();
+                        const double widthFraction = position.value(QStringLiteral("width_fraction")).toDouble();
+                        const QString positionTooltip =
+                            QStringLiteral("Part %1 of %2 (%3% of file · %4)")
+                                .arg(position.value(QStringLiteral("slice_index_in_file")).toInt() + 1)
+                                .arg(position.value(QStringLiteral("total_slices_in_file")).toInt())
+                                .arg(qMax(1, int(std::round(widthFraction * 100.0))))
+                                .arg(str(sample, "size_text"));
+                        headerRow->addWidget(makeSampleBar(blockGroup, {{startFraction, widthFraction}},
+                                                           positionTooltip));
+                    }
+                    block->addLayout(headerRow);
+                    block->addWidget(hintLabel(QStringLiteral("%1 · %2")
+                                                   .arg(str(sample, "mime_type"), str(sample, "size_text"))));
+
                     const QString previewKind = str(sample, "preview_kind");
                     if (previewKind == QLatin1String("image")) {
                         const QPixmap pixmap(str(sample, "preview_image_path"));

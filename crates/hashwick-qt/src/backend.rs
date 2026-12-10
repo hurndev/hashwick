@@ -401,9 +401,10 @@ fn samples_json(state: &BackendRust, verified: &VerifiedListing) -> Value {
         return with_fields(base, json!({ "state": "fetching", "note": "Fetching random sample status..." }));
     };
     if let Some(done) = &panel.verified {
+        let positions = sample_positions(&done.samples);
         let mut entries: Vec<Value> = Vec::new();
         for (index, sample) in done.samples.iter().enumerate() {
-            entries.push(sample_json(verified, index, sample));
+            entries.push(sample_json(verified, index, sample, &positions[index]));
         }
         let anchor_text = format!(
             "{} ({})",
@@ -466,10 +467,292 @@ fn with_fields(mut base: Value, extra: Value) -> Value {
 const INLINE_PREVIEW_MAX_BYTES: usize = 12 * 1024 * 1024;
 const PREVIEW_TEXT_MAX_CHARS: usize = 100_000;
 
+/// One revealed horizontal band of a sampled photo (mirrors web ImageBandRegion).
+#[derive(Debug, Clone)]
+struct ImageBandRegion {
+    band_index: u32,
+    y: u32,
+    height: u32,
+    src_y: u32,
+}
+
+/// Signed slice geometry parsed from an image-strip filename (mirrors web
+/// parseImageStripFilename: interleaved *-imgbands-* and legacy *-imgstrip-*).
+#[derive(Debug, Clone)]
+struct ImageStripLayout {
+    group_key: String,
+    strip_index: u32,
+    strip_count: u32,
+    total_bands: u32,
+    slice_height: u32,
+    bands: Vec<ImageBandRegion>,
+    width: u32,
+    height: u32,
+}
+
+fn parse_u32_digits(s: &str) -> Option<u32> {
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse().ok()
+}
+
+fn parse_of_count(s: &str) -> Option<(u32, u32)> {
+    let (a, b) = s.split_once("of")?;
+    Some((parse_u32_digits(a)?, parse_u32_digits(b)?))
+}
+
+fn parse_dimensions(s: &str) -> Option<(u32, u32)> {
+    let (w, h) = s.split_once('x')?;
+    Some((parse_u32_digits(w)?, parse_u32_digits(h)?))
+}
+
+fn valid_entry_key(entry: &str) -> bool {
+    !entry.is_empty()
+        && entry
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+fn strip_bands(height: u32, count: u32) -> Vec<(u32, u32)> {
+    let mut bands = Vec::new();
+    for i in 0..count {
+        let y0 = ((i as u64 * height as u64) / count as u64) as u32;
+        let y1 = if i == count - 1 {
+            height
+        } else {
+            (((i + 1) as u64 * height as u64) / count as u64) as u32
+        };
+        bands.push((y0, y1 - y0));
+    }
+    bands
+}
+
+fn parse_image_strip_layout(filename: &str) -> Option<ImageStripLayout> {
+    let trimmed = filename.trim();
+    let (stem, ext) = trimmed.rsplit_once('.')?;
+    if ext.is_empty() || !ext.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return None;
+    }
+    if let Some(idx) = stem.rfind("-imgbands-") {
+        let entry = &stem[..idx];
+        if !valid_entry_key(entry) {
+            return None;
+        }
+        let parts: Vec<&str> = stem[idx + 10..].split('-').collect();
+        if parts.len() != 3 {
+            return None;
+        }
+        let (slice_num, slice_count) = parse_of_count(parts[0])?;
+        let total_bands = parse_u32_digits(parts[1].strip_prefix('b')?)?;
+        let (width, height) = parse_dimensions(parts[2])?;
+        if slice_num < 1 || slice_num > slice_count || total_bands < slice_count || width == 0 || height == 0 {
+            return None;
+        }
+        let slice_index = slice_num - 1;
+        let all_bands = strip_bands(height, total_bands);
+        let mut bands = Vec::new();
+        let mut src_y = 0u32;
+        let mut band_index = slice_index;
+        while (band_index as usize) < all_bands.len() {
+            let (y, strip_height) = all_bands[band_index as usize];
+            bands.push(ImageBandRegion {
+                band_index,
+                y,
+                height: strip_height,
+                src_y,
+            });
+            src_y += strip_height;
+            band_index += slice_count;
+        }
+        if bands.is_empty() || src_y == 0 {
+            return None;
+        }
+        return Some(ImageStripLayout {
+            group_key: entry.to_string(),
+            strip_index: slice_index,
+            strip_count: slice_count,
+            total_bands,
+            slice_height: src_y,
+            bands,
+            width,
+            height,
+        });
+    }
+    let idx = stem.rfind("-imgstrip-")?;
+    let entry = &stem[..idx];
+    if !valid_entry_key(entry) {
+        return None;
+    }
+    let parts: Vec<&str> = stem[idx + 10..].split('-').collect();
+    if parts.len() != 4 {
+        return None;
+    }
+    let (strip_num, strip_count) = parse_of_count(parts[0])?;
+    let y = parse_u32_digits(parts[1].strip_prefix('y')?)?;
+    let strip_height = parse_u32_digits(parts[2].strip_prefix('h')?)?;
+    let (width, height) = parse_dimensions(parts[3])?;
+    if strip_num < 1
+        || strip_num > strip_count
+        || width == 0
+        || height == 0
+        || strip_height == 0
+        || y + strip_height > height
+    {
+        return None;
+    }
+    let strip_index = strip_num - 1;
+    Some(ImageStripLayout {
+        group_key: entry.to_string(),
+        strip_index,
+        strip_count,
+        total_bands: strip_count,
+        slice_height: strip_height,
+        bands: vec![ImageBandRegion {
+            band_index: strip_index,
+            y,
+            height: strip_height,
+            src_y: 0,
+        }],
+        width,
+        height,
+    })
+}
+
+fn capitalize_sample_part_label(detail: &str) -> String {
+    let lower = detail.to_lowercase();
+    for cand in ["pages", "page", "clip", "excerpt", "band"] {
+        if let Some(rest) = lower.strip_prefix(cand) {
+            let boundary_ok = rest.is_empty()
+                || !rest.chars().next().map(|c| c.is_alphanumeric() || c == '_').unwrap_or(false);
+            if boundary_ok {
+                let mut out = String::new();
+                let mut first = true;
+                for ch in cand.chars() {
+                    if first {
+                        out.extend(ch.to_uppercase());
+                        first = false;
+                    } else {
+                        out.extend(ch.to_lowercase());
+                    }
+                }
+                out.push_str(&detail[cand.len()..]);
+                return out;
+            }
+        }
+    }
+    detail.to_string()
+}
+
+/// Split a sample title into (primary, detail) like web formatSampleTitleParts, so
+/// headers can show the source filename once plus a short suffix (Page/Band/...).
+fn format_sample_title_parts(title: &str, source_filename: Option<&str>) -> (String, String) {
+    let trimmed = title.trim();
+    let clean_source = source_filename.map(str::trim).filter(|s| !s.is_empty());
+    let sep = " \u{00b7} ";
+    if let Some(clean) = clean_source {
+        if let Some(rest) = trimmed.strip_prefix(&format!("{clean}{sep}")) {
+            let detail = rest.trim();
+            if detail.is_empty() {
+                return (clean.to_string(), String::new());
+            }
+            return (clean.to_string(), capitalize_sample_part_label(detail));
+        }
+    }
+    // Legacy "Page 66" / "Page 66 · internal_id" titles.
+    {
+        let lower = trimmed.to_lowercase();
+        if let Some(rest) = lower.strip_prefix("page ") {
+            let digits_len = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+            if digits_len > 0 {
+                let after = &rest[digits_len..];
+                if after.is_empty() || after.starts_with(" \u{00b7} ") || after.starts_with('\u{00b7}') {
+                    let page_label = capitalize_sample_part_label(&trimmed[..5 + digits_len]);
+                    return match clean_source {
+                        Some(clean) => (clean.to_string(), page_label),
+                        None => (page_label, String::new()),
+                    };
+                }
+            }
+        }
+    }
+    if let Some(sep_idx) = trimmed.rfind(sep) {
+        if sep_idx > 0 {
+            let left = trimmed[..sep_idx].trim();
+            let right = trimmed[sep_idx + sep.len()..].trim();
+            if !right.is_empty() {
+                let detail = capitalize_sample_part_label(right);
+                if let Some(clean) = clean_source {
+                    let source_base = match clean.rfind('.') {
+                        Some(dot) if dot > 0 && !clean[dot + 1..].contains('/') => &clean[..dot],
+                        _ => clean,
+                    };
+                    if left == clean || left == source_base {
+                        return (clean.to_string(), detail);
+                    }
+                }
+                return (left.to_string(), detail);
+            }
+        }
+    }
+    let primary = if !trimmed.is_empty() {
+        trimmed.to_string()
+    } else if let Some(clean) = clean_source {
+        clean.to_string()
+    } else {
+        "Sample".to_string()
+    };
+    (primary, String::new())
+}
+
+/// Byte-weighted position of each sample within its source file (mirrors web
+/// computeSampleFilePosition) for the coverage bar.
+fn sample_positions(samples: &[hashwick_client::VerifiedRandomSample]) -> Vec<Value> {
+    let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
+    for (i, sample) in samples.iter().enumerate() {
+        let key = sample
+            .source_filename
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("__single_file__")
+            .to_string();
+        match groups.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, idxs)) => idxs.push(i),
+            None => groups.push((key, vec![i])),
+        }
+    }
+    let mut out = vec![Value::Null; samples.len()];
+    for (_, idxs) in groups {
+        let total_bytes: usize = idxs.iter().map(|&i| samples[i].plaintext.len()).sum();
+        let mut offset = 0usize;
+        for (index_in_file, &i) in idxs.iter().enumerate() {
+            let len = samples[i].plaintext.len();
+            let (start_fraction, width_fraction) = if total_bytes > 0 {
+                (offset as f64 / total_bytes as f64, len as f64 / total_bytes as f64)
+            } else {
+                (
+                    index_in_file as f64 / idxs.len() as f64,
+                    1.0 / idxs.len() as f64,
+                )
+            };
+            out[i] = json!({
+                "slice_index_in_file": index_in_file,
+                "total_slices_in_file": idxs.len(),
+                "start_fraction": start_fraction,
+                "width_fraction": width_fraction,
+            });
+            offset += len;
+        }
+    }
+    out
+}
+
 fn sample_json(
     verified: &VerifiedListing,
     index: usize,
     sample: &hashwick_client::VerifiedRandomSample,
+    position: &Value,
 ) -> Value {
     let mime = sample.mime_type.as_str();
     let (preview_kind, preview_text, preview_image_path, preview_hint) =
@@ -512,14 +795,43 @@ fn sample_json(
                 format!("Type {mime}. Save or open externally."),
             )
         };
+    let (title_primary, title_detail) =
+        format_sample_title_parts(&sample.title, sample.source_filename.as_deref());
+    let image_layout = parse_image_strip_layout(&sample.filename)
+        .map(|layout| {
+            json!({
+                "group_key": layout.group_key,
+                "strip_index": layout.strip_index,
+                "strip_count": layout.strip_count,
+                "total_bands": layout.total_bands,
+                "slice_height": layout.slice_height,
+                "width": layout.width,
+                "height": layout.height,
+                "bands": layout
+                    .bands
+                    .iter()
+                    .map(|band| json!({
+                        "band_index": band.band_index,
+                        "y": band.y,
+                        "height": band.height,
+                        "src_y": band.src_y,
+                    }))
+                    .collect::<Vec<_>>(),
+            })
+        })
+        .unwrap_or(Value::Null);
     json!({
         "index": index,
         "title": sample.title,
+        "title_primary": title_primary,
+        "title_detail": title_detail,
         "source_filename": sample.source_filename.clone().unwrap_or_default(),
         "filename": sample.filename,
         "mime_type": sample.mime_type,
         "size_text": model::format_bytes(sample.plaintext.len() as u64),
         "sha256_short": model::short_hex(&sample.plaintext_sha256, 10, 6),
+        "position": position.clone(),
+        "image_layout": image_layout,
         "preview_kind": preview_kind,
         "preview_text": preview_text,
         "preview_image_path": preview_image_path,
