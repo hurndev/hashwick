@@ -114,10 +114,6 @@ pub mod ffi {
         #[qinvokable]
         fn import_receipt(self: Pin<&mut Self>, path: String, passphrase: String);
         #[qinvokable]
-        fn export_swap(self: Pin<&mut Self>, request_id: String, path: String);
-        #[qinvokable]
-        fn import_swap(self: Pin<&mut Self>, path: String);
-        #[qinvokable]
         fn save_storefront(self: Pin<&mut Self>, url: String);
         #[qinvokable]
         fn remove_storefront(self: Pin<&mut Self>, url: String);

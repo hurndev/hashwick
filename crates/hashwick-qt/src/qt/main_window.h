@@ -144,8 +144,6 @@ private:
 
     void importReceiptFlow();
     void saveReceiptFlow();
-    void exportSwapFlow();
-    void importSwapFlow();
     void refreshCatalog(bool resetOffset);
     void connectToUrl(const QString &url);
 };

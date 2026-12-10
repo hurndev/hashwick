@@ -619,7 +619,7 @@ MainWindow::MainWindow(hashwick_qt::Backend *backend) : QMainWindow(), m_backend
         auto *commentsLabel = new QLabel(
             QStringLiteral("Trust-minimized desktop client for verified digital goods. "
                            "Signatures, offers and proofs are verified locally; buyer keys "
-                           "and swap backups stay in your vault."),
+                           "and receipts stay in your vault."),
             &dialog);
         commentsLabel->setWordWrap(true);
         commentsLabel->setAlignment(Qt::AlignCenter);
@@ -1907,15 +1907,9 @@ void MainWindow::rebuildSwapInspector(const QJsonObject &payload) {
         auto *exportButton = makeButton(QStringLiteral("Save Receipt..."), group);
         connect(exportButton, &QPushButton::clicked, this, [this]() { saveReceiptFlow(); });
         buttons->addWidget(exportButton);
-        auto *exportSwapButton = makeButton(QStringLiteral("Save Swap Backup..."), group);
-        connect(exportSwapButton, &QPushButton::clicked, this, [this]() { exportSwapFlow(); });
-        buttons->addWidget(exportSwapButton);
         auto *importButton = makeButton(QStringLiteral("Import Receipt..."), group);
         connect(importButton, &QPushButton::clicked, this, [this]() { importReceiptFlow(); });
         buttons->addWidget(importButton);
-        auto *importSwapButton = makeButton(QStringLiteral("Import Swap Backup..."), group);
-        connect(importSwapButton, &QPushButton::clicked, this, [this]() { importSwapFlow(); });
-        buttons->addWidget(importSwapButton);
         buttons->addStretch(1);
         box->addLayout(buttons);
         box->addWidget(hintLabel(
@@ -1957,7 +1951,7 @@ void MainWindow::rebuildVaultTab() {
         appendWidget(group);
         addKvRow(box, QStringLiteral("Vault file"), str(m_vault, "vault_path"), true, true);
         const qint64 swaps = m_vault.value(QStringLiteral("swaps_count")).toVariant().toLongLong();
-        auto *countLabel = makeLabel(QStringLiteral("%1 swap backup(s) saved").arg(swaps));
+        auto *countLabel = makeLabel(QStringLiteral("%1 swap(s) saved").arg(swaps));
         QFont bold = countLabel->font();
         bold.setBold(true);
         countLabel->setFont(bold);
@@ -1966,9 +1960,6 @@ void MainWindow::rebuildVaultTab() {
         auto *importButton = makeButton(QStringLiteral("Import Receipt..."), group);
         connect(importButton, &QPushButton::clicked, this, [this]() { importReceiptFlow(); });
         buttons->addWidget(importButton);
-        auto *importSwapButton = makeButton(QStringLiteral("Import Swap Backup..."), group);
-        connect(importSwapButton, &QPushButton::clicked, this, [this]() { importSwapFlow(); });
-        buttons->addWidget(importSwapButton);
         auto *refreshButton = makeButton(QStringLiteral("Refresh"), group);
         connect(refreshButton, &QPushButton::clicked, this, [this]() { m_backend->refresh_vault(); });
         buttons->addWidget(refreshButton);
@@ -2110,25 +2101,4 @@ void MainWindow::saveReceiptFlow() {
     m_backend->export_receipt(rustString(m_selectedSwapId), rustString(path), rustString(passphrase));
 }
 
-void MainWindow::exportSwapFlow() {
-    if (m_selectedSwapId.isEmpty()) {
-        setStatus(QStringLiteral("Select a swap before exporting its backup"), QStringLiteral("warn"));
-        return;
-    }
-    const QString path = QFileDialog::getSaveFileName(
-        this, QStringLiteral("Save Swap Backup..."),
-        sanitizeComponent(m_selectedSwapId) + QStringLiteral(".json"),
-        QStringLiteral("JSON (*.json);;All files (*)"));
-    if (!path.isEmpty()) {
-        m_backend->export_swap(rustString(m_selectedSwapId), rustString(path));
-    }
-}
 
-void MainWindow::importSwapFlow() {
-    const QString path = QFileDialog::getOpenFileName(
-        this, QStringLiteral("Import Swap Backup..."), QString{},
-        QStringLiteral("JSON (*.json);;All files (*)"));
-    if (!path.isEmpty()) {
-        m_backend->import_swap(rustString(path));
-    }
-}
