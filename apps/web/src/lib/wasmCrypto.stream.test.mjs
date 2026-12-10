@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 
-const wasmBytes = await readFile(new URL('../../public/hashwick.wasm', import.meta.url));
+const wasmBytes = await readFile(new URL('../../src/assets/hashwick.wasm', import.meta.url));
 const { instance } = await WebAssembly.instantiate(wasmBytes, {
   env: {
     hw_random_fill(ptr, len) {

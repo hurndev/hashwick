@@ -48,6 +48,9 @@ export default defineConfig(({ mode }) => {
   const env = { ...loadEnv(mode, process.cwd(), ''), ...process.env };
   return {
     plugins: [react(), tailwindcss(), hashwickSeoPlugin(env)],
+    // The crypto WASM is imported with ?url so Vite emits it content-hashed
+    // (immutable caching); make sure .wasm is treated as a static asset.
+    assetsInclude: ['**/*.wasm'],
     build: {
       target: 'esnext',
       chunkSizeWarningLimit: 2000,

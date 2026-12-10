@@ -6,6 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
+    "postbuild": "node scripts/precompress.mjs",
+    "serve": "node serve.mjs",
     "preview": "vite preview",
     "lint": "eslint .",
     "test": "vitest run && node --test src/lib/wasmCrypto.stream.test.mjs",

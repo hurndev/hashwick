@@ -5,7 +5,7 @@ import { canonicalOfferBytesBrowser } from './sellerVault';
 import { wasmCrypto } from './wasmCrypto';
 
 beforeAll(async () => {
-  const wasmBytes = await readFile(new URL('../../public/hashwick.wasm', import.meta.url));
+  const wasmBytes = await readFile(new URL('../../src/assets/hashwick.wasm', import.meta.url));
   const arrayBuffer = wasmBytes.buffer.slice(
     wasmBytes.byteOffset,
     wasmBytes.byteOffset + wasmBytes.byteLength,

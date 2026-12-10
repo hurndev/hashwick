@@ -8,7 +8,7 @@ import { wasmCrypto } from './wasmCrypto';
 const TEST_PHRASE = `${'abandon '.repeat(23)}art`;
 
 beforeAll(async () => {
-  const wasmBytes = await readFile(new URL('../../public/hashwick.wasm', import.meta.url));
+  const wasmBytes = await readFile(new URL('../../src/assets/hashwick.wasm', import.meta.url));
   const arrayBuffer = wasmBytes.buffer.slice(
     wasmBytes.byteOffset,
     wasmBytes.byteOffset + wasmBytes.byteLength,

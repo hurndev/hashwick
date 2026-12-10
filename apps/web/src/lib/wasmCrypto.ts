@@ -1,4 +1,10 @@
 import { sha256 as libauthSha256 } from '@bitauth/libauth';
+// Content-hashed by Vite at build time (`/assets/hashwick-<hash>.wasm`), so the
+// module can be served with `cache-control: immutable` instead of the old
+// uncacheable `/hashwick.wasm` public-file URL.
+import wasmUrl from '../assets/hashwick.wasm?url';
+
+export const HASHWICK_WASM_URL = wasmUrl;
 
 export interface WasmSealedEnvelope {
   kem_ciphertext_hex: string;
@@ -79,12 +85,28 @@ async function getWasm(): Promise<WasmExports> {
         },
       };
 
-      const resp = await fetch('/hashwick.wasm');
+      let resp = await fetch(wasmUrl);
       if (!resp.ok) {
-        throw new Error(`Failed to load /hashwick.wasm (${resp.status})`);
+        throw new Error(`Failed to load ${wasmUrl} (${resp.status})`);
       }
-      const bytes = await resp.arrayBuffer();
-      const { instance } = await WebAssembly.instantiate(bytes, imports);
+      // Streamed compilation overlaps download with compile; fall back to a
+      // buffered instantiate when streaming is unavailable or rejects.
+      let instance: WebAssembly.Instance | undefined;
+      const mime = resp.headers?.get?.('content-type') ?? '';
+      if (mime.includes('application/wasm') && resp.body && 'instantiateStreaming' in WebAssembly) {
+        try {
+          ({ instance } = await WebAssembly.instantiateStreaming(resp as Response, imports));
+        } catch {
+          resp = await fetch(wasmUrl);
+          if (!resp.ok) {
+            throw new Error(`Failed to load ${wasmUrl} (${resp.status})`);
+          }
+        }
+      }
+      if (!instance) {
+        const bytes = await resp.arrayBuffer();
+        ({ instance } = await WebAssembly.instantiate(bytes, imports));
+      }
       const exp = instance.exports as unknown as WasmExports;
       memoryRef = exp.memory;
       return exp;

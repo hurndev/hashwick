@@ -13,7 +13,7 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 COPY packages ./packages
 COPY apps ./apps
-COPY --from=rust-builder /build/target/wasm32-unknown-unknown/release/hashwick_wasm.wasm apps/web/public/hashwick.wasm
+COPY --from=rust-builder /build/target/wasm32-unknown-unknown/release/hashwick_wasm.wasm apps/web/src/assets/hashwick.wasm
 RUN npm ci
 ARG VITE_HASHWICK_INDEXER_URL=http://127.0.0.1:4787
 ARG VITE_HASHWICK_CHAIN=bch
