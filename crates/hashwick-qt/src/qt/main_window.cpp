@@ -15,7 +15,9 @@
 #include <QFrame>
 #include <QFormLayout>
 #include <QGroupBox>
+#include <QGuiApplication>
 #include <QHeaderView>
+#include <QScreen>
 #include <QInputDialog>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -557,7 +559,13 @@ MainWindow::MainWindow(hashwick_qt::Backend *backend) : QMainWindow(), m_backend
     setMinimumSize(960, 600);
     setStyleSheet(QStringLiteral(
         "QGroupBox { font-weight: bold; } "
-        "QGroupBox::title { color: #5724E6; subcontrol-origin: margin; left: 8px; padding: 0 2px; }"));
+        "QGroupBox::title { color: #5724E6; subcontrol-origin: margin; left: 8px; padding: 0 2px; } "
+        "QMenu { background: #FFFFFF; border: 1px solid #D8D4E8; border-radius: 10px; padding: 4px; } "
+        "QMenu::item { padding: 6px 12px; border-radius: 6px; color: #140A33; } "
+        "QMenu::item:selected { background: #6A35FF; color: #FFFFFF; } "
+        "QMenu::separator { height: 1px; background: #E4DEF5; margin: 4px 8px; } "
+        "QPushButton:hover { border-color: #5724E6; } "
+        "QPushButton:pressed { background: #EDE6FF; }"));
 
     // Menu bar.
     QMenuBar *menuBar = this->menuBar();
@@ -895,8 +903,30 @@ QWidget *MainWindow::buildToolbar() {
 
     m_storefrontsMenu = new QMenu(bar);
     m_storefrontsButton = makeButton(QStringLiteral("Storefronts"), bar);
-    m_storefrontsButton->setMenu(m_storefrontsMenu);
     m_storefrontsButton->setToolTip(QStringLiteral("Fill in a known storefront URL"));
+    // Popup manually (instead of setMenu) so the menu is right-aligned under the
+    // button and clamped inside the screen — at the window's right edge in
+    // fullscreen the default popup can run off-screen.
+    connect(m_storefrontsButton, &QPushButton::clicked, this, [this]() {
+        if (!m_storefrontsMenu || !m_storefrontsButton)
+            return;
+        m_storefrontsMenu->adjustSize();
+        const QSize menuSize = m_storefrontsMenu->sizeHint();
+        const QPoint buttonPos =
+            m_storefrontsButton->mapToGlobal(QPoint(0, m_storefrontsButton->height()));
+        QPoint pos = buttonPos;
+        const QScreen *screen = QGuiApplication::screenAt(buttonPos);
+        if (!screen)
+            screen = QGuiApplication::primaryScreen();
+        if (screen) {
+            const QRect avail = screen->availableGeometry();
+            const int rightAlignedX = pos.x() + m_storefrontsButton->width() - menuSize.width();
+            pos.setX(qBound(avail.left(), rightAlignedX,
+                            qMax(avail.left(), avail.right() - menuSize.width())));
+            pos.setY(qMin(pos.y(), qMax(avail.top(), avail.bottom() - menuSize.height())));
+        }
+        m_storefrontsMenu->popup(pos);
+    });
     layout->addWidget(m_storefrontsButton);
     rebuildStorefrontsMenu();
     return bar;
