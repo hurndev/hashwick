@@ -128,6 +128,8 @@ export interface Listing {
   formatSummary: string;
   fulfillment: FulfillmentInfo;
   featured?: boolean;
+  /** Catalog summary projection: full signed body must be fetched by ID before purchase/detail use. */
+  summaryOnly?: boolean;
   publishedAt: string;
   description: string;
   contents: string[];

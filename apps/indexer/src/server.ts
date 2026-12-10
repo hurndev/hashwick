@@ -845,6 +845,116 @@ export async function startIndexerServer(
   };
 
   /**
+   * Lean catalog projection (`GET /api/listings?summary=true`): keeps every
+   * field catalog/creator rendering needs plus the row-level live enrichment,
+   * and drops the heavy signed-body bulk (provable-sample proofs, the full
+   * artifacts manifest, preview sources, the full creator profile) that only
+   * the single-listing detail fetch (`GET /api/listings/:id`, always full)
+   * delivers. The default listing response is unchanged for desktop clients
+   * that verify ML-DSA signatures locally over the full signed body.
+   */
+  const SUMMARY_BODY_KEYS = [
+    'listingId',
+    'creatorId',
+    'creatorName',
+    'verifiedDomain',
+    'nostrNpub',
+    'nostrAttestation',
+    'creatorLinks',
+    'sellerKemPubkeyHex',
+    'tipAddress',
+    'payoutAddress',
+    'title',
+    'subtitle',
+    'description',
+    'category',
+    'formatSummary',
+    'contents',
+    'priceSats',
+    'pricing',
+    'allowPayWhatYouWant',
+    'isFreeRelease',
+    'fulfillment',
+    'masterKeyCommitment',
+    'archive',
+    'cover',
+    'publishedAt',
+  ] as const;
+  const SUMMARY_PROFILE_KEYS = [
+    'creatorId',
+    'creatorName',
+    'verifiedDomain',
+    'tipAddress',
+    'nostrNpub',
+    'nostrAttestation',
+    'creatorLinks',
+    'expectedReplyHours',
+    'manualRefundHours',
+  ] as const;
+
+  const pickKeys = (source: Record<string, unknown>, keys: readonly string[]) => {
+    const out: Record<string, unknown> = {};
+    for (const key of keys) {
+      if (source[key] !== undefined) out[key] = source[key];
+    }
+    return out;
+  };
+
+  const toSummaryRow = (row: ReturnType<typeof enrichListing>) => {
+    const body = row.signedListing.body as unknown as Record<string, unknown>;
+    const artifacts = Array.isArray(body.artifacts)
+      ? (body.artifacts as Array<Record<string, unknown>>)
+      : [];
+    const fileSizeBytes =
+      artifacts.length > 0
+        ? artifacts.reduce((sum, a) => sum + (Number(a.plaintextSizeBytes) || 0), 0)
+        : Number((body.archive as Record<string, unknown> | undefined)?.sizeBytes) || 0;
+    const profileBody = row.creatorProfile?.body as unknown as
+      | Record<string, unknown>
+      | undefined;
+    return {
+      listingId: row.listingId,
+      creatorId: row.creatorId,
+      revision: row.revision,
+      status: row.status,
+      approvalStatus: row.approvalStatus,
+      anchorTxId: row.anchorTxId,
+      initialAnchorTxId: row.initialAnchorTxId,
+      anchorBlockHash: row.anchorBlockHash,
+      anchorBlockHeight: row.anchorBlockHeight,
+      feePaidSats: row.feePaidSats,
+      listingSha256: row.listingSha256,
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+      sellerOnline: row.sellerOnline,
+      liveFulfillmentMode: row.liveFulfillmentMode,
+      pendingRequestsCount: row.pendingRequestsCount,
+      defectReportCount: row.defectReportCount,
+      randomSamplingStatus: row.randomSamplingStatus,
+      randomSampleRevealedCount: row.randomSampleRevealedCount,
+      autoHidden: row.autoHidden,
+      autoHideThresholdHours: row.autoHideThresholdHours,
+      summaryOnly: true,
+      artifactCount: artifacts.length,
+      fileSizeBytes,
+      creatorProfile: profileBody
+        ? { body: pickKeys(profileBody, SUMMARY_PROFILE_KEYS) }
+        : null,
+      signedListing: {
+        body: {
+          ...pickKeys(body, SUMMARY_BODY_KEYS),
+          fileSizeBytes,
+          previews: [],
+          provableSamples: [],
+          randomSampling: null,
+        },
+        creatorPublicKeyHex: '',
+        signatureHex: '',
+      },
+    };
+  };
+
+  /**
    * Tip/payout address validation is chain-aware: BCH CashAddr on BCH storefronts,
    * `kaspa:` / `kaspatest:` addresses with network binding on Kaspa storefronts.
    */
@@ -1992,8 +2102,10 @@ export async function startIndexerServer(
         const total = items.length;
         const effectiveLimit = limit ?? total;
         const pageItems = items.slice(offset, offset + effectiveLimit);
+        const summaryOnly =
+          url.searchParams.get('summary') === 'true' || url.searchParams.get('view') === 'summary';
         sendJson(res, 200, {
-          listings: pageItems,
+          listings: summaryOnly ? pageItems.map(toSummaryRow) : pageItems,
           total,
           limit: effectiveLimit,
           offset,

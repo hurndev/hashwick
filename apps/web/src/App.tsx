@@ -217,6 +217,8 @@ export const App: React.FC = () => {
   const [promptSellerIdentity, setPromptSellerIdentity] = useState(false);
   const [liveListings, setLiveListings] = useState<Listing[] | null>(null);
   const [directListing, setDirectListing] = useState<Listing | null>(null);
+  const [directListingLoading, setDirectListingLoading] = useState(false);
+  const [fullEditRow, setFullEditRow] = useState<RemoteSignedListingRow | null>(null);
   const [liveListingRows, setLiveListingRows] = useState<RemoteSignedListingRow[]>([]);
   const [sellerListingRows, setSellerListingRows] = useState<RemoteSignedListingRow[]>([]);
   const [liveRequests, setLiveRequests] = useState<LivePurchaseRequest[]>([]);
@@ -420,35 +422,62 @@ export const App: React.FC = () => {
     return buyerVault.swaps.find((s) => s.id === route.swapId) ?? null;
   }, [route, buyerVault.swaps]);
 
-  // Direct links to auto-hidden listings (which public `/api/listings` filters out) still open
-  // cleanly by fetching the single listing row by ID.
+  // The catalog carries lean summaries only; the detail route needs the full
+  // signed row (artifacts, sample proofs, previews), so fetch it by ID. This
+  // also covers direct links to auto-hidden listings (which public
+  // `/api/listings` filters out).
   const routeListingId = route.page === 'listing' ? route.listingId : null;
   useEffect(() => {
     if (!routeListingId) {
       setDirectListing(null);
+      setDirectListingLoading(false);
       return;
     }
-    if (liveListings?.some((item) => item.id === routeListingId)) {
+    const catalogEntry = liveListings?.find((item) => item.id === routeListingId);
+    if (catalogEntry && !catalogEntry.summaryOnly) {
       setDirectListing(null);
+      setDirectListingLoading(false);
       return;
     }
+    if (directListing?.id === routeListingId) return; // full row already fetched
     let active = true;
     // Drop a stale direct listing while the new ID loads.
     setDirectListing((previous) => (previous?.id === routeListingId ? previous : null));
+    setDirectListingLoading(true);
     void fetchListingByIdLive(routeListingId).then((row) => {
       if (!active) return;
       setDirectListing(row ? mapRemoteRowToListing(row, 0) : null);
+      setDirectListingLoading(false);
     });
     return () => {
       active = false;
     };
-  }, [routeListingId, liveListings]);
+  }, [routeListingId, liveListings, directListing]);
+
+  // Edit route needs the full signed row too (revision signing derives from it).
+  const routeEditId = route.page === 'edit-listing' ? route.listingId : null;
+  useEffect(() => {
+    if (!routeEditId) {
+      setFullEditRow(null);
+      return;
+    }
+    const merged = mergedSellerListingRows.find((r) => r.listingId === routeEditId);
+    if (merged && !merged.summaryOnly) return;
+    if (fullEditRow?.listingId === routeEditId) return;
+    let active = true;
+    void fetchListingByIdLive(routeEditId).then((row) => {
+      if (active) setFullEditRow(row);
+    });
+    return () => {
+      active = false;
+    };
+  }, [routeEditId, mergedSellerListingRows, fullEditRow]);
 
   const activeListing = useMemo(() => {
     if (route.page !== 'listing') return null;
-    const found = catalog.find((item) => item.id === route.listingId);
-    if (found) return found;
     if (directListing && directListing.id === route.listingId) return directListing;
+    const found = catalog.find((item) => item.id === route.listingId);
+    if (found && !found.summaryOnly) return found;
     if (activeResumeSwap) return buildFallbackListingFromSwap(activeResumeSwap);
     return null;
   }, [route, catalog, activeResumeSwap, directListing]);
@@ -767,7 +796,7 @@ export const App: React.FC = () => {
                 onOpenCreator={(creatorId) => navigate({ page: 'creator', creatorId })}
                 onBack={() => navigate({ page: 'catalog' })}
               />
-            ) : initialLoading ? (
+            ) : initialLoading || directListingLoading ? (
               <div className="py-20 flex flex-col items-center justify-center gap-3 text-sm text-[var(--hw-ink-muted)]">
                 <Loader2 className="h-6 w-6 animate-spin text-[var(--hw-accent)]" />
                 <span>Loading listing…</span>
@@ -863,9 +892,21 @@ export const App: React.FC = () => {
         )}
 
         {route.page === 'edit-listing' && (() => {
-          const editingRow =
+          const mergedRow =
             mergedSellerListingRows.find((r) => r.listingId === route.listingId) ?? null;
-          return editingRow ? (
+          const editingRow =
+            fullEditRow?.listingId === route.listingId
+              ? fullEditRow
+              : mergedRow && !mergedRow.summaryOnly
+                ? mergedRow
+                : null;
+          const editingNeedsFull = Boolean(mergedRow?.summaryOnly) && !editingRow;
+          return editingNeedsFull ? (
+            <div className="py-20 flex flex-col items-center justify-center gap-3 text-sm text-[var(--hw-ink-muted)]">
+              <Loader2 className="h-6 w-6 animate-spin text-[var(--hw-accent)]" />
+              <span>Loading listing…</span>
+            </div>
+          ) : editingRow ? (
             <PublishPage
               key={`edit:${editingRow.listingId}`}
               editingListing={editingRow}

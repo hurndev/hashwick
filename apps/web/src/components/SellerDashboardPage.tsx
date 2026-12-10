@@ -28,6 +28,7 @@ import {
 import {
   fetchCreatorDomainVerificationLive,
   fetchCreatorProfileLive,
+  fetchListingByIdLive,
   INDEXER_URL,
   publishCreatorProfileLive,
   toggleOutboundDaemonLive,
@@ -768,9 +769,19 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
     setErrorMessage(null);
     setStatusMessage(null);
     try {
+      // Revision signing derives the next body from the full signed listing;
+      // a catalog summary row must be replaced by the full row first.
+      let currentSignedListing = row.signedListing;
+      if (row.summaryOnly) {
+        const full = await fetchListingByIdLive(row.listingId);
+        if (!full) {
+          throw new Error('Could not load the full listing to archive it. Try refreshing.');
+        }
+        currentSignedListing = full.signedListing;
+      }
       const prepared = await prepareListingRevisionFromBrowserVault({
         vault,
-        current: row.signedListing as unknown as BrowserSignedListing,
+        current: currentSignedListing as unknown as BrowserSignedListing,
         status: 'delisted',
       });
       setStatusMessage(

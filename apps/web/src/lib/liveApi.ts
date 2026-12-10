@@ -261,6 +261,12 @@ export interface RemoteSignedListingRow {
   randomSampleRevealedCount?: number;
   /** Global creator profile; overrides stale per-listing profile fields when present. */
   creatorProfile?: RemoteSignedCreatorProfile | null;
+  /**
+   * True for lean catalog summaries (`GET /api/listings?summary=true`): the signed
+   * body is a projection without sample proofs/artifacts manifest, so anything
+   * needing the full signed listing must refetch by ID before use.
+   */
+  summaryOnly?: boolean;
   signedListing: {
     body: {
       listingId: string;
@@ -337,10 +343,68 @@ export interface RemoteSignedListingRow {
         piSampleHex: string;
       }>;
       randomSampling?: RandomSamplingInfo | null;
+      /** Precomputed total plaintext size; present on summary rows (no artifacts manifest). */
+      fileSizeBytes?: number;
       publishedAt: string;
     };
     creatorPublicKeyHex: string;
     signatureHex: string;
+  };
+}
+
+/**
+ * Wire shape of one `GET /api/listings?summary=true` row (see the indexer's
+ * `toSummaryRow`): catalog-rendering fields only — no sample proofs, no
+ * artifacts manifest, slim creator profile, empty signature placeholders.
+ */
+export interface SummaryListingRow {
+  listingId: string;
+  creatorId: string;
+  revision: number;
+  status: 'active' | 'delisted';
+  approvalStatus: 'pending' | 'approved' | 'rejected';
+  anchorTxId: string;
+  feePaidSats: number;
+  listingSha256: string;
+  updatedAt?: string;
+  createdAt?: string;
+  sellerOnline?: boolean;
+  liveFulfillmentMode?: 'instant' | 'next-block' | 'manual';
+  autoHidden?: boolean;
+  autoHideThresholdHours?: number | null;
+  pendingRequestsCount?: number;
+  defectReportCount?: number;
+  randomSamplingStatus?: 'none' | 'awaiting_block' | 'awaiting_reveal' | 'ready';
+  randomSampleRevealedCount?: number;
+  summaryOnly: true;
+  artifactCount?: number;
+  fileSizeBytes?: number;
+  creatorProfile?: { body: Record<string, unknown> } | null;
+  signedListing: {
+    body: Record<string, unknown> & { fileSizeBytes?: number };
+    creatorPublicKeyHex: string;
+    signatureHex: string;
+  };
+}
+
+/**
+ * Adapt a summary wire row into the `RemoteSignedListingRow` shape the rest
+ * of the app consumes (the mapper, dashboard, catalog all read the same
+ * fields), flagging it `summaryOnly` so full-body consumers refetch by ID.
+ */
+export function adaptSummaryRow(row: SummaryListingRow): RemoteSignedListingRow {
+  return {
+    ...(row as unknown as RemoteSignedListingRow),
+    summaryOnly: true,
+    signedListing: {
+      body: {
+        ...row.signedListing.body,
+        previews: [],
+        provableSamples: [],
+      } as unknown as RemoteSignedListingRow['signedListing']['body'],
+      creatorPublicKeyHex: row.signedListing.creatorPublicKeyHex ?? '',
+      signatureHex: row.signedListing.signatureHex ?? '',
+    },
   };
 }
 
@@ -598,9 +662,10 @@ export function mapRemoteRowToListing(row: RemoteSignedListingRow, index: number
     isFreeRelease: Boolean(b.isFreeRelease || b.priceSats === 0),
     pricing: b.pricing ?? null,
     fileSize: formatFileSize(
-      b.artifacts && b.artifacts.length > 0
-        ? b.artifacts.reduce((sum, item) => sum + item.plaintextSizeBytes, 0)
-        : b.archive.sizeBytes,
+      b.fileSizeBytes ??
+        (b.artifacts && b.artifacts.length > 0
+          ? b.artifacts.reduce((sum, item) => sum + item.plaintextSizeBytes, 0)
+          : b.archive.sizeBytes),
     ),
     formatSummary: b.formatSummary,
     fulfillment: {
@@ -614,6 +679,7 @@ export function mapRemoteRowToListing(row: RemoteSignedListingRow, index: number
       usesServer: mode !== 'manual',
     },
     featured: index === 0,
+    summaryOnly: Boolean(row.summaryOnly),
     publishedAt: b.publishedAt.slice(0, 10),
     description: b.description,
     contents: b.contents,
@@ -1466,15 +1532,42 @@ export type LiveListingsResult =
   | { ok: true; listings: RemoteSignedListingRow[] }
   | { ok: false; error: string };
 
+/**
+ * Catalog fetch over the lean summary projection, following the server's
+ * limit/offset pagination transparently (100 rows/page) so transport stays
+ * chunked as catalogs grow. Rows are adapted to the usual row shape with
+ * `summaryOnly: true`; the listing detail route refetches the full signed
+ * row by ID before rendering purchase/sample UI.
+ */
 export async function fetchLiveListings(): Promise<LiveListingsResult> {
+  const PAGE_SIZE = 100;
+  const MAX_PAGES = 50;
+  const adapted: RemoteSignedListingRow[] = [];
   try {
-    const res = await fetch(`${INDEXER_URL}/api/listings`, {
-      signal: AbortSignal.timeout(8_000),
-    });
-    if (!res.ok) return { ok: false, error: `Storefront returned ${res.status}` };
-    const json = (await res.json()) as { listings?: RemoteSignedListingRow[] };
-    return { ok: true, listings: json.listings ?? [] };
+    for (let page = 0; page < MAX_PAGES; page++) {
+      const offset = page * PAGE_SIZE;
+      const res = await fetch(
+        `${INDEXER_URL}/api/listings?summary=true&limit=${PAGE_SIZE}&offset=${offset}`,
+        { signal: AbortSignal.timeout(8_000) },
+      );
+      if (!res.ok) {
+        // A failure after page 1 keeps the rows already loaded (the next poll
+        // retries from scratch); failing the first page is a hard failure.
+        return page === 0
+          ? { ok: false, error: `Storefront returned ${res.status}` }
+          : { ok: true, listings: adapted };
+      }
+      const json = (await res.json()) as {
+        listings?: SummaryListingRow[];
+        hasMore?: boolean;
+      };
+      const rows = json.listings ?? [];
+      for (const row of rows) adapted.push(adaptSummaryRow(row));
+      if (!json.hasMore || rows.length === 0) break;
+    }
+    return { ok: true, listings: adapted };
   } catch (err) {
+    if (adapted.length > 0) return { ok: true, listings: adapted };
     const message =
       err instanceof DOMException && err.name === 'TimeoutError'
         ? 'Listing fetch timed out'
@@ -1509,14 +1602,14 @@ export async function fetchCreatorListingsLive(
 ): Promise<RemoteSignedListingRow[]> {
   try {
     const res = await fetch(
-      `${INDEXER_URL}/api/listings?creatorId=${encodeURIComponent(creatorId)}&includeAutoHidden=true`,
+      `${INDEXER_URL}/api/listings?creatorId=${encodeURIComponent(creatorId)}&includeAutoHidden=true&summary=true`,
       { signal: AbortSignal.timeout(8_000) },
     );
     if (!res.ok) return [];
     const json = (await res.json().catch(() => null)) as
-      | { listings?: RemoteSignedListingRow[] }
+      | { listings?: SummaryListingRow[] }
       | null;
-    return Array.isArray(json?.listings) ? json.listings : [];
+    return Array.isArray(json?.listings) ? json.listings.map(adaptSummaryRow) : [];
   } catch {
     return [];
   }
@@ -1527,12 +1620,12 @@ export async function fetchListingAvailabilityLive(
   listingId: string,
 ): Promise<{ sellerOnline: boolean; mode: 'instant' | 'next-block' | 'manual' } | null> {
   try {
-    const res = await fetch(`${INDEXER_URL}/api/listings`, {
+    const res = await fetch(`${INDEXER_URL}/api/listings/${encodeURIComponent(listingId)}`, {
       signal: AbortSignal.timeout(5_000),
     });
     if (!res.ok) return null;
-    const json = (await res.json()) as { listings: RemoteSignedListingRow[] };
-    const row = json.listings.find((entry) => entry.listingId === listingId);
+    const json = (await res.json()) as { listing?: RemoteSignedListingRow };
+    const row = json.listing;
     if (!row) return null;
     const declaredMode = row.signedListing.body.fulfillment.mode;
     return {

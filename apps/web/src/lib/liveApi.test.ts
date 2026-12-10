@@ -1,5 +1,49 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { fetchLiveListings, fetchLiveRequests, uploadBlobWithRetry } from './liveApi';
+import {
+  adaptSummaryRow,
+  fetchLiveListings,
+  fetchLiveRequests,
+  uploadBlobWithRetry,
+  type SummaryListingRow,
+} from './liveApi';
+
+function summaryRow(listingId: string): SummaryListingRow {
+  return {
+    listingId,
+    creatorId: 'hwk1test',
+    revision: 1,
+    status: 'active',
+    approvalStatus: 'approved',
+    anchorTxId: 'aa'.repeat(32),
+    feePaidSats: 2000,
+    listingSha256: 'bb'.repeat(32),
+    summaryOnly: true,
+    fileSizeBytes: 1234,
+    creatorProfile: null,
+    signedListing: {
+      body: {
+        listingId,
+        creatorId: 'hwk1test',
+        creatorName: 'Test Creator',
+        verifiedDomain: null,
+        title: `Listing ${listingId}`,
+        subtitle: 'sub',
+        description: 'desc',
+        category: 'Software',
+        formatSummary: 'ZIP',
+        contents: ['f.zip'],
+        priceSats: 1000,
+        fileSizeBytes: 1234,
+        archive: { sha256: 'cc'.repeat(32), sizeBytes: 1300, mirrors: [] },
+        masterKeyCommitment: 'dd'.repeat(32),
+        cover: null,
+        publishedAt: '2026-01-01T00:00:00.000Z',
+      },
+      creatorPublicKeyHex: '',
+      signatureHex: '',
+    },
+  };
+}
 
 function mockResponse(status: number, body: unknown, retryAfter?: string) {
   return {
@@ -101,16 +145,49 @@ describe('fetchLiveRequests', () => {
 });
 
 describe('fetchLiveListings', () => {
-  it('returns ok with the listing rows on success', async () => {
-    const listings = [{ listingId: 'l1' }, { listingId: 'l2' }];
+  it('returns ok with adapted summary rows on success', async () => {
+    const listings = [summaryRow('l1'), summaryRow('l2')];
     const fetchMock = vi
       .spyOn(globalThis, 'fetch')
-      .mockResolvedValueOnce(mockResponse(200, { listings }));
+      .mockResolvedValueOnce(mockResponse(200, { listings, hasMore: false }));
 
     const result = await fetchLiveListings();
 
-    expect(result).toEqual({ ok: true, listings });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.listings.map((r) => r.listingId)).toEqual(['l1', 'l2']);
+    expect(result.listings.every((r) => r.summaryOnly === true)).toBe(true);
+    expect(result.listings[0]!.signedListing.body.fileSizeBytes).toBe(1234);
+    expect(result.listings[0]!.signedListing.body.previews).toEqual([]);
+    expect(result.listings[0]!.signedListing.body.provableSamples).toEqual([]);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String(fetchMock.mock.calls[0]![0])).toContain('summary=true');
+  });
+
+  it('follows pagination until hasMore is false', async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        mockResponse(200, { listings: [summaryRow('l1')], hasMore: true, total: 2 }),
+      )
+      .mockResolvedValueOnce(
+        mockResponse(200, { listings: [summaryRow('l2')], hasMore: false, total: 2 }),
+      );
+
+    const result = await fetchLiveListings();
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.listings.map((r) => r.listingId)).toEqual(['l1', 'l2']);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(String(fetchMock.mock.calls[1]![0])).toContain('offset=100');
+  });
+
+  it('adaptSummaryRow flags summaryOnly and preserves profile/file size', () => {
+    const adapted = adaptSummaryRow(summaryRow('lx'));
+    expect(adapted.summaryOnly).toBe(true);
+    expect(adapted.signedListing.body.title).toBe('Listing lx');
+    expect(adapted.signedListing.signatureHex).toBe('');
   });
 
   it('returns an empty ok list when the response has no listings field', async () => {
