@@ -336,10 +336,19 @@ QWidget *scrollableInspector(QWidget *&container, QBoxLayout *&layout) {
 // (the next column resize snaps the pane back to the attached width).
 void attachTableToSplitter(QSplitter *splitter, QWidget *tableContainer, QTableView *view) {
     auto *header = view->horizontalHeader();
-    const auto update = [splitter, tableContainer, view, header](bool snapToTable) {
-        int total = 0;
-        for (int section = 0; section < header->count(); ++section)
-            total += header->sectionSize(section);
+    // The last column stretches to fill whatever pane width it is given, so the
+    // table's right edge stays attached to the inspector's left edge even when the
+    // pane is dragged wider than the columns' natural total. The pane minimum below
+    // therefore counts the last column at its natural (unstretched) width only.
+    header->setStretchLastSection(true);
+    const int lastIndex = header->count() - 1;
+    const int lastNatural = lastIndex >= 0 ? header->sectionSize(lastIndex) : 0;
+    const auto update = [splitter, tableContainer, view, header, lastIndex, lastNatural](bool snapToTable) {
+        int total = lastNatural;
+        for (int section = 0; section < header->count(); ++section) {
+            if (section != lastIndex)
+                total += header->sectionSize(section);
+        }
         const QScrollBar *vbar = view->verticalScrollBar();
         const int allowance =
             2 * view->frameWidth() + 6 + (vbar && vbar->isVisible() ? vbar->width() : 0);
@@ -350,8 +359,13 @@ void attachTableToSplitter(QSplitter *splitter, QWidget *tableContainer, QTableV
             splitter->setSizes({target, inspector});
         }
     };
+    // Resizing a non-last column re-attaches the pane to the new total. The last
+    // column is stretch-driven, so its own resize events do not move the pane.
     QObject::connect(header, &QHeaderView::sectionResized, view,
-                     [update](int, int, int) { update(true); });
+                     [update, lastIndex](int logicalIndex, int, int) {
+                         if (logicalIndex != lastIndex)
+                             update(true);
+                     });
     // The vertical scrollbar appearing/disappearing changes the viewport width;
     // model changes only refresh the minimum, never undo a manual pane size.
     if (auto *model = view->model()) {
