@@ -1,0 +1,38 @@
+<!doctype html><html><head><meta charset=utf-8></head><body><div>
+<h2 style="margin:0 0 4px;font-size:17px">hashwick.org — wire bytes before vs after Phase 1</h2>
+<p style="margin:0 0 10px;color:var(--muted);font-size:12.5px">Raw HTTP measurement (scripts/perf-measure.mjs). Before = live production baseline; after = local build of the Phase 1 code. The listings “after” bar recompresses the identical live payload at the server’s brotli setting; unchanged polls now answer 304 with no body.</p>
+<svg viewBox="0 0 690 430" width="100%" role="img">
+<rect x="0" y="2" width="16" height="11" fill="var(--chart-1)"/><text x="22" y="12" fill="var(--foreground)" font-size="12">Before (live prod)</text>
+<rect x="190" y="2" width="16" height="11" fill="var(--chart-2)"/><text x="212" y="12" fill="var(--foreground)" font-size="12">After Phase 1</text>
+<text x="0" y="34" fill="var(--foreground)" font-size="13" font-weight="600">JS bundle (single chunk)</text>
+<rect x="0" y="40" height="12" width="159.7" rx="3" fill="var(--chart-1)"/>
+<text x="167.7" y="50" fill="var(--foreground)" font-size="12">2.18 MB</text>
+<rect x="0" y="56" height="12" width="49.5" rx="3" fill="var(--chart-2)"/>
+<text x="57.5" y="66" fill="var(--foreground)" font-size="12">675 KB · 3.2× smaller</text>
+<text x="0" y="98" fill="var(--foreground)" font-size="13" font-weight="600">CSS</text>
+<rect x="0" y="104" height="12" width="6.5" rx="3" fill="var(--chart-1)"/>
+<text x="14.5" y="114" fill="var(--foreground)" font-size="12">89 KB</text>
+<rect x="0" y="120" height="12" width="2.0" rx="3" fill="var(--chart-2)"/>
+<text x="10.0" y="130" fill="var(--foreground)" font-size="12">16 KB · 5.4× smaller</text>
+<text x="0" y="162" fill="var(--foreground)" font-size="13" font-weight="600">Crypto WASM</text>
+<rect x="0" y="168" height="12" width="58.6" rx="3" fill="var(--chart-1)"/>
+<text x="66.6" y="178" fill="var(--foreground)" font-size="12">798 KB</text>
+<rect x="0" y="184" height="12" width="12.1" rx="3" fill="var(--chart-2)"/>
+<text x="20.1" y="194" fill="var(--foreground)" font-size="12">165 KB · 4.8× smaller</text>
+<text x="0" y="226" fill="var(--foreground)" font-size="13" font-weight="600">/api/listings — first load (5 listings)</text>
+<rect x="0" y="232" height="12" width="175.1" rx="3" fill="var(--chart-1)"/>
+<text x="183.1" y="242" fill="var(--foreground)" font-size="12">2.39 MB</text>
+<rect x="0" y="248" height="12" width="79.7" rx="3" fill="var(--chart-2)"/>
+<text x="87.7" y="258" fill="var(--foreground)" font-size="12">1.09 MB · 2.2× smaller</text>
+<text x="0" y="290" fill="var(--foreground)" font-size="13" font-weight="600">/api/listings — unchanged 20s poll</text>
+<rect x="0" y="296" height="12" width="175.1" rx="3" fill="var(--chart-1)"/>
+<text x="183.1" y="306" fill="var(--foreground)" font-size="12">2.39 MB</text>
+<rect x="0" y="312" height="12" width="2.0" rx="3" fill="var(--chart-2)"/>
+<text x="10.0" y="322" fill="var(--foreground)" font-size="12">0 B · 304 → 0 B</text>
+<text x="0" y="354" fill="var(--foreground)" font-size="13" font-weight="600">Cold load total</text>
+<rect x="0" y="360" height="12" width="400.0" rx="3" fill="var(--chart-1)"/>
+<text x="408.0" y="370" fill="var(--foreground)" font-size="12">5.45 MB</text>
+<rect x="0" y="376" height="12" width="142.7" rx="3" fill="var(--chart-2)"/>
+<text x="150.7" y="386" fill="var(--foreground)" font-size="12">1.95 MB · 2.8× smaller</text>
+</svg>
+</div></body></html>

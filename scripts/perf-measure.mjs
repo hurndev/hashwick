@@ -141,14 +141,19 @@ for (const p of assetPaths) {
   targets.push(await measureTarget(`${label}:${p.split('/').pop()}`, `${base}${p}`));
 }
 
-// WASM module referenced by the bundle (hashed after Phase 1, plain before).
+// WASM module referenced by the bundle (hashed under /assets/ after Phase 1,
+// plain /hashwick.wasm before). Prefer the /assets/ URL when both appear
+// (the bundle also contains the bare filename in error strings).
 let wasmPath = '/hashwick.wasm';
 for (const t of targets) {
-  const m = t.body?.toString('utf8').match(/\/hashwick[-\w.]*\.wasm/);
-  if (m) {
-    wasmPath = m[0];
+  const text = t.body?.toString('utf8') ?? '';
+  const matches = [...text.matchAll(/(\/[\w./-]*hashwick[-\w.]*\.wasm)/g)].map((m) => m[1]);
+  const hashed = matches.find((m) => m.includes('/assets/'));
+  if (hashed) {
+    wasmPath = hashed;
     break;
   }
+  if (matches.length) wasmPath = matches[0];
 }
 targets.push(await measureTarget(`wasm:${wasmPath.split('/').pop()}`, `${base}${wasmPath}`));
 
