@@ -1,0 +1,23 @@
+<!doctype html><html><head><meta charset=utf-8></head><body><div>
+<h2 style="margin:0 0 4px;font-size:17px">hashwick.org — Phase 3: conservative code splitting + self-hosted fonts</h2>
+<p style="margin:0 0 10px;color:var(--muted);font-size:12.5px">Initial-load wire bytes (scripts/perf-measure.mjs, local Phase 3 build vs live baseline). Publish/Seller/Moderation/HowItWorks chunks (incl. pdf-lib and KaTeX) now load on demand instead of on landing; fonts serve from our own origin. Remaining initial JS is mostly react-dom, the libauth-backed wasmCrypto chunk, and wallet connectors — deliberately left eager in this conservative pass.</p>
+<svg viewBox="0 0 690 220" width="100%" role="img">
+<rect x="0" y="2" width="16" height="11" fill="var(--chart-1)"/><text x="22" y="12" fill="var(--foreground)" font-size="12">Before (live prod)</text>
+<rect x="200" y="2" width="16" height="11" fill="var(--chart-3)"/><text x="222" y="12" fill="var(--foreground)" font-size="12">After Phases 1+2</text>
+<rect x="400" y="2" width="16" height="11" fill="var(--chart-2)"/><text x="422" y="12" fill="var(--foreground)" font-size="12">After Phase 3 (code split)</text>
+<text x="0" y="38" fill="var(--foreground)" font-size="13" font-weight="600">Initial JS (brotli wire)</text>
+<rect x="0" y="44" height="12" width="159.7" rx="3" fill="var(--chart-1)"/>
+<text x="167.7" y="54" fill="var(--foreground)" font-size="12">2.18 MB</text>
+<rect x="0" y="60" height="12" width="49.6" rx="3" fill="var(--chart-3)"/>
+<text x="57.6" y="70" fill="var(--foreground)" font-size="12">676 KB</text>
+<rect x="0" y="76" height="12" width="27.8" rx="3" fill="var(--chart-2)"/>
+<text x="35.8" y="86" fill="var(--foreground)" font-size="12">379 KB · 5.7× smaller vs before</text>
+<text x="0" y="116" fill="var(--foreground)" font-size="13" font-weight="600">Cold first load, total wire</text>
+<rect x="0" y="122" height="12" width="400.0" rx="3" fill="var(--chart-1)"/>
+<text x="408.0" y="132" fill="var(--foreground)" font-size="12">5.45 MB</text>
+<rect x="0" y="138" height="12" width="63.4" rx="3" fill="var(--chart-3)"/>
+<text x="71.4" y="148" fill="var(--foreground)" font-size="12">865 KB</text>
+<rect x="0" y="154" height="12" width="41.2" rx="3" fill="var(--chart-2)"/>
+<text x="49.2" y="164" fill="var(--foreground)" font-size="12">561 KB · 9.7× smaller vs before</text>
+</svg>
+</div></body></html>

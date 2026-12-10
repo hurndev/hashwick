@@ -81,6 +81,38 @@ design: opening the largest listing now costs one 573 KB brotli detail
 fetch — once per open, instead of embedded in every visitor's catalog
 poll. Unchanged polls remain 304/0 B.
 
+## Phase 3 — conservative code splitting + self-hosted fonts (2026-12-10)
+
+`docs/perf/phase3-local.json`, chart in `docs/perf/phase3-chart.html`.
+
+| Target | Before | After Phases 1+2 | After Phase 3 |
+|---|---|---|---|
+| Initial JS (brotli) | 2,178,097 B (identity) | 675,644 B | **379,195 B** |
+| Cold first load total | 5,454,051 B | 865,048 B | **561,273 B** (≈9.7× vs live) |
+
+PublishPage, SellerDashboardPage, ModerationPage, and HowItWorksPage are
+lazy route chunks (pdf-lib and KaTeX ride along in theirs); React is isolated
+in a stable `vendor-react` chunk. Chunk-load failures (stale shell after a
+deploy) reload once automatically, then show an error boundary with retry.
+Sell navigation prefetches on hover/focus. Light vault-storage/canonical
+helpers were extracted from `sellerVault.ts` into `sellerVaultStorage.ts`
+(re-exported from the original module) so eager pages no longer preload the
+random-sampling/pdf-lib graph; `RandomSamplesPanel` lazy-loads in
+ListingAbout and download reassembly dynamic-imports its slicer.
+
+Fonts are self-hosted: latin + latin-ext woff2 subsets of JetBrains Mono,
+Space Grotesk, and Unbounded (`src/fonts.css`, `src/assets/fonts/`),
+hashed into `/assets/` for immutable caching. No more Google Fonts request
+(no render-blocking third-party CSS, no IP/UA leak to Google). Trade-off:
+scripts outside latin/latin-ext in user-generated titles fall back to system
+fonts; font updates are now manual re-downloads.
+
+Deliberately not split in this conservative pass: the wasmCrypto chunk
+(libauth, ~149 KB brotli) and walletConnector chunk (~38 KB) remain initial
+because ListingPage purchase flows and session restore use them eagerly.
+Those, plus ListingPage itself, are the remaining levers toward the ≤150 KB
+initial-JS budget (current: 379 KB).
+
 ## Remaining phases (the rest of the 10×)
 
 - **Phase 3 — code splitting**: `React.lazy` per route; initial JS target
