@@ -500,7 +500,7 @@ QPixmap composeBandedImage(int imageWidth, int imageHeight, const QString &group
         painter.setRenderHint(QPainter::SmoothPixmapTransform);
         for (double x = gapRect.left() - offsetPx - markH; x < gapRect.right(); x += markH + 16) {
             const QRectF dest(x, gapRect.center().y() - markH / 2.0, markH, markH);
-            painter.drawPixmap(dest, mark);
+            painter.drawPixmap(dest, mark, QRectF(0, 0, mark.width(), mark.height()));
         }
         painter.restore();
     }
