@@ -41,6 +41,26 @@ sudo pacman -S base-devel qt6-base qt6-svg cmake ninja pkgconf
 sudo apt install build-essential cmake ninja-build pkg-config qt6-base-dev libqt6svg6-dev
 ```
 
+## Faster builds
+
+First builds compile the whole Rust dependency tree plus CXX-Qt's generated
+C++ glue, which is slow on small machines. Things that help, roughly in order:
+
+- **Skip debuginfo for dependencies** (already set in `Cargo.toml`:
+  `[profile.dev] debug = 0`, re-enabled only for this crate).
+- **Use a faster linker** — install `mold` (Void: `xbps-install mold`) and set
+  `RUSTFLAGS="-C link-arg=-fuse-ld=mold"`. Debug binaries are huge; linking is
+  a major share of wall time with GNU ld.
+- **Cache compilations with sccache** (`xbps-install sccache`,
+  `RUSTC_WRAPPER=sccache`) so clean rebuilds and profile switches reuse
+  dependency artifacts.
+- **Parallelize CMake** (the CXX-Qt C++ side) with
+  `CMAKE_BUILD_PARALLEL_LEVEL=$(nproc)`.
+- Use `cargo check` while iterating on Rust-only changes — it skips codegen
+  and linking entirely.
+- The dev profile keeps `debug = 2` for this crate only; if backtraces don't
+  matter during iteration, drop that override too.
+
 ## Troubleshooting
 
 - **"Could not find Qt installation"** — the Qt6 CMake config files are not
