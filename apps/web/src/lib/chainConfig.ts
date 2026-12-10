@@ -14,6 +14,16 @@ function initialChain(): HashwickChain {
   return env.VITE_HASHWICK_CHAIN === 'kaspa' ? 'kaspa' : 'bch';
 }
 
+/**
+ * True for Kaspa storefront deployments (the kas.hashwick.org build). The chain
+ * switcher dropdown is only rendered there; the BCH deployment shows no chain
+ * control in the top bar at all. Based on the build-time chain, not the
+ * runtime-synced active chain.
+ */
+export function isKaspaDeployment(): boolean {
+  return initialChain() === 'kaspa';
+}
+
 function defaultNetworkFor(chain: HashwickChain): HashwickNetwork {
   if (chain === 'kaspa') return 'testnet-10';
   return 'chipnet';

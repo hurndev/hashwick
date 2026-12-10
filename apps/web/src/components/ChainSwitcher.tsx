@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, ExternalLink, RefreshCw } from 'lucide-react';
 import {
   getChainStorefrontUrl,
+  isKaspaDeployment,
   type HashwickChain,
   type HashwickNetwork,
 } from '../lib/chainConfig';
@@ -97,6 +98,12 @@ export const ChainSwitcher: React.FC<ChainSwitcherProps> = ({
       document.removeEventListener('keydown', onKeyDown);
     };
   }, [open]);
+
+  // The blockchain dropdown only exists on the Kaspa deployment; the BCH
+  // deployment (hashwick.org) renders no chain control in the top bar.
+  if (!isKaspaDeployment()) {
+    return null;
+  }
 
   const bchUrl = getChainStorefrontUrl('bch');
   const kaspaUrl = getChainStorefrontUrl('kaspa');
