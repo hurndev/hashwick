@@ -543,13 +543,84 @@ export function domainTxtRecordValue(creatorId: string): string {
   return `hashwick-verify=${creatorId}`;
 }
 
-/** Upload an unencrypted public media blob (cover art / free preview) to the storefront. */
+/** Cover images are display-only (catalog thumbnails, ~800px featured), so cap them
+ *  well under 1 MiB: downscale to at most 1600px and re-encode as JPEG, stepping
+ *  quality/size down until under the cap. Returns the original bytes untouched when
+ *  compression is unsupported, not applicable (GIF/SVG), or not smaller. */
+export const COVER_MAX_BYTES = 1024 * 1024;
+
+async function compressCoverImage(
+  bytes: Uint8Array,
+  mimeType: string,
+): Promise<{ bytes: Uint8Array; mimeType: string }> {
+  const original = { bytes, mimeType };
+  if (
+    !mimeType.startsWith('image/') ||
+    mimeType === 'image/gif' ||
+    mimeType === 'image/svg+xml' ||
+    typeof document === 'undefined' ||
+    typeof createImageBitmap !== 'function'
+  ) {
+    return original;
+  }
+  let bitmap: ImageBitmap | null = null;
+  try {
+    const part = new Uint8Array(bytes.byteLength);
+    part.set(bytes);
+    bitmap = await createImageBitmap(new Blob([part], { type: mimeType }));
+    const attempts: Array<{ dimension: number; quality: number }> = [
+      { dimension: 1600, quality: 0.82 },
+      { dimension: 1600, quality: 0.72 },
+      { dimension: 1200, quality: 0.75 },
+      { dimension: 1024, quality: 0.7 },
+      { dimension: 800, quality: 0.65 },
+    ];
+    let best: { bytes: Uint8Array; size: number } | null = null;
+    for (const { dimension, quality } of attempts) {
+      const scale = Math.min(1, dimension / Math.max(bitmap.width, bitmap.height));
+      const width = Math.max(1, Math.round(bitmap.width * scale));
+      const height = Math.max(1, Math.round(bitmap.height * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return original;
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, width, height);
+      ctx.drawImage(bitmap, 0, 0, width, height);
+      const blob = await new Promise<Blob | null>((resolve) =>
+        canvas.toBlob(resolve, 'image/jpeg', quality),
+      );
+      if (!blob) return original;
+      if (!best || blob.size < best.size) {
+        best = { bytes: new Uint8Array(await blob.arrayBuffer()), size: blob.size };
+      }
+      if (blob.size <= COVER_MAX_BYTES) break;
+    }
+    if (best && best.size < bytes.byteLength) {
+      return { bytes: best.bytes, mimeType: 'image/jpeg' };
+    }
+    return original;
+  } catch {
+    return original;
+  } finally {
+    bitmap?.close?.();
+  }
+}
+
+/**
+ * Upload an unencrypted public media blob (cover art / free preview) to the storefront.
+ * With `{ compress: true }` (covers only — previews must stay pixel-exact for
+ * reassembly), still images are downscaled/re-encoded to land well under 1 MiB.
+ */
 export async function uploadPublicMediaBlob(
   bytes: Uint8Array,
   mimeType: string,
+  options?: { compress?: boolean },
 ): Promise<BrowserContentSource> {
-  const upload = new Uint8Array(bytes.byteLength);
-  upload.set(bytes);
+  const prepared = options?.compress ? await compressCoverImage(bytes, mimeType) : { bytes, mimeType };
+  const upload = new Uint8Array(prepared.bytes.byteLength);
+  upload.set(prepared.bytes);
   const res = await fetch(`${INDEXER_URL}/api/blobs`, {
     method: 'POST',
     headers: { 'content-type': 'application/octet-stream' },
@@ -563,7 +634,7 @@ export async function uploadPublicMediaBlob(
   return {
     sha256: stored.sha256,
     sizeBytes: stored.sizeBytes,
-    mimeType,
+    mimeType: prepared.mimeType,
     mirrors: [`${INDEXER_URL}/blobs/${stored.sha256}`],
   };
 }
@@ -1456,7 +1527,7 @@ export async function prepareListingFromBrowserVault(params: {
   }
 
   const coverSource = params.cover
-    ? await uploadPublicMediaBlob(params.cover.bytes, params.cover.mimeType)
+    ? await uploadPublicMediaBlob(params.cover.bytes, params.cover.mimeType, { compress: true })
     : null;
   const previewSources: BrowserFreePreview[] = [];
   for (const preview of params.previews ?? []) {
@@ -1610,7 +1681,9 @@ export async function prepareListingRevisionFromBrowserVault(params: {
   const nextCover =
     params.updates?.cover !== undefined
       ? params.updates.cover
-        ? await uploadPublicMediaBlob(params.updates.cover.bytes, params.updates.cover.mimeType)
+        ? await uploadPublicMediaBlob(params.updates.cover.bytes, params.updates.cover.mimeType, {
+            compress: true,
+          })
         : null
       : (current.cover ?? null);
   const nextBody: BrowserListingBody = {

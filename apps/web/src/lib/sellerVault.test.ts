@@ -11,6 +11,7 @@ import {
   resolveListingMasterKeyHex,
   restoreSellerVaultFromPhrase,
   sha256HexBrowser,
+  uploadPublicMediaBlob,
   type BrowserListingBody,
   type BrowserSignedListing,
   type SellerCatalogEntry,
@@ -457,6 +458,30 @@ describe('prepareListingRevisionFromBrowserVault cover handling', () => {
       expect(prepared.signedListing.body.cover?.mirrors[0]).toContain(
         '/blobs/' + 'bb'.repeat(32),
       );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('uploads cover bytes untouched when image compression is unavailable', async () => {
+    let uploaded: Uint8Array | null = null;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_input: unknown, init?: { body?: unknown }) => {
+        uploaded = new Uint8Array(init?.body as Uint8Array);
+        return {
+          ok: true,
+          json: async () => ({ sha256: 'dd'.repeat(32), sizeBytes: uploaded?.byteLength ?? 0 }),
+        };
+      }),
+    );
+    try {
+      const source = await uploadPublicMediaBlob(new Uint8Array([9, 9, 9, 9]), 'image/png', {
+        compress: true,
+      });
+      expect(source.mimeType).toBe('image/png');
+      expect(source.sha256).toBe('dd'.repeat(32));
+      expect(uploaded).toEqual(new Uint8Array([9, 9, 9, 9]));
     } finally {
       vi.unstubAllGlobals();
     }
