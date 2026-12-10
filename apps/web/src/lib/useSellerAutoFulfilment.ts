@@ -43,6 +43,8 @@ export interface SellerFulfilmentEntry {
   listingId: string;
   action: SellerFulfilmentAction;
   phase: SellerFulfilmentPhase;
+  /** Optional short error name shown above `message` (e.g. "Missing payout address"). */
+  title?: string;
   message: string;
   attempts: number;
   updatedAt: number;
@@ -61,6 +63,7 @@ interface PendingAction {
 interface BlockedAction {
   request: LivePurchaseRequest;
   action: SellerFulfilmentAction;
+  title?: string;
   message: string;
 }
 
@@ -216,6 +219,7 @@ export function useSellerAutoFulfilment({
             blocked.push({
               request,
               action: 'claim-escrow',
+              title: 'Missing payout address',
               message:
                 `Add a ${ticker === 'KAS' ? 'Kaspa' : 'BCH'} payout xpub or address in Settings & Backup so funded escrows can be claimed automatically.`,
             });
@@ -262,6 +266,7 @@ export function useSellerAutoFulfilment({
         listingId: item.request.listingId,
         action: item.action,
         phase: 'blocked',
+        title: item.title,
         message: item.message,
         attempts: 0,
         updatedAt: Date.now(),

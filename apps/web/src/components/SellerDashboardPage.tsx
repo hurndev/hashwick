@@ -344,6 +344,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
       key: string;
       action: SellerFulfilmentEntry['action'];
       listingId: string;
+      title?: string;
       message: string;
       entries: SellerFulfilmentEntry[];
     }>();
@@ -357,6 +358,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
           key: groupKey,
           action: entry.action,
           listingId: entry.listingId,
+          title: entry.title,
           message: entry.message,
           entries: [entry],
         });
@@ -899,6 +901,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
         <SellerSalesSummary aggregate={salesAggregate} ticker={ticker} loading={salesLoading} />
       )}
 
+      <div id="seller-vault-card" className="scroll-mt-24">
       <SellerVaultCard
         browserVault={browserVault}
         highlightIdentitySetup={identityPromptActive}
@@ -955,6 +958,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
         }}
         onImportLegacyJson={(file) => void handleImportLegacyJson(file)}
       />
+      </div>
 
       {/* Outbound Lightweight Auto-Server Control Card */}
       {walletStatus && (
@@ -1124,6 +1128,37 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
             )}
           </p>
 
+          {browserVault &&
+            !walletStatus?.outboundDaemonRunning &&
+            !hasSellerPayoutConfigured(browserVault) &&
+            !payoutDraft.trim() && (
+              <div className="rounded-xl border border-[var(--hw-warning)]/30 bg-[var(--hw-warning-soft)] px-3.5 py-3 flex items-start gap-2.5">
+                <AlertTriangle className="h-4 w-4 text-[var(--hw-warning)] shrink-0 mt-0.5" />
+                <div className="min-w-0 space-y-1">
+                  <div className="text-sm font-bold text-[var(--hw-warning)]">
+                    Missing payout address
+                  </div>
+                  <p className="text-sm text-[var(--hw-ink-muted)] leading-relaxed">
+                    Add a {ticker} payout xpub or address in Settings &amp; Backup so funded
+                    escrows can be claimed automatically. Restoring your identity in a new
+                    browser does not carry payout settings over — enter it once here and it
+                    stays on this device.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      document
+                        .getElementById('seller-vault-card')
+                        ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                    }
+                    className="inline-flex items-center rounded-lg px-2.5 py-1.5 text-sm font-semibold bg-[var(--hw-warning)] text-white hover:opacity-90 cursor-pointer"
+                  >
+                    Add payout address
+                  </button>
+                </div>
+              </div>
+            )}
+
           {autoFulfilment.working.map((entry) => (
             <div
               key={entry.key}
@@ -1160,7 +1195,8 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                     <AlertTriangle className="h-3.5 w-3.5 text-[var(--hw-warning)] shrink-0 mt-0.5" />
                     <div className="min-w-0 space-y-0.5">
                       <div className="text-sm font-semibold text-[var(--hw-warning)]">
-                        {group.action === 'seal-offer' ? 'Offer not sealed' : 'Escrow not claimed'}{' '}
+                        {group.title ??
+                          (group.action === 'seal-offer' ? 'Offer not sealed' : 'Escrow not claimed')}{' '}
                         · <span className="font-mono-code">{group.listingId}</span>
                         {group.entries.length > 1 && (
                           <span className="ml-2 rounded-full bg-[var(--hw-warning-soft)] px-2 py-0.5 font-mono-code text-sm">
