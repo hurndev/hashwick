@@ -4,6 +4,7 @@ import React, {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ComponentType,
   type ReactNode,
@@ -413,9 +414,25 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
 
-  const refreshLiveState = useCallback(async (showActivity = true) => {
-    if (showActivity) setRefreshing(true);
-    try {
+  // Single-flight: overlapping polls (slow network vs the 20s timer, or a
+  // manual refresh during a scheduled one) must not race each other and let
+  // an older response overwrite newer state.
+  const refreshInFlightRef = useRef<Promise<void> | null>(null);
+  // Row->Listing mapping memo: polled fetch wrappers return the previous
+  // array by reference when wire text is unchanged, so the (comparatively
+  // expensive) remap only reruns when rows or the USD rate actually change.
+  const mappedListingsCacheRef = useRef<{
+    rows: RemoteSignedListingRow[];
+    mapped: Listing[];
+    usdPerCoin: number | undefined;
+  } | null>(null);
+
+  const refreshLiveState = useCallback(
+    (showActivity = true): Promise<void> => {
+      if (refreshInFlightRef.current) return refreshInFlightRef.current;
+      const run = (async () => {
+        if (showActivity) setRefreshing(true);
+        try {
       const sellerVault = loadSellerVault();
       const [status, chain, info, listingsResult, requestsResult, , sellerRows] = await Promise.all([
         fetchLiveWalletStatus(),
@@ -426,30 +443,34 @@ export const App: React.FC = () => {
         fetchFiatRatesLive(),
         sellerVault ? fetchBrowserSellerListingsLazy(sellerVault).catch(() => null) : Promise.resolve(null),
       ]);
-      setWalletStatus((current) =>
-        JSON.stringify(current) === JSON.stringify(status) ? current : status,
-      );
-      setChainStatus((current) =>
-        JSON.stringify(current) === JSON.stringify(chain) ? current : chain,
-      );
-      setIndexerInfo((current) =>
-        JSON.stringify(current) === JSON.stringify(info) ? current : info,
-      );
+      // Fetch wrappers return previous references when wire text is unchanged,
+      // so reference equality replaces the old JSON.stringify deep compares.
+      setWalletStatus((current) => (current === status ? current : status));
+      setChainStatus((current) => (current === chain ? current : chain));
+      setIndexerInfo((current) => (current === info ? current : info));
       if (listingsResult.ok) {
         setListingsStale(false);
         setListingsLoaded(true);
         setListingsError(null);
-        const nextListings = listingsResult.listings.map((row, index) =>
-          mapRemoteRowToListing(row, index),
-        );
+        const usdPerCoin = getCachedUsdPerCoin(chain?.chain ?? getActiveChain());
+        const mappedCache = mappedListingsCacheRef.current;
+        const nextListings =
+          mappedCache &&
+          mappedCache.rows === listingsResult.listings &&
+          mappedCache.usdPerCoin === usdPerCoin
+            ? mappedCache.mapped
+            : listingsResult.listings.map((row, index) => mapRemoteRowToListing(row, index));
+        if (!mappedCache || mappedCache.rows !== listingsResult.listings || mappedCache.usdPerCoin !== usdPerCoin) {
+          mappedListingsCacheRef.current = {
+            rows: listingsResult.listings,
+            mapped: nextListings,
+            usdPerCoin,
+          };
+        }
         setLiveListingRows((current) =>
-          JSON.stringify(current) === JSON.stringify(listingsResult.listings)
-            ? current
-            : listingsResult.listings,
+          current === listingsResult.listings ? current : listingsResult.listings,
         );
-        setLiveListings((current) =>
-          JSON.stringify(current) === JSON.stringify(nextListings) ? current : nextListings,
-        );
+        setLiveListings((current) => (current === nextListings ? current : nextListings));
       } else {
         // A failed listing fetch must never look like "no listings": keep the last known catalog
         // and flag it, so a transient outage cannot masquerade as an empty storefront.
@@ -459,9 +480,7 @@ export const App: React.FC = () => {
       if (!sellerVault) {
         setSellerListingRows((current) => (current.length === 0 ? current : []));
       } else if (sellerRows) {
-        setSellerListingRows((current) =>
-          JSON.stringify(current) === JSON.stringify(sellerRows) ? current : sellerRows,
-        );
+        setSellerListingRows((current) => (current === sellerRows ? current : sellerRows));
       }
       // A failed request-list fetch must never look like "no requests": keep the last known
       // data and flag it, so a transient outage cannot masquerade as zero sales.
@@ -469,9 +488,7 @@ export const App: React.FC = () => {
         setRequestsStale(false);
         setRequestsLoaded(true);
         setLiveRequests((current) =>
-          JSON.stringify(current) === JSON.stringify(requestsResult.requests)
-            ? current
-            : requestsResult.requests,
+          current === requestsResult.requests ? current : requestsResult.requests,
         );
       } else {
         setRequestsStale(true);
@@ -485,11 +502,19 @@ export const App: React.FC = () => {
         current ?? (err instanceof Error ? err.message : String(err)),
       );
       setLiveError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setInitialLoading(false);
-      if (showActivity) setRefreshing(false);
-    }
-  }, []);
+        } finally {
+          setInitialLoading(false);
+          if (showActivity) setRefreshing(false);
+        }
+      })();
+      refreshInFlightRef.current = run;
+      void run.finally(() => {
+        if (refreshInFlightRef.current === run) refreshInFlightRef.current = null;
+      });
+      return run;
+    },
+    [],
+  );
 
   useEffect(() => {
     void refreshLiveState();

@@ -835,56 +835,81 @@ export async function publishCreatorProfileLive(
   return data.profile;
 }
 
-export async function fetchLiveWalletStatus(): Promise<LiveWalletStatus | null> {
-  // Public deployments have no wallet bridge; never poll the web origin for one.
-  if (!WALLET_BRIDGE_URL) return null;
+/**
+ * Raw-text memoization for polled GET endpoints: when the wire text is
+ * unchanged, the previously parsed object is returned by reference so
+ * callers can skip state updates with a cheap `===` check instead of
+ * serializing both payloads for comparison. Errors/non-2xx evict the entry.
+ */
+const polledTextCache = new Map<string, { text: string; data: unknown }>();
+
+/** Test hook: forget all memoized polled responses. */
+export function resetPolledFetchCacheForTests(): void {
+  polledTextCache.clear();
+}
+
+async function fetchPolledJson<T>(
+  key: string,
+  url: string,
+  timeoutMs: number,
+): Promise<T | null> {
   try {
-    const res = await fetch(`${WALLET_BRIDGE_URL}/api/wallet/status`, {
-      signal: AbortSignal.timeout(10_000),
-    });
-    if (!res.ok) return null;
-    return (await res.json()) as LiveWalletStatus;
+    const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+    if (!res.ok) {
+      polledTextCache.delete(key);
+      return null;
+    }
+    const text = await res.text();
+    const hit = polledTextCache.get(key);
+    if (hit && hit.text === text) return hit.data as T;
+    const data = JSON.parse(text) as T;
+    polledTextCache.set(key, { text, data });
+    return data;
   } catch {
     return null;
   }
+}
+
+export async function fetchLiveWalletStatus(): Promise<LiveWalletStatus | null> {
+  // Public deployments have no wallet bridge; never poll the web origin for one.
+  if (!WALLET_BRIDGE_URL) return null;
+  return fetchPolledJson<LiveWalletStatus>(
+    'wallet-status',
+    `${WALLET_BRIDGE_URL}/api/wallet/status`,
+    10_000,
+  );
 }
 
 let cachedNetwork: BrowserBchNetwork = 'chipnet';
 
 export async function fetchIndexerInfoLive(): Promise<LiveIndexerInfo | null> {
-  try {
-    const res = await fetch(`${INDEXER_URL}/api/indexer-info`, {
-      signal: AbortSignal.timeout(8_000),
-    });
-    if (!res.ok) return null;
-    const data = (await res.json()) as LiveIndexerInfo;
-    const chain: HashwickChain = data.chain === 'kaspa' ? 'kaspa' : 'bch';
-    setActiveChain(chain, data.network);
-    if (data.network === 'mainnet' || data.network === 'chipnet') {
-      cachedNetwork = data.network;
-    }
-    return data;
-  } catch {
-    return null;
+  const data = await fetchPolledJson<LiveIndexerInfo>(
+    'indexer-info',
+    `${INDEXER_URL}/api/indexer-info`,
+    8_000,
+  );
+  if (!data) return null;
+  const chain: HashwickChain = data.chain === 'kaspa' ? 'kaspa' : 'bch';
+  setActiveChain(chain, data.network);
+  if (data.network === 'mainnet' || data.network === 'chipnet') {
+    cachedNetwork = data.network;
   }
+  return data;
 }
 
 export async function fetchChainStatus(): Promise<LiveChainStatus | null> {
-  try {
-    const res = await fetch(`${INDEXER_URL}/api/chain/status`, {
-      signal: AbortSignal.timeout(10_000),
-    });
-    if (!res.ok) return null;
-    const data = (await res.json()) as LiveChainStatus;
-    const chain: HashwickChain = data.chain === 'kaspa' ? 'kaspa' : 'bch';
-    setActiveChain(chain, data.network);
-    if (data.network === 'mainnet' || data.network === 'chipnet') {
-      cachedNetwork = data.network;
-    }
-    return data;
-  } catch {
-    return null;
+  const data = await fetchPolledJson<LiveChainStatus>(
+    'chain-status',
+    `${INDEXER_URL}/api/chain/status`,
+    10_000,
+  );
+  if (!data) return null;
+  const chain: HashwickChain = data.chain === 'kaspa' ? 'kaspa' : 'bch';
+  setActiveChain(chain, data.network);
+  if (data.network === 'mainnet' || data.network === 'chipnet') {
+    cachedNetwork = data.network;
   }
+  return data;
 }
 
 function toXOnlyHex(pubkeyHex: string): string {
@@ -1581,6 +1606,7 @@ export async function fetchLiveListings(): Promise<LiveListingsResult> {
   const PAGE_SIZE = 100;
   const MAX_PAGES = 50;
   const adapted: RemoteSignedListingRow[] = [];
+  const pageTexts: string[] = [];
   try {
     for (let page = 0; page < MAX_PAGES; page++) {
       const offset = page * PAGE_SIZE;
@@ -1591,11 +1617,14 @@ export async function fetchLiveListings(): Promise<LiveListingsResult> {
       if (!res.ok) {
         // A failure after page 1 keeps the rows already loaded (the next poll
         // retries from scratch); failing the first page is a hard failure.
+        polledTextCache.delete('listings:all');
         return page === 0
           ? { ok: false, error: `Storefront returned ${res.status}` }
           : { ok: true, listings: adapted };
       }
-      const json = (await res.json()) as {
+      const text = await res.text();
+      pageTexts.push(text);
+      const json = JSON.parse(text) as {
         listings?: SummaryListingRow[];
         hasMore?: boolean;
       };
@@ -1603,6 +1632,14 @@ export async function fetchLiveListings(): Promise<LiveListingsResult> {
       for (const row of rows) adapted.push(adaptSummaryRow(row));
       if (!json.hasMore || rows.length === 0) break;
     }
+    // Unchanged wire text across all pages returns the previously adapted
+    // array by reference (see fetchPolledJson).
+    const combined = pageTexts.join('\n');
+    const hit = polledTextCache.get('listings:all');
+    if (hit && hit.text === combined) {
+      return { ok: true, listings: hit.data as RemoteSignedListingRow[] };
+    }
+    polledTextCache.set('listings:all', { text: combined, data: adapted });
     return { ok: true, listings: adapted };
   } catch (err) {
     if (adapted.length > 0) return { ok: true, listings: adapted };
@@ -1763,16 +1800,13 @@ export type LiveRequestsResult =
   | { ok: false };
 
 export async function fetchLiveRequests(): Promise<LiveRequestsResult> {
-  try {
-    const res = await fetch(`${INDEXER_URL}/api/requests`, {
-      signal: AbortSignal.timeout(8_000),
-    });
-    if (!res.ok) return { ok: false };
-    const json = (await res.json()) as { requests: LivePurchaseRequest[] };
-    return { ok: true, requests: json.requests ?? [] };
-  } catch {
-    return { ok: false };
-  }
+  const json = await fetchPolledJson<{ requests: LivePurchaseRequest[] }>(
+    'requests',
+    `${INDEXER_URL}/api/requests`,
+    8_000,
+  );
+  if (!json) return { ok: false };
+  return { ok: true, requests: json.requests ?? [] };
 }
 
 export async function markRequestFundedLive(

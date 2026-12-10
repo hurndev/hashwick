@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   adaptSummaryRow,
+  fetchChainStatus,
   fetchLiveListings,
   fetchLiveRequests,
+  resetPolledFetchCacheForTests,
   uploadBlobWithRetry,
   type SummaryListingRow,
 } from './liveApi';
@@ -53,11 +55,13 @@ function mockResponse(status: number, body: unknown, retryAfter?: string) {
       get: (name: string) => (name.toLowerCase() === 'retry-after' ? retryAfter ?? null : null),
     },
     json: async () => body,
+    text: async () => JSON.stringify(body),
   } as unknown as Response;
 }
 
 afterEach(() => {
   vi.restoreAllMocks();
+  resetPolledFetchCacheForTests();
 });
 
 describe('uploadBlobWithRetry', () => {
@@ -190,6 +194,34 @@ describe('fetchLiveListings', () => {
     expect(adapted.signedListing.signatureHex).toBe('');
   });
 
+  it('returns the same array reference when wire text is unchanged', async () => {
+    const body = { listings: [summaryRow('l1')], hasMore: false };
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(mockResponse(200, body));
+
+    const first = await fetchLiveListings();
+    const second = await fetchLiveListings();
+
+    expect(first.ok && second.ok).toBe(true);
+    if (!first.ok || !second.ok) return;
+    expect(second.listings).toBe(first.listings);
+  });
+
+  it('returns a fresh array when wire text changes', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      mockResponse(200, { listings: [summaryRow('l1')], hasMore: false }),
+    );
+    const first = await fetchLiveListings();
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      mockResponse(200, { listings: [summaryRow('l2')], hasMore: false }),
+    );
+    const second = await fetchLiveListings();
+
+    expect(first.ok && second.ok).toBe(true);
+    if (!first.ok || !second.ok) return;
+    expect(second.listings).not.toBe(first.listings);
+    expect(second.listings.map((r) => r.listingId)).toEqual(['l2']);
+  });
+
   it('returns an empty ok list when the response has no listings field', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(mockResponse(200, {}));
 
@@ -216,14 +248,24 @@ describe('fetchLiveListings', () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
       ok: true,
       status: 200,
-      json: async () => {
-        throw new SyntaxError('Unexpected token <');
-      },
+      text: async () => '<html>not json</html>',
     } as unknown as Response);
 
-    expect(await fetchLiveListings()).toEqual({
-      ok: false,
-      error: 'Unexpected token <',
-    });
+    const result = await fetchLiveListings();
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toContain('Unexpected token');
+  });
+
+  it('fetchChainStatus returns the same reference for unchanged wire text', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      mockResponse(200, { chain: 'bch', network: 'chipnet', blockHeight: 123 }),
+    );
+
+    const first = await fetchChainStatus();
+    const second = await fetchChainStatus();
+
+    expect(first).not.toBeNull();
+    expect(second).toBe(first);
   });
 });

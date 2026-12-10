@@ -519,9 +519,22 @@ export async function fetchBrowserSellerListings(
     signal: AbortSignal.timeout(10_000),
   });
   if (!res.ok) return null;
-  const data = (await res.json()) as { listings?: RemoteSignedListingRow[] };
-  return Array.isArray(data.listings) ? data.listings : null;
+  // Polled by App alongside the catalog: identical wire text returns the
+  // previously parsed array by reference so callers can skip state updates.
+  const text = await res.text();
+  const cacheKey = `seller-listings:${body.creatorId}`;
+  const hit = sellerListingsTextCache.get(cacheKey);
+  if (hit && hit.text === text) return hit.data;
+  const data = JSON.parse(text) as { listings?: RemoteSignedListingRow[] };
+  const listings = Array.isArray(data.listings) ? data.listings : null;
+  if (listings) sellerListingsTextCache.set(cacheKey, { text, data: listings });
+  return listings;
 }
+
+const sellerListingsTextCache = new Map<
+  string,
+  { text: string; data: RemoteSignedListingRow[] }
+>();
 
 function generateRandomHex32(): string {
   const bytes = new Uint8Array(32);
