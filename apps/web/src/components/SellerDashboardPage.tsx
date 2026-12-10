@@ -1139,10 +1139,8 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                     Missing payout address
                   </div>
                   <p className="text-sm text-[var(--hw-ink-muted)] leading-relaxed">
-                    Add a {ticker} payout xpub or address in Settings &amp; Backup so funded
-                    escrows can be claimed automatically. Restoring your identity in a new
-                    browser does not carry payout settings over — enter it once here and it
-                    stays on this device.
+                    Add a {ticker} payout address in Settings &amp; Backup so funded escrows
+                    can be claimed automatically.
                   </p>
                   <button
                     type="button"

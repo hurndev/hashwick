@@ -221,7 +221,7 @@ export function useSellerAutoFulfilment({
               action: 'claim-escrow',
               title: 'Missing payout address',
               message:
-                `Add a ${ticker === 'KAS' ? 'Kaspa' : 'BCH'} payout xpub or address in Settings & Backup so funded escrows can be claimed automatically.`,
+                `Add a ${ticker} payout address in Settings & Backup so funded escrows can be claimed automatically.`,
             });
           } else {
             actions.push({ request, kind: 'claim-browser' });
