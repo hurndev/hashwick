@@ -220,23 +220,33 @@ const CategoryCoverArt: React.FC<{
       return (
         <svg viewBox="0 0 400 300" className={className} preserveAspectRatio={preserveAspectRatio}>
           <rect width="400" height="300" fill="#17102E" />
-          <g opacity="0.15" stroke="#A69DCC" strokeWidth="1">
+          <g opacity="0.16" stroke="#A69DCC" strokeWidth="1">
+            {[40, 80, 120, 160, 200, 240, 280, 320, 360].map((x) => (
+              <line key={x} x1={x} y1="0" x2={x} y2="300" />
+            ))}
             {[50, 100, 150, 200, 250].map((y) => (
               <line key={y} x1="0" y1={y} x2="400" y2={y} />
             ))}
           </g>
-          <rect x="118" y="84" width="164" height="132" rx="16" fill="#1E1642" stroke="#3B2C78" strokeWidth="1.5" />
-          <path
-            d="M 178 128 a 22 22 0 1 1 44 0 q 0 20 -22 28 v 12"
-            stroke="#CFFF4A"
-            strokeWidth="7"
-            fill="none"
-            strokeLinecap="round"
-            strokeLinejoin="round"
+          <circle cx="200" cy="150" r="108" stroke="#F1ECFF" strokeWidth="1.5" fill="none" opacity="0.16" />
+          {/* Assorted shapes for the miscellany category, in the family palette. */}
+          <circle cx="148" cy="126" r="34" stroke="#8F6CFF" strokeWidth="3" fill="none" />
+          <circle cx="148" cy="126" r="8" fill="#CFFF4A" />
+          <rect x="206" y="88" width="44" height="44" rx="10" fill="#8F6CFF" />
+          <rect x="221" y="103" width="14" height="14" rx="3" fill="#17102E" />
+          <path d="M 282 86 L 310 132 L 254 132 Z" fill="#E26BFF" />
+          <path d="M 148 172 L 182 206 L 148 240 L 114 206 Z" stroke="#34E3A6" strokeWidth="3" fill="none" />
+          <circle cx="148" cy="206" r="5" fill="#34E3A6" />
+          <polygon
+            points="248,168 278,185 278,220 248,237 218,220 218,185"
+            stroke="#8F6CFF"
+            strokeWidth="2.5"
+            fill="#8F6CFF"
+            fillOpacity="0.25"
           />
-          <circle cx="200" cy="186" r="6" fill="#E26BFF" />
-          <rect x="140" y="208" width="48" height="6" rx="3" fill="#8F6CFF" opacity="0.7" />
-          <rect x="196" y="208" width="64" height="6" rx="3" fill="#34E3A6" opacity="0.5" />
+          <circle cx="310" cy="102" r="6" fill="#CFFF4A" />
+          <circle cx="92" cy="94" r="5" fill="#34E3A6" />
+          <path d="M 92 196 v 16 M 84 204 h 16" stroke="#F1ECFF" strokeWidth="2" strokeLinecap="round" opacity="0.8" />
         </svg>
       );
   }
