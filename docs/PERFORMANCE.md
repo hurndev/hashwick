@@ -59,12 +59,30 @@ deploy pending). The listings "after" bar recompresses the identical live
 payload; the local DB used for the live-server check held 1 of the 5 live
 listings (1,830,185 B raw → 944,093 B served), consistent ratios.
 
+## Phase 2 — lean catalog API (2026-12-10)
+
+`docs/perf/phase2-full-local.json` + `docs/perf/phase2-summary-local.json`
+(same-payload comparison: local indexer seeded with the exact 5 live
+listings), chart in `docs/perf/phase2-chart.html`.
+
+| Target | Before | After Phase 1 | After Phase 2 |
+|---|---|---|---|
+| `/api/listings` wire | 2,387,509 B (identity) | 1,085,972 B (brotli full) | **5,845 B** (brotli summary; 24,985 B raw) |
+| Cold first load total | 5,454,051 B | 1,945,478 B | **865,048 B** |
+
+`GET /api/listings?summary=true` returns only catalog-rendering fields
+(slim profile, precomputed file size, live enrichment); the default
+response stays full for signature-verifying desktop clients. The web
+catalog consumes summaries through the existing limit/offset pagination
+(100/page, transparently followed), availability checks use the
+single-listing endpoint, and the detail/edit/dashboard-archive paths
+fetch the full signed row by ID (`summaryOnly` flag). Trade-off, by
+design: opening the largest listing now costs one 573 KB brotli detail
+fetch — once per open, instead of embedded in every visitor's catalog
+poll. Unchanged polls remain 304/0 B.
+
 ## Remaining phases (the rest of the 10×)
 
-- **Phase 2 — lean catalog API**: summary projection for `/api/listings`
-  (proofs/manifests move to the single-listing endpoint), use the existing
-  server pagination, SSE/ETag instead of the 20 s full-catalog poll.
-  Payload: 2.39 MB → tens of KB.
 - **Phase 3 — code splitting**: `React.lazy` per route; initial JS target
   ≤150 KB brotli. Self-hosted subsetted fonts.
 - **Phase 4 — cover thumbnails**: content-addressed derivatives at blob

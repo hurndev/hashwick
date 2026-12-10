@@ -25,6 +25,7 @@ function arg(name, fallback) {
 const base = arg('--base', 'https://hashwick.org').replace(/\/$/, '');
 const apiBase = arg('--api-base', base).replace(/\/$/, '');
 const out = arg('--out', null);
+const summary = process.argv.includes('--summary');
 
 /** Raw HTTP GET (no transparent decompression) so `bytes` is true wire size. */
 function rawGet(url, headers = {}, redirectsLeft = 5) {
@@ -159,13 +160,14 @@ targets.push(await measureTarget(`wasm:${wasmPath.split('/').pop()}`, `${base}${
 
 // Key API endpoints.
 let listingsBreakdown = null;
+const listingsPath = summary ? '/api/listings?summary=true&limit=100&offset=0' : '/api/listings';
 for (const [label, path] of [
-  ['api:/api/listings', '/api/listings'],
+  ['api:/api/listings', listingsPath],
   ['api:/api/requests', '/api/requests'],
   ['api:/api/indexer-info', '/api/indexer-info'],
 ]) {
   const t = await measureTarget(label, `${apiBase}${path}`);
-  if (path === '/api/listings') listingsBreakdown = breakdownListings(t.body);
+  if (path === listingsPath) listingsBreakdown = breakdownListings(t.body);
   delete t.body;
   targets.push(t);
 }
