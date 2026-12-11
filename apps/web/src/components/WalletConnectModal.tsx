@@ -59,7 +59,7 @@ export const WalletConnectModal: React.FC<WalletConnectModalProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [copiedUri, setCopiedUri] = useState(false);
   const [faucetStatus, setFaucetStatus] = useState<LiveFaucetStatus | null>(null);
-  const [faucetAddress, setFaucetAddress] = useState('');
+
   const [faucetBusy, setFaucetBusy] = useState(false);
   const [faucetTxid, setFaucetTxid] = useState<string | null>(null);
   const [faucetError, setFaucetError] = useState<string | null>(null);
@@ -185,19 +185,17 @@ export const WalletConnectModal: React.FC<WalletConnectModalProps> = ({
     };
   }, [open, isKaspa]);
 
-  useEffect(() => {
-    if (connectedWallet?.address) setFaucetAddress(connectedWallet.address);
-  }, [connectedWallet?.address]);
-
   const formatFaucetSats = (sats: number) =>
     `${(sats / 1e8).toFixed(8).replace(/\.?0+$/, '')} ${chainUnit(chain, network)}`;
 
   const handleClaimFaucet = async () => {
+    const address = connectedWallet?.address;
+    if (!address) return;
     setFaucetBusy(true);
     setFaucetError(null);
     setFaucetTxid(null);
     try {
-      const result = await claimFaucetLive(faucetAddress.trim());
+      const result = await claimFaucetLive(address);
       setFaucetTxid(result.txid);
       const status = await fetchFaucetStatusLive();
       if (status) setFaucetStatus(status);
@@ -479,56 +477,42 @@ export const WalletConnectModal: React.FC<WalletConnectModalProps> = ({
         )}
 
         {!isKaspa && network !== 'mainnet' && faucetStatus?.enabled && (
-          <div className="rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] p-4 space-y-3">
-            <div className="space-y-0.5">
-              <div className="text-sm font-semibold text-[var(--hw-ink)]">Free testnet funds</div>
-              <p className="text-sm text-[var(--hw-ink-muted)] leading-relaxed">
-                The faucet sends {faucetStatus.dripSats ? formatFaucetSats(faucetStatus.dripSats) : 'test'}
-                coins to any chipnet address — one drip per address per week, for testing with
-                worthless test money.
-                {typeof faucetStatus.balanceSats === 'number' && (
-                  <> Faucet balance: {formatFaucetSats(faucetStatus.balanceSats)}.</>
-                )}
-              </p>
+          <div className="rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] p-3 space-y-2">
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="text-sm font-semibold text-[var(--hw-ink)]">Free testnet funds</span>
+              <span className="font-mono-code text-xs text-[var(--hw-ink-faint)]">
+                {faucetStatus.dripSats ? formatFaucetSats(faucetStatus.dripSats) : ''} · 1/week
+                {typeof faucetStatus.balanceSats === 'number' &&
+                  ` · balance ${formatFaucetSats(faucetStatus.balanceSats)}`}
+              </span>
             </div>
-            <input
-              type="text"
-              value={faucetAddress}
-              onChange={(e) => {
-                setFaucetAddress(e.target.value);
-                setFaucetTxid(null);
-                setFaucetError(null);
-              }}
-              placeholder="bchtest:q... address"
-              className="w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface)] px-3.5 py-2.5 font-mono-code text-sm text-[var(--hw-ink)] focus:outline-none focus:border-[var(--hw-accent)]"
-            />
             {faucetTxid ? (
-              <div className="space-y-2">
-                <div className="flex items-start gap-2 text-sm text-[var(--hw-verified)]">
-                  <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />
-                  <span>
-                    Sent! It may take a few minutes (next block) before you can spend it.
-                  </span>
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-1.5 text-sm text-[var(--hw-verified)]">
+                  <CheckCircle2 className="h-4 w-4 shrink-0" />
+                  Sent — spendable after the next block.
                 </div>
                 <CopyableHash label="Faucet txid:" value={faucetTxid} />
               </div>
             ) : (
               <>
                 {faucetError && (
-                  <div className="rounded-xl bg-[var(--hw-warning-soft)] border border-[var(--hw-warning)]/30 px-3.5 py-2.5 text-sm text-[var(--hw-warning)]">
+                  <div className="rounded-lg bg-[var(--hw-warning-soft)] border border-[var(--hw-warning)]/30 px-3 py-2 text-sm text-[var(--hw-warning)]">
                     {faucetError}
                   </div>
                 )}
                 <button
                   type="button"
                   onClick={() => void handleClaimFaucet()}
-                  disabled={faucetBusy || !faucetAddress.trim()}
-                  className="w-full inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-60 cursor-pointer"
+                  disabled={faucetBusy || !connectedWallet}
+                  className="w-full inline-flex items-center justify-center gap-2 rounded-xl px-3 py-2 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-60 cursor-pointer"
                 >
                   {faucetBusy && <Loader2 className="h-4 w-4 animate-spin" />}
-                  {faucetStatus.dripSats
-                    ? `Claim ${formatFaucetSats(faucetStatus.dripSats)}`
-                    : 'Claim test funds'}
+                  {connectedWallet
+                    ? faucetStatus.dripSats
+                      ? `Claim ${formatFaucetSats(faucetStatus.dripSats)}`
+                      : 'Claim test funds'
+                    : 'Connect a wallet to claim'}
                 </button>
               </>
             )}
