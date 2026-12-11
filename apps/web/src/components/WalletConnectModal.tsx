@@ -19,9 +19,15 @@ import {
 } from '../lib/walletConnector';
 import {
   chainNetworkBadgeLabel,
+  chainUnit,
   type HashwickChain,
   type HashwickNetwork,
 } from '../lib/chainConfig';
+import {
+  claimFaucetLive,
+  fetchFaucetStatusLive,
+  type LiveFaucetStatus,
+} from '../lib/liveApi';
 import {
   detectKaspaWallets,
   kaspaWalletConnector,
@@ -52,6 +58,11 @@ export const WalletConnectModal: React.FC<WalletConnectModalProps> = ({
   const [pairing, setPairing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copiedUri, setCopiedUri] = useState(false);
+  const [faucetStatus, setFaucetStatus] = useState<LiveFaucetStatus | null>(null);
+  const [faucetAddress, setFaucetAddress] = useState('');
+  const [faucetBusy, setFaucetBusy] = useState(false);
+  const [faucetTxid, setFaucetTxid] = useState<string | null>(null);
+  const [faucetError, setFaucetError] = useState<string | null>(null);
   const [kaspaConnecting, setKaspaConnecting] = useState<'kasware' | 'kastle' | null>(null);
   const [kaspaWallets, setKaspaWallets] = useState(() => detectKaspaWallets());
   const wcProjectId = getSavedWcProjectId();
@@ -160,6 +171,40 @@ export const WalletConnectModal: React.FC<WalletConnectModalProps> = ({
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setKaspaConnecting(null);
+    }
+  };
+
+  useEffect(() => {
+    if (!open || isKaspa) return;
+    let cancelled = false;
+    void fetchFaucetStatusLive().then((status) => {
+      if (!cancelled) setFaucetStatus(status);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, isKaspa]);
+
+  useEffect(() => {
+    if (connectedWallet?.address) setFaucetAddress(connectedWallet.address);
+  }, [connectedWallet?.address]);
+
+  const formatFaucetSats = (sats: number) =>
+    `${(sats / 1e8).toFixed(8).replace(/\.?0+$/, '')} ${chainUnit(chain, network)}`;
+
+  const handleClaimFaucet = async () => {
+    setFaucetBusy(true);
+    setFaucetError(null);
+    setFaucetTxid(null);
+    try {
+      const result = await claimFaucetLive(faucetAddress.trim());
+      setFaucetTxid(result.txid);
+      const status = await fetchFaucetStatusLive();
+      if (status) setFaucetStatus(status);
+    } catch (err) {
+      setFaucetError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setFaucetBusy(false);
     }
   };
 
@@ -429,6 +474,63 @@ export const WalletConnectModal: React.FC<WalletConnectModalProps> = ({
               <div className="rounded-xl bg-[var(--hw-warning-soft)] border border-[var(--hw-warning)]/30 px-4 py-3 text-sm text-[var(--hw-warning)]">
                 {error}
               </div>
+            )}
+          </div>
+        )}
+
+        {!isKaspa && network !== 'mainnet' && faucetStatus?.enabled && (
+          <div className="rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] p-4 space-y-3">
+            <div className="space-y-0.5">
+              <div className="text-sm font-semibold text-[var(--hw-ink)]">Free testnet funds</div>
+              <p className="text-sm text-[var(--hw-ink-muted)] leading-relaxed">
+                The faucet sends {faucetStatus.dripSats ? formatFaucetSats(faucetStatus.dripSats) : 'test'}
+                coins to any chipnet address — one drip per address per week, for testing with
+                worthless test money.
+                {typeof faucetStatus.balanceSats === 'number' && (
+                  <> Faucet balance: {formatFaucetSats(faucetStatus.balanceSats)}.</>
+                )}
+              </p>
+            </div>
+            <input
+              type="text"
+              value={faucetAddress}
+              onChange={(e) => {
+                setFaucetAddress(e.target.value);
+                setFaucetTxid(null);
+                setFaucetError(null);
+              }}
+              placeholder="bchtest:q... address"
+              className="w-full rounded-xl border border-[var(--hw-border)] bg-[var(--hw-surface)] px-3.5 py-2.5 font-mono-code text-sm text-[var(--hw-ink)] focus:outline-none focus:border-[var(--hw-accent)]"
+            />
+            {faucetTxid ? (
+              <div className="space-y-2">
+                <div className="flex items-start gap-2 text-sm text-[var(--hw-verified)]">
+                  <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />
+                  <span>
+                    Sent! It may take a few minutes (next block) before you can spend it.
+                  </span>
+                </div>
+                <CopyableHash label="Faucet txid:" value={faucetTxid} />
+              </div>
+            ) : (
+              <>
+                {faucetError && (
+                  <div className="rounded-xl bg-[var(--hw-warning-soft)] border border-[var(--hw-warning)]/30 px-3.5 py-2.5 text-sm text-[var(--hw-warning)]">
+                    {faucetError}
+                  </div>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void handleClaimFaucet()}
+                  disabled={faucetBusy || !faucetAddress.trim()}
+                  className="w-full inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-60 cursor-pointer"
+                >
+                  {faucetBusy && <Loader2 className="h-4 w-4 animate-spin" />}
+                  {faucetStatus.dripSats
+                    ? `Claim ${formatFaucetSats(faucetStatus.dripSats)}`
+                    : 'Claim test funds'}
+                </button>
+              </>
             )}
           </div>
         )}

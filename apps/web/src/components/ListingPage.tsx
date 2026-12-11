@@ -98,6 +98,7 @@ interface ListingPageProps {
   onRefreshLive?: () => Promise<void>;
   onVaultChange?: () => void;
   onOpenSellerDash?: () => void;
+  onOpenWalletConnect?: () => void;
   onOpenCreator?: (creatorId: string) => void;
   onBack: () => void;
 }
@@ -114,6 +115,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
   onRefreshLive,
   onVaultChange,
   onOpenSellerDash,
+  onOpenWalletConnect,
   onOpenCreator,
   onBack,
 }) => {
@@ -2124,6 +2126,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
             connectedWallet={connectedWallet}
             hasDevWallet={hasDevWallet}
             onOpenSellerDash={onOpenSellerDash}
+            onOpenWalletConnect={onOpenWalletConnect}
             onClose={handleCloseCheckout}
             onDownloadRecoveryReceipt={handleDownloadRecoveryReceipt}
             onReviewTransaction={() => void handleReviewTransaction()}

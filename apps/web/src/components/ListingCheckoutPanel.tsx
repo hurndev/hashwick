@@ -97,6 +97,7 @@ export interface ListingCheckoutPanelProps {
   connectedWallet: ConnectedWalletState | null;
   hasDevWallet: boolean;
   onOpenSellerDash?: () => void;
+  onOpenWalletConnect?: () => void;
   onClose: () => void;
   onDownloadRecoveryReceipt: () => void;
   onReviewTransaction: () => void;
@@ -206,6 +207,7 @@ export const ListingCheckoutPanel: React.FC<ListingCheckoutPanelProps> = (props)
     connectedWallet,
     hasDevWallet,
     onOpenSellerDash,
+    onOpenWalletConnect,
     onClose,
     onDownloadRecoveryReceipt,
     onReviewTransaction,
@@ -571,6 +573,18 @@ export const ListingCheckoutPanel: React.FC<ListingCheckoutPanelProps> = (props)
                         expandable={false}
                         valueClassName="text-[var(--hw-ink)]"
                       />
+                      {!connectedWallet && unit === 'tBCH' && onOpenWalletConnect && (
+                        <p className="text-sm text-[var(--hw-ink-muted)]">
+                          No {unit}?{' '}
+                          <button
+                            type="button"
+                            onClick={onOpenWalletConnect}
+                            className="font-semibold text-[var(--hw-accent)] hover:underline cursor-pointer"
+                          >
+                            Connect a chipnet wallet to get some free
+                          </button>
+                        </p>
+                      )}
                       <div className="flex flex-wrap items-center gap-3 pt-0.5">
                         {liveSwap?.isOnChainChipnet ? (
                           <>

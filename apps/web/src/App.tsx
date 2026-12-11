@@ -1008,6 +1008,7 @@ export const App: React.FC = () => {
                   void refreshLiveState();
                   navigate({ page: 'seller' });
                 }}
+                onOpenWalletConnect={() => setWalletModalOpen(true)}
                 onOpenCreator={(creatorId) => navigate({ page: 'creator', creatorId })}
                 onBack={() => navigate({ page: 'catalog' })}
               />

@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   adaptSummaryRow,
+  claimFaucetLive,
   fetchChainStatus,
+  fetchFaucetStatusLive,
   fetchListingByIdLive,
   fetchLiveListings,
   fetchLiveRequests,
@@ -320,5 +322,47 @@ describe('listing detail prefetch cache', () => {
 
     expect(fetched).toEqual(row);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('faucet client', () => {
+  it('parses faucet status and memoizes unchanged responses', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      mockResponse(200, {
+        enabled: true,
+        chain: 'bch',
+        network: 'chipnet',
+        address: 'bchtest:qpfaucet',
+        dripSats: 500_000,
+        balanceSats: 9_800_000,
+        cooldownHours: 168,
+      }),
+    );
+    const first = await fetchFaucetStatusLive();
+    const second = await fetchFaucetStatusLive();
+    expect(first?.enabled).toBe(true);
+    expect(first?.dripSats).toBe(500_000);
+    expect(second).toBe(first);
+  });
+
+  it('claims successfully and surfaces cooldown timing on errors', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      mockResponse(200, { txid: 'ab'.repeat(32), amountSats: 500_000 }),
+    );
+    await expect(claimFaucetLive('bchtest:qqaddress')).resolves.toEqual({
+      txid: 'ab'.repeat(32),
+      amountSats: 500_000,
+    });
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      mockResponse(429, {
+        error: 'This address has already claimed from the faucet recently',
+        code: 'COOLDOWN',
+        retryAfterSec: 6 * 86_400 + 3 * 3_600 + 60,
+      }),
+    );
+    await expect(claimFaucetLive('bchtest:qqaddress')).rejects.toThrow(
+      /claim again in 6d 3h 1m/,
+    );
   });
 });

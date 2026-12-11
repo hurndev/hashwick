@@ -898,6 +898,57 @@ export async function fetchIndexerInfoLive(): Promise<LiveIndexerInfo | null> {
   return data;
 }
 
+export interface LiveFaucetStatus {
+  enabled: boolean;
+  chain?: HashwickChain;
+  network?: HashwickNetwork;
+  address?: string;
+  dripSats?: number;
+  balanceSats?: number | null;
+  cooldownHours?: number;
+}
+
+export function fetchFaucetStatusLive(): Promise<LiveFaucetStatus | null> {
+  return fetchPolledJson<LiveFaucetStatus>('faucet-status', `${INDEXER_URL}/api/faucet/status`, 8_000);
+}
+
+function formatRetryAfter(sec: number): string {
+  const days = Math.floor(sec / 86_400);
+  const hours = Math.floor((sec % 86_400) / 3_600);
+  const minutes = Math.max(1, Math.ceil((sec % 3_600) / 60));
+  const parts: string[] = [];
+  if (days > 0) parts.push(`${days}d`);
+  if (hours > 0) parts.push(`${hours}h`);
+  if (parts.length === 0 || minutes > 0) parts.push(`${minutes}m`);
+  return parts.join(' ');
+}
+
+export async function claimFaucetLive(
+  address: string,
+): Promise<{ txid: string; amountSats: number }> {
+  const res = await fetch(`${INDEXER_URL}/api/faucet`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ address }),
+    signal: AbortSignal.timeout(15_000),
+  });
+  const json = (await res.json().catch(() => null)) as {
+    txid?: string;
+    amountSats?: number;
+    error?: string;
+    retryAfterSec?: number;
+  } | null;
+  if (!res.ok || !json?.txid) {
+    const base = json?.error ?? `Faucet request failed (${res.status})`;
+    throw new Error(
+      json?.retryAfterSec
+        ? `${base} You can claim again in ${formatRetryAfter(json.retryAfterSec)}.`
+        : base,
+    );
+  }
+  return { txid: json.txid, amountSats: json.amountSats ?? 0 };
+}
+
 export async function fetchChainStatus(): Promise<LiveChainStatus | null> {
   const data = await fetchPolledJson<LiveChainStatus>(
     'chain-status',
