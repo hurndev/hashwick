@@ -62,7 +62,23 @@ import {
   type KaspaTransaction,
 } from '@hashwick/contracts';
 import { deriveHashLockEscrowAddress } from '@hashwick/contracts/browser';
-import { binToHex, cashAddressToLockingBytecode, decodeTransaction, hexToBin } from '@bitauth/libauth';
+import {
+  binToHex,
+  cashAddressToLockingBytecode,
+  decodeCashAddress,
+  decodeTransaction,
+  encodeDataPush,
+  encodeLockingBytecodeP2pkh,
+  encodeTransaction,
+  generateSigningSerializationBch,
+  hash160,
+  hash256,
+  hexToBin,
+  lockingBytecodeToCashAddress,
+  secp256k1 as libauthSecp256k1,
+  SigningSerializationFlag,
+  type Transaction,
+} from '@bitauth/libauth';
 import { schnorr, secp256k1 } from '@noble/curves/secp256k1';
 import type { ElectrumNetworkProvider, NetworkProvider } from 'cashscript';
 import { BlobQuotaExceededError, BlobStore } from './blobs.js';
@@ -157,6 +173,12 @@ export interface IndexerServerOptions {
    * Default 30 seconds; tests set 0 for instant rejection.
    */
   kaspaTxLookupTimeoutMs?: number;
+  /**
+   * Optional testnet faucet: hot wallet key whose derived P2PKH address funds
+   * fixed drips via POST /api/faucet. BCH only; unset disables the faucet.
+   * Keep the float small — this key lives on the server.
+   */
+  faucet?: { privateKey: Uint8Array; dripSats: number };
 }
 
 export interface RunningIndexer {
@@ -165,6 +187,8 @@ export interface RunningIndexer {
   baseUrl: string;
   store: IndexerStore;
   blobs: BlobStore;
+  /** Derived faucet payout address when the testnet faucet is configured. */
+  faucetAddress: string | null;
   close(): Promise<void>;
 }
 
@@ -474,6 +498,33 @@ export async function startIndexerServer(
   const blobs = new BlobStore(opts.blobDir, maxUploadBytes, opts.maxTotalBlobBytes);
   // Derived cover thumbnails live beside the blob dir, keyed `<sha>-<width>.webp`.
   const thumbsDir = join(dirname(opts.blobDir), 'thumbs');
+
+  // Testnet faucet identity (BCH only): derive the payout address from the
+  // configured hot key once at startup; misconfiguration fails fast.
+  const faucet = (() => {
+    if (!opts.faucet || chain !== 'bch') return null;
+    const pubkey = secp256k1.getPublicKey(opts.faucet.privateKey, true);
+    const lockingBytecode = encodeLockingBytecodeP2pkh(hash160(pubkey));
+    const expectedPrefix = opts.network === 'mainnet' ? 'bitcoincash' : 'bchtest';
+    const encoded = lockingBytecodeToCashAddress({ prefix: expectedPrefix, bytecode: lockingBytecode });
+    if (typeof encoded === 'string') {
+      throw new Error(`Invalid faucet key: could not derive faucet address (${encoded})`);
+    }
+    const address = encoded.address;
+    return {
+      privateKey: opts.faucet.privateKey,
+      pubkey,
+      lockingBytecode,
+      address,
+      expectedPrefix,
+      dripSats: opts.faucet.dripSats,
+    };
+  })();
+  const FAUCET_FEE_SATS = 500;
+  const FAUCET_ADDRESS_COOLDOWN_MS = 7 * 24 * 60 * 60 * 1000;
+  const FAUCET_DAILY_CAP = 10;
+  const faucetInflight = new Set<string>();
+  const faucetIpLimiter = new FixedWindowRateLimiter(1, 60 * 60 * 1000);
   const thumbInflight = new Map<string, Promise<Buffer | null>>();
   const requestLimiter = new FixedWindowRateLimiter(opts.requestRatePerMinute ?? 30, 60_000);
   const blobLimiter = new FixedWindowRateLimiter(opts.blobUploadRatePerMinute ?? 2_400, 60_000);
@@ -1419,6 +1470,190 @@ export async function startIndexerServer(
         }
         sendJson(res, 200, await getChainStatusPayload());
         return;
+      }
+
+      // 1c. Testnet faucet (BCH only, opt-in via faucet config): fixed drips
+      // from the operator's hot wallet so newcomers can fund test purchases.
+      if (req.method === 'GET' && path === '/api/faucet/status') {
+        if (!faucet) {
+          sendJson(res, 200, { enabled: false, chain, network: opts.network });
+          return;
+        }
+        let balanceSats: number | null = null;
+        if (opts.provider) {
+          try {
+            const utxos = await opts.provider.getUtxos(faucet.address);
+            balanceSats = utxos.reduce((sum, u) => sum + Number(u.satoshis), 0);
+          } catch {
+            balanceSats = null;
+          }
+        }
+        sendJson(res, 200, {
+          enabled: true,
+          chain,
+          network: opts.network,
+          address: faucet.address,
+          dripSats: faucet.dripSats,
+          balanceSats,
+          cooldownHours: FAUCET_ADDRESS_COOLDOWN_MS / 3_600_000,
+        });
+        return;
+      }
+
+      if (req.method === 'POST' && path === '/api/faucet') {
+        if (!faucet || !opts.provider) {
+          sendJson(res, 503, { error: 'Faucet is not enabled on this storefront', code: 'FAUCET_DISABLED' });
+          return;
+        }
+        const raw = await readBody(req, 16 * 1024);
+        let address: string;
+        try {
+          const parsed = JSON.parse(raw.toString('utf8')) as { address?: unknown };
+          address = typeof parsed.address === 'string' ? parsed.address.trim() : '';
+        } catch {
+          sendJson(res, 400, { error: 'Invalid JSON body', code: 'INVALID_ADDRESS' });
+          return;
+        }
+        const decoded = decodeCashAddress(address);
+        if (typeof decoded === 'string' || decoded.prefix !== faucet.expectedPrefix) {
+          sendJson(res, 400, {
+            error: `Enter a valid ${faucet.expectedPrefix} address for this network`,
+            code: 'INVALID_ADDRESS',
+          });
+          return;
+        }
+        const dripLockingDecoded = cashAddressToLockingBytecode(address);
+        if (typeof dripLockingDecoded === 'string') {
+          sendJson(res, 400, { error: 'Invalid destination address', code: 'INVALID_ADDRESS' });
+          return;
+        }
+        const now = Date.now();
+        const priorClaim = store.getFaucetClaim(address);
+        if (priorClaim && now - priorClaim.lastClaimMs < FAUCET_ADDRESS_COOLDOWN_MS) {
+          const retryAfterSec = Math.ceil(
+            (FAUCET_ADDRESS_COOLDOWN_MS - (now - priorClaim.lastClaimMs)) / 1000,
+          );
+          sendJson(
+            res,
+            429,
+            {
+              error: 'This address has already claimed from the faucet recently',
+              code: 'COOLDOWN',
+              retryAfterSec,
+            },
+            { 'retry-after': String(retryAfterSec) },
+          );
+          return;
+        }
+        const recentClaims = store.listFaucetClaimTimesSince(now - 24 * 60 * 60 * 1000);
+        if (recentClaims.length >= FAUCET_DAILY_CAP) {
+          const retryAfterSec = Math.max(
+            60,
+            Math.ceil((recentClaims[0]! + 24 * 60 * 60 * 1000 - now) / 1000),
+          );
+          sendJson(
+            res,
+            429,
+            { error: 'Faucet daily limit reached; try again tomorrow', code: 'DAILY_CAP', retryAfterSec },
+            { 'retry-after': String(retryAfterSec) },
+          );
+          return;
+        }
+        if (!faucetIpLimiter.consume(clientKey(req, trustProxy)).allowed) {
+          sendJson(
+            res,
+            429,
+            { error: 'Faucet rate limit exceeded; retry in an hour', code: 'RATE_LIMITED', retryAfterSec: 3600 },
+            { 'retry-after': '3600' },
+          );
+          return;
+        }
+        if (faucetInflight.has(address)) {
+          sendJson(
+            res,
+            429,
+            { error: 'A claim for this address is already in progress', code: 'CLAIM_IN_PROGRESS', retryAfterSec: 5 },
+            { 'retry-after': '5' },
+          );
+          return;
+        }
+        faucetInflight.add(address);
+        try {
+          const utxos = await opts.provider.getUtxos(faucet.address);
+          const input = [...utxos]
+            .sort((a, b) => Number(b.satoshis) - Number(a.satoshis))
+            .find((u) => Number(u.satoshis) >= faucet.dripSats + FAUCET_FEE_SATS + 546);
+          if (!input) {
+            sendJson(res, 503, {
+              error: 'The faucet is empty right now — check back later',
+              code: 'FAUCET_EMPTY',
+            });
+            return;
+          }
+          const changeSats = Number(input.satoshis) - faucet.dripSats - FAUCET_FEE_SATS;
+          const tx: Transaction = {
+            version: 2,
+            locktime: 0,
+            inputs: [
+              {
+                outpointTransactionHash: hexToBin(input.txid),
+                outpointIndex: input.vout,
+                sequenceNumber: 0xffffffff,
+                unlockingBytecode: new Uint8Array(),
+              },
+            ],
+            outputs: [
+              {
+                lockingBytecode: dripLockingDecoded.bytecode,
+                valueSatoshis: BigInt(faucet.dripSats),
+              },
+              {
+                lockingBytecode: faucet.lockingBytecode,
+                valueSatoshis: BigInt(changeSats),
+              },
+            ],
+          };
+          const hashType = SigningSerializationFlag.allOutputs | SigningSerializationFlag.forkId;
+          const serialization = generateSigningSerializationBch(
+            {
+              inputIndex: 0,
+              sourceOutputs: [
+                { lockingBytecode: faucet.lockingBytecode, valueSatoshis: BigInt(input.satoshis) },
+              ],
+              transaction: tx,
+            },
+            {
+              coveredBytecode: faucet.lockingBytecode,
+              signingSerializationType: new Uint8Array([hashType]),
+            },
+          );
+          const sig = libauthSecp256k1.signMessageHashSchnorr(faucet.privateKey, hash256(serialization));
+          if (typeof sig === 'string') throw new Error(`faucet signing failed: ${sig}`);
+          const sigWithHashType = new Uint8Array(65);
+          sigWithHashType.set(sig, 0);
+          sigWithHashType[64] = hashType;
+          const push = (data: Uint8Array) => {
+            if (data.length < 76) return new Uint8Array([data.length, ...data]);
+            if (data.length <= 255) return new Uint8Array([0x4c, data.length, ...data]);
+            throw new Error('unexpected push size');
+          };
+          tx.inputs[0]!.unlockingBytecode = new Uint8Array([
+            ...push(sigWithHashType),
+            ...push(faucet.pubkey),
+          ]);
+          const txid = await opts.provider.sendRawTransaction(binToHex(encodeTransaction(tx)));
+          store.recordFaucetClaim(address, txid, faucet.dripSats, Date.now());
+          sendJson(res, 200, { txid, amountSats: faucet.dripSats, address });
+          return;
+        } catch {
+          sendJson(res, 502, {
+            error: 'Faucet broadcast failed; please retry shortly',
+            code: 'FAUCET_BROADCAST_FAILED',
+          });
+          return;
+        } finally {
+          faucetInflight.delete(address);
+        }
       }
 
       if (req.method === 'POST' && path === '/api/chain/escrow-address') {
@@ -4749,6 +4984,7 @@ export async function startIndexerServer(
     baseUrl: publicBaseUrl,
     store,
     blobs,
+    faucetAddress: faucet?.address ?? null,
     close: async () => {
       clearInterval(sseKeepAlive);
       clearInterval(staleRequestCleanup);

@@ -173,6 +173,15 @@ export class IndexerStore {
         created_at TEXT NOT NULL
       );
 
+      -- Testnet faucet claims: one row per recipient address (cooldown key),
+      -- plus a claims log dimension via last_claim_ms for the global daily cap.
+      CREATE TABLE IF NOT EXISTS faucet_claims (
+        address TEXT PRIMARY KEY,
+        last_claim_ms INTEGER NOT NULL,
+        txid TEXT NOT NULL,
+        drip_sats INTEGER NOT NULL
+      );
+
       -- Creators banned by the storefront moderator. Banned creators cannot publish or revise.
       CREATE TABLE IF NOT EXISTS banned_creators (
         creator_id TEXT PRIMARY KEY,
@@ -1098,6 +1107,39 @@ export class IndexerStore {
       )
       .all() as Array<{ listing_id: string; cnt: number }>;
     return new Map(rows.map((r) => [String(r.listing_id), Number(r.cnt)]));
+  }
+
+  // --- Testnet faucet claims ---
+
+  getFaucetClaim(address: string): { lastClaimMs: number; txid: string; dripSats: number } | null {
+    const row = this.db
+      .prepare(`SELECT last_claim_ms, txid, drip_sats FROM faucet_claims WHERE address = ?`)
+      .get(address) as { last_claim_ms: number; txid: string; drip_sats: number } | undefined;
+    if (!row) return null;
+    return { lastClaimMs: Number(row.last_claim_ms), txid: String(row.txid), dripSats: Number(row.drip_sats) };
+  }
+
+  recordFaucetClaim(address: string, txid: string, dripSats: number, nowMs: number): void {
+    this.db
+      .prepare(
+        `INSERT INTO faucet_claims (address, last_claim_ms, txid, drip_sats)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(address) DO UPDATE SET
+           last_claim_ms = excluded.last_claim_ms,
+           txid = excluded.txid,
+           drip_sats = excluded.drip_sats`,
+      )
+      .run(address, nowMs, txid, dripSats);
+  }
+
+  /** Claim timestamps strictly after `sinceMs`, ascending (daily-cap window). */
+  listFaucetClaimTimesSince(sinceMs: number): number[] {
+    const rows = this.db
+      .prepare(
+        `SELECT last_claim_ms FROM faucet_claims WHERE last_claim_ms > ? ORDER BY last_claim_ms ASC`,
+      )
+      .all(sinceMs) as Array<{ last_claim_ms: number }>;
+    return rows.map((r) => Number(r.last_claim_ms));
   }
 
   /** Revealed random-sample counts by listing (mirrors `getRandomSampleSet` length). */
