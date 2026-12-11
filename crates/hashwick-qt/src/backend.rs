@@ -401,7 +401,7 @@ fn samples_json(state: &BackendRust, verified: &VerifiedListing) -> Value {
         return with_fields(base, json!({ "state": "fetching", "note": "Fetching random sample status..." }));
     };
     if let Some(done) = &panel.verified {
-        let positions = sample_positions(&done.samples);
+        let positions = sample_positions(&done.samples, verified);
         let mut entries: Vec<Value> = Vec::new();
         for (index, sample) in done.samples.iter().enumerate() {
             entries.push(sample_json(verified, index, sample, &positions[index]));
@@ -705,9 +705,96 @@ fn format_sample_title_parts(title: &str, source_filename: Option<&str>) -> (Str
     (primary, String::new())
 }
 
+/// Pure whole-file position math (mirrors web `computeSampleFilePosition`):
+/// offsets are byte-weighted over **all** slices of each source file.
+/// Returns None if any requested artifact is not a committed slice.
+fn whole_file_positions_for(
+    slice_ids: &[String],
+    file_groups: &[String],
+    sizes: &[usize],
+    artifact_ids: &[&str],
+) -> Option<Vec<Value>> {
+    debug_assert_eq!(slice_ids.len(), file_groups.len());
+    debug_assert_eq!(slice_ids.len(), sizes.len());
+    let mut group_total: std::collections::HashMap<&str, usize> = Default::default();
+    let mut group_count: std::collections::HashMap<&str, usize> = Default::default();
+    for (idx, id) in slice_ids.iter().enumerate() {
+        let group = file_groups.get(idx).map(String::as_str).unwrap_or("file-0");
+        *group_total.entry(group).or_default() += sizes[idx];
+        *group_count.entry(group).or_default() += 1;
+        let _ = id;
+    }
+    let mut group_offset: std::collections::HashMap<&str, usize> = Default::default();
+    let mut group_seen: std::collections::HashMap<&str, usize> = Default::default();
+    let mut by_artifact: std::collections::HashMap<&str, Value> = Default::default();
+    for (idx, id) in slice_ids.iter().enumerate() {
+        let group = file_groups.get(idx).map(String::as_str).unwrap_or("file-0");
+        let size = sizes[idx];
+        let total = group_total.get(group).copied().unwrap_or(0);
+        let count = group_count.get(group).copied().unwrap_or(1).max(1);
+        let seen_slot = group_seen.entry(group).or_insert(0);
+        let index_in_file = *seen_slot;
+        *seen_slot += 1;
+        let offset_slot = group_offset.entry(group).or_insert(0);
+        let offset = *offset_slot;
+        *offset_slot += size;
+        let (start_fraction, width_fraction) = if total > 0 {
+            (offset as f64 / total as f64, size as f64 / total as f64)
+        } else {
+            (index_in_file as f64 / count as f64, 1.0 / count as f64)
+        };
+        by_artifact.insert(
+            id.as_str(),
+            json!({
+                "slice_index_in_file": index_in_file,
+                "total_slices_in_file": count,
+                "start_fraction": start_fraction,
+                "width_fraction": width_fraction,
+            }),
+        );
+    }
+    let mut out = Vec::with_capacity(artifact_ids.len());
+    for id in artifact_ids {
+        out.push(by_artifact.get(id)?.clone());
+    }
+    Some(out)
+}
+
 /// Byte-weighted position of each sample within its source file (mirrors web
 /// computeSampleFilePosition) for the coverage bar.
-fn sample_positions(samples: &[hashwick_client::VerifiedRandomSample]) -> Vec<Value> {
+///
+/// Offsets are computed over **all** slices of the source file from the
+/// signed random-sampling spec (web parity): the bar represents the whole
+/// file and a segment sits at its slice's true offset in it. The previous
+/// revealed-samples-only grouping normalized over just the revealed parts,
+/// so segments always tiled from 0% — kept only as a fallback when the
+/// signed spec or a committed artifact is unavailable.
+fn sample_positions(
+    samples: &[hashwick_client::VerifiedRandomSample],
+    verified: &VerifiedListing,
+) -> Vec<Value> {
+    let body = &verified.listing.signed_listing.body;
+    let whole_file_positions = || -> Option<Vec<Value>> {
+        let spec = hashwick_protocol::RandomSamplingSpec::from_listing_body(body).ok()??;
+        let file_groups = hashwick_protocol::assign_slice_file_groups(
+            &spec.slice_artifact_ids,
+            spec.file_statuses.as_deref(),
+        );
+        // Every committed slice must be present; otherwise fall back below.
+        let mut sizes: Vec<usize> = Vec::with_capacity(spec.slice_artifact_ids.len());
+        for id in &spec.slice_artifact_ids {
+            let artifact = body.artifacts.iter().find(|a| &a.id == id)?;
+            sizes.push(artifact.plaintext_size_bytes as usize);
+        }
+        let artifact_ids: Vec<&str> = samples.iter().map(|s| s.artifact_id.as_str()).collect();
+        whole_file_positions_for(&spec.slice_artifact_ids, &file_groups, &sizes, &artifact_ids)
+    };
+
+    if let Some(positions) = whole_file_positions() {
+        return positions;
+    }
+
+    // Fallback: group the revealed samples by source filename (legacy path).
     let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
     for (i, sample) in samples.iter().enumerate() {
         let key = sample
@@ -3110,5 +3197,55 @@ mod zip_tests {
         assert_eq!(&bytes[0..4], b"PK\x03\x04");
         assert!(bytes.windows(4).any(|w| w == b"PK\x01\x02"));
         assert!(bytes.windows(4).any(|w| w == b"PK\x05\x06"));
+    }
+}
+
+#[cfg(test)]
+mod sample_position_tests {
+    use super::*;
+
+    #[test]
+    fn whole_file_positions_use_true_offsets_not_revealed_only() {
+        // One file, four slices of 100/200/300/400 bytes (total 1000).
+        // Revealing only slice 3 must place it at 30%..60% of the whole file,
+        // not at 0%..100% (the old revealed-only normalization).
+        let ids: Vec<String> = ["f0-a", "f0-b", "f0-c", "f0-d"].iter().map(|s| s.to_string()).collect();
+        let groups: Vec<String> = vec!["file-0".to_string(); 4];
+        let sizes = vec![100usize, 200, 300, 400];
+        let out = whole_file_positions_for(&ids, &groups, &sizes, &["f0-c"]).unwrap();
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0]["slice_index_in_file"], 2);
+        assert_eq!(out[0]["total_slices_in_file"], 4);
+        assert!((out[0]["start_fraction"].as_f64().unwrap() - 0.3).abs() < 1e-9);
+        assert!((out[0]["width_fraction"].as_f64().unwrap() - 0.3).abs() < 1e-9);
+    }
+
+    #[test]
+    fn whole_file_positions_are_per_file_group() {
+        // Two files: file-0 = 2x100B, file-1 = 4x50B. Third slice of file-1
+        // sits at 50%..75% of file-1 with index 2 of 4.
+        let ids: Vec<String> = ["f0-a", "f0-b", "f1-a", "f1-b", "f1-c", "f1-d"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let groups: Vec<String> = ["file-0", "file-0", "file-1", "file-1", "file-1", "file-1"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let sizes = vec![100usize, 100, 50, 50, 50, 50];
+        let out = whole_file_positions_for(&ids, &groups, &sizes, &["f1-c", "f0-b"]).unwrap();
+        assert_eq!(out[0]["slice_index_in_file"], 2);
+        assert_eq!(out[0]["total_slices_in_file"], 4);
+        assert!((out[0]["start_fraction"].as_f64().unwrap() - 0.5).abs() < 1e-9);
+        assert!((out[0]["width_fraction"].as_f64().unwrap() - 0.25).abs() < 1e-9);
+        assert_eq!(out[1]["slice_index_in_file"], 1);
+        assert!((out[1]["start_fraction"].as_f64().unwrap() - 0.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn whole_file_positions_missing_artifact_falls_back() {
+        let ids = vec!["f0-a".to_string()];
+        let groups = vec!["file-0".to_string()];
+        assert!(whole_file_positions_for(&ids, &groups, &[10], &["nope"]).is_none());
     }
 }
