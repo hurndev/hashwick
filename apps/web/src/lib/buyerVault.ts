@@ -500,12 +500,59 @@ export function exportRecoveryReceiptJson(swap: StoredBuyerSwap): string {
   return exportHashwickReceiptJson(swap);
 }
 
+function chainContextLabel(chain: HashwickChain, network?: HashwickNetwork): string {
+  const chainLabel = chain === 'kaspa' ? 'Kaspa (KAS)' : 'Bitcoin Cash (BCH)';
+  return network ? `${chainLabel} · ${network}` : chainLabel;
+}
+
+/**
+ * Reject receipts minted for a different blockchain/network than this
+ * storefront's: buyer vaults are chain-scoped, so importing another chain's
+ * receipt would strand the swap where no chain helper can service it.
+ * Receipts predating chain context (no header fields and no swapV1) carry
+ * nothing to check against and keep the legacy import path.
+ */
+function assertReceiptChainMatches(parsed: {
+  chain?: HashwickChain;
+  network?: HashwickNetwork;
+  swapV1?: PortableSwapV1;
+}): void {
+  const expectedChain = getActiveChain();
+  const expectedNetwork = getActiveNetwork();
+  const header = parsed.chain
+    ? { chain: parsed.chain, network: parsed.network }
+    : null;
+  const embedded = parsed.swapV1
+    ? { chain: parsed.swapV1.chain, network: parsed.swapV1.network }
+    : null;
+  if (
+    header &&
+    embedded &&
+    (header.chain !== embedded.chain ||
+      (header.network && embedded.network && header.network !== embedded.network))
+  ) {
+    throw new Error('Invalid Hashwick receipt: header and embedded swap disagree on chain.');
+  }
+  for (const candidate of [embedded, header]) {
+    if (!candidate) continue;
+    if (
+      candidate.chain !== expectedChain ||
+      (candidate.network && candidate.network !== expectedNetwork)
+    ) {
+      throw new Error(
+        `This receipt is for ${chainContextLabel(candidate.chain, candidate.network)}, but this storefront is ${chainContextLabel(expectedChain, expectedNetwork)}. Open the matching storefront to import it.`,
+      );
+    }
+  }
+}
+
 export function importRecoveryReceiptJson(rawText: string): StoredBuyerSwap {
   const parsed = JSON.parse(rawText) as {
     schema?: string;
     swap?: StoredBuyerSwap;
     swapV1?: PortableSwapV1;
   } & Partial<PortableHashwickReceipt>;
+  assertReceiptChainMatches(parsed);
   const swap = parsed.swap ?? (parsed as unknown as StoredBuyerSwap);
   if (parsed.schema === 'hashwick.receipt.v1' && !parsed.swap && parsed.swapV1 && parsed.listingId) {
     // The branch guards above prove the receipt shape; assert it for the mapper.

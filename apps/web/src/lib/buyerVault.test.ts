@@ -92,6 +92,50 @@ describe('buyerVault Phase 1.5 backups & 12-word recovery', () => {
     expect(importedEnc.kMasterHex).toBe(SAMPLE_SWAP.kMasterHex);
   });
 
+  it('rejects receipts from a different blockchain or network', async () => {
+    const plain = await exportHashwickReceiptAsync(SAMPLE_SWAP);
+    const before = loadBuyerVault().swaps.length;
+
+    // Kaspa receipt (header + embedded swap both retargeted) into the BCH vault.
+    const kaspa = JSON.parse(plain);
+    kaspa.chain = 'kaspa';
+    kaspa.network = 'testnet-10';
+    kaspa.swapV1.chain = 'kaspa';
+    kaspa.swapV1.network = 'testnet-10';
+    await expect(importHashwickReceiptAsync(JSON.stringify(kaspa))).rejects.toThrow(
+      /matching storefront/,
+    );
+
+    // Header-only mismatch (no embedded swap to agree with) is also rejected.
+    const headerOnly = JSON.parse(plain);
+    headerOnly.chain = 'kaspa';
+    headerOnly.network = 'testnet-10';
+    delete headerOnly.swapV1;
+    delete headerOnly.swap;
+    await expect(importHashwickReceiptAsync(JSON.stringify(headerOnly))).rejects.toThrow(
+      /matching storefront/,
+    );
+
+    // Header disagreeing with the embedded swap is invalid outright.
+    const disagreeing = JSON.parse(plain);
+    disagreeing.chain = 'kaspa';
+    disagreeing.network = 'testnet-10';
+    await expect(importHashwickReceiptAsync(JSON.stringify(disagreeing))).rejects.toThrow(
+      /disagree on chain/,
+    );
+
+    // Same chain, wrong network (BCH mainnet receipt on chipnet) is rejected.
+    const mainnet = JSON.parse(plain);
+    mainnet.network = 'mainnet';
+    mainnet.swapV1.network = 'mainnet';
+    await expect(importHashwickReceiptAsync(JSON.stringify(mainnet))).rejects.toThrow(
+      /matching storefront/,
+    );
+
+    // Nothing was imported by any of the rejected attempts.
+    expect(loadBuyerVault().swaps.length).toBe(before);
+  });
+
   it('restores desktop receipts carrying only the canonical swapV1 payload', async () => {
     // What the desktop client writes: receipt header + swapV1, no web-shaped `swap` record.
     const desktopReceipt = JSON.stringify({

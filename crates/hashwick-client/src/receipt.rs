@@ -83,6 +83,63 @@ pub fn swap_from_receipt(receipt: &PortableReceipt) -> Result<HashwickSwapBackup
     ))
 }
 
+/// Reject receipts minted for a different chain/network than the caller's.
+/// Single-chain clients (e.g. the web storefronts, whose vaults are
+/// chain-scoped) should import via [`swap_from_receipt_for_chain`]; the
+/// multi-chain desktop/CLI vaults keep using [`swap_from_receipt`] directly,
+/// since their swaps carry their own chain context. Receipts predating
+/// chain context (no header fields and no `swapV1` payload) carry nothing
+/// to check against and pass.
+pub fn validate_receipt_chain(
+    receipt: &PortableReceipt,
+    expected_chain: hashwick_protocol::HashwickChain,
+    expected_network: hashwick_protocol::HashwickNetwork,
+) -> Result<(), ClientError> {
+    use hashwick_protocol::{HashwickChain, HashwickNetwork};
+
+    let header = receipt.chain.map(|chain| (chain, receipt.network));
+    let embedded = receipt
+        .swap_v1
+        .as_ref()
+        .map(|swap| (swap.chain, Some(swap.network)));
+    if let (Some((header_chain, header_network)), Some((embedded_chain, embedded_network))) =
+        (header, embedded)
+    {
+        if header_chain != embedded_chain || header_network != embedded_network {
+            return Err(ClientError::InvalidInput(
+                "receipt header and embedded swap disagree on chain/network".to_string(),
+            ));
+        }
+    }
+    let mismatch = |chain: HashwickChain, network: Option<HashwickNetwork>| {
+        chain != expected_chain
+            || network.map_or(false, |network| network != expected_network)
+    };
+    let describe = |chain: HashwickChain, network: Option<HashwickNetwork>| match network {
+        Some(network) => format!("{chain:?}/{network:?}"),
+        None => format!("{chain:?}"),
+    };
+    for (chain, network) in [embedded, header].into_iter().flatten() {
+        if mismatch(chain, network) {
+            return Err(ClientError::InvalidInput(format!(
+                "receipt is for {} but this client is configured for {expected_chain:?}/{expected_network:?}; import it on the matching chain",
+                describe(chain, network)
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// [`swap_from_receipt`] plus chain/network enforcement for single-chain clients.
+pub fn swap_from_receipt_for_chain(
+    receipt: &PortableReceipt,
+    expected_chain: hashwick_protocol::HashwickChain,
+    expected_network: hashwick_protocol::HashwickNetwork,
+) -> Result<HashwickSwapBackup, ClientError> {
+    validate_receipt_chain(receipt, expected_chain, expected_network)?;
+    swap_from_receipt(receipt)
+}
+
 /// Map the legacy web `StoredBuyerSwap` record onto the canonical swap backup. Chain,
 /// network, and storefront are not part of the legacy record, so they must come from the
 /// receipt header.
@@ -297,6 +354,53 @@ mod tests {
         let json = serde_json::to_string(&receipt).unwrap();
         let parsed: PortableReceipt = serde_json::from_str(&json).unwrap();
         assert_eq!(swap_from_receipt(&parsed).unwrap(), swap);
+    }
+
+    #[test]
+    fn receipt_chain_validation_rejects_other_chains_and_networks() {
+        let swap = sample_swap();
+        let receipt = receipt_from_swap(&swap);
+
+        // Matching chain+network passes and yields the swap.
+        assert!(validate_receipt_chain(
+            &receipt,
+            HashwickChain::Bch,
+            HashwickNetwork::Chipnet
+        )
+        .is_ok());
+        assert_eq!(
+            swap_from_receipt_for_chain(&receipt, HashwickChain::Bch, HashwickNetwork::Chipnet)
+                .unwrap(),
+            swap
+        );
+
+        // Different chain is rejected.
+        assert!(validate_receipt_chain(
+            &receipt,
+            HashwickChain::Kaspa,
+            HashwickNetwork::Testnet10
+        )
+        .is_err());
+        // Same chain, different network is rejected.
+        assert!(validate_receipt_chain(
+            &receipt,
+            HashwickChain::Bch,
+            HashwickNetwork::Mainnet
+        )
+        .is_err());
+
+        // Header disagreeing with the embedded swap is invalid outright.
+        let mut tampered = receipt.clone();
+        tampered.chain = Some(HashwickChain::Kaspa);
+        tampered.network = Some(HashwickNetwork::Testnet10);
+        assert!(validate_receipt_chain(&receipt, HashwickChain::Bch, HashwickNetwork::Chipnet)
+            .is_ok());
+        assert!(validate_receipt_chain(
+            &tampered,
+            HashwickChain::Kaspa,
+            HashwickNetwork::Testnet10
+        )
+        .is_err());
     }
 
     #[test]

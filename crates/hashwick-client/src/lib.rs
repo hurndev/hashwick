@@ -15,6 +15,7 @@ pub mod workflow;
 pub use error::ClientError;
 pub use receipt::{
     encrypt_receipt_json, parse_receipt, receipt_from_swap, swap_from_receipt,
+    swap_from_receipt_for_chain, validate_receipt_chain,
 };
 pub use hashwick_protocol::{
     FulfillmentMode, HashwickChain, HashwickNetwork, HashwickSwapBackup, IndexerInfo,
