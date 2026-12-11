@@ -344,7 +344,6 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
               <CoverArt
                 category={featuredListing.category}
                 imageUrl={featuredListing.cover?.url ?? null}
-                noCover={!featuredListing.cover}
                 thumbSrcSet={
                   featuredListing.cover?.thumbBaseUrl
                     ? buildCoverSrcSet(featuredListing.cover.thumbBaseUrl)

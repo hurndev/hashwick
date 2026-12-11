@@ -137,8 +137,12 @@ export const VerifiedCoverArt: React.FC<{
       imageUrl = url;
     }
   }
+  // A missing cover is not a verification failure: the "No cover provided"
+  // label (rendered by CoverArt below) is the only chip for that case, and
+  // the verification warning applies only when a cover actually exists.
   const showWarning =
-    state === 'mismatch' || state === 'unverified' || (state === 'pending' && timedOut);
+    Boolean(cover) &&
+    (state === 'mismatch' || state === 'unverified' || (state === 'pending' && timedOut));
 
   return (
     <div className={`relative h-full w-full ${className ?? ''}`}>
