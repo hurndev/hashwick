@@ -476,7 +476,7 @@ export const WalletConnectModal: React.FC<WalletConnectModalProps> = ({
           </div>
         )}
 
-        {!isKaspa && network !== 'mainnet' && faucetStatus?.enabled && (
+        {!isKaspa && network !== 'mainnet' && connectedWallet && faucetStatus?.enabled && (
           <div className="rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] p-3 space-y-2">
             <div className="flex items-baseline justify-between gap-2">
               <span className="text-sm font-semibold text-[var(--hw-ink)]">Free testnet funds</span>
@@ -504,15 +504,13 @@ export const WalletConnectModal: React.FC<WalletConnectModalProps> = ({
                 <button
                   type="button"
                   onClick={() => void handleClaimFaucet()}
-                  disabled={faucetBusy || !connectedWallet}
+                  disabled={faucetBusy}
                   className="w-full inline-flex items-center justify-center gap-2 rounded-xl px-3 py-2 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-60 cursor-pointer"
                 >
                   {faucetBusy && <Loader2 className="h-4 w-4 animate-spin" />}
-                  {connectedWallet
-                    ? faucetStatus.dripSats
-                      ? `Claim ${formatFaucetSats(faucetStatus.dripSats)}`
-                      : 'Claim test funds'
-                    : 'Connect a wallet to claim'}
+                  {faucetStatus.dripSats
+                    ? `Claim ${formatFaucetSats(faucetStatus.dripSats)}`
+                    : 'Claim test funds'}
                 </button>
               </>
             )}
