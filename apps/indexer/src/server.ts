@@ -1,4 +1,4 @@
-import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { brotliCompressSync, constants as zlibConstants, gzipSync } from 'node:zlib';
@@ -69,6 +69,7 @@ import {
   decodeTransaction,
   encodeDataPush,
   encodeLockingBytecodeP2pkh,
+  encodePrivateKeyWif,
   encodeTransaction,
   generateSigningSerializationBch,
   hash160,
@@ -174,11 +175,13 @@ export interface IndexerServerOptions {
    */
   kaspaTxLookupTimeoutMs?: number;
   /**
-   * Optional testnet faucet: hot wallet key whose derived P2PKH address funds
-   * fixed drips via POST /api/faucet. BCH only; unset disables the faucet.
-   * Keep the float small — this key lives on the server.
+   * Optional testnet faucet (BCH only). When enabled, the faucet key is
+   * generated once and persisted in indexer_state (same lifecycle as the
+   * moderator KEM keypair) — no secret material in environment config.
+   * The derived address is exposed via RunningIndexer.faucetAddress and the
+   * admin-only GET /api/admin/faucet (reveal=WIF for backup).
    */
-  faucet?: { privateKey: Uint8Array; dripSats: number };
+  faucet?: { enabled: boolean; dripSats: number };
 }
 
 export interface RunningIndexer {
@@ -499,23 +502,30 @@ export async function startIndexerServer(
   // Derived cover thumbnails live beside the blob dir, keyed `<sha>-<width>.webp`.
   const thumbsDir = join(dirname(opts.blobDir), 'thumbs');
 
-  // Testnet faucet identity (BCH only): derive the payout address from the
-  // configured hot key once at startup; misconfiguration fails fast.
+  // Testnet faucet identity (BCH only): generated once, persisted in
+  // indexer_state, derived address exposed for funding via the admin API.
   const faucet = (() => {
-    if (!opts.faucet || chain !== 'bch') return null;
-    const pubkey = secp256k1.getPublicKey(opts.faucet.privateKey, true);
+    if (!opts.faucet?.enabled || chain !== 'bch') return null;
+    let privateKey: Uint8Array;
+    const storedHex = store.getState('faucet_private_key');
+    if (storedHex && /^[0-9a-f]{64}$/i.test(storedHex)) {
+      privateKey = hexToBin(storedHex);
+    } else {
+      privateKey = randomBytes(32);
+      store.setState('faucet_private_key', binToHex(privateKey));
+    }
+    const pubkey = secp256k1.getPublicKey(privateKey, true);
     const lockingBytecode = encodeLockingBytecodeP2pkh(hash160(pubkey));
     const expectedPrefix = opts.network === 'mainnet' ? 'bitcoincash' : 'bchtest';
     const encoded = lockingBytecodeToCashAddress({ prefix: expectedPrefix, bytecode: lockingBytecode });
     if (typeof encoded === 'string') {
       throw new Error(`Invalid faucet key: could not derive faucet address (${encoded})`);
     }
-    const address = encoded.address;
     return {
-      privateKey: opts.faucet.privateKey,
+      privateKey,
       pubkey,
       lockingBytecode,
-      address,
+      address: encoded.address,
       expectedPrefix,
       dripSats: opts.faucet.dripSats,
     };
@@ -3296,6 +3306,48 @@ export async function startIndexerServer(
           approvalStatus: updated.approvalStatus,
         });
         sendJson(res, 200, { listing: enrichListing(updated), purgedBlobCount });
+        return;
+      }
+
+      // 5a0. Testnet faucet administration (moderator token required):
+      // address/balance for funding, WIF reveal (?reveal=1) for backup only.
+      if (req.method === 'GET' && path === '/api/admin/faucet') {
+        if (!adminTokenMatches(req.headers['x-admin-token'], opts.adminToken)) {
+          sendJson(res, 401, { error: 'Unauthorized' });
+          return;
+        }
+        if (!faucet) {
+          sendJson(res, 200, { enabled: false, chain, network: opts.network });
+          return;
+        }
+        let balanceSats: number | null = null;
+        if (opts.provider) {
+          try {
+            const utxos = await opts.provider.getUtxos(faucet.address);
+            balanceSats = utxos.reduce((sum, u) => sum + Number(u.satoshis), 0);
+          } catch {
+            balanceSats = null;
+          }
+        }
+        const reveal = url.searchParams.get('reveal') === '1';
+        sendJson(res, 200, {
+          enabled: true,
+          chain,
+          network: opts.network,
+          address: faucet.address,
+          dripSats: faucet.dripSats,
+          balanceSats,
+          claims24h: store.listFaucetClaimTimesSince(Date.now() - 24 * 60 * 60 * 1000).length,
+          keySource: 'generated',
+          ...(reveal
+            ? {
+                wif: encodePrivateKeyWif(
+                  faucet.privateKey,
+                  opts.network === 'mainnet' ? 'mainnet' : 'testnet',
+                ),
+              }
+            : {}),
+        });
         return;
       }
 

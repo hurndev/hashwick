@@ -1,5 +1,4 @@
 import { resolve } from 'node:path';
-import { decodePrivateKeyWif } from '@bitauth/libauth';
 import { ElectrumNetworkProvider } from 'cashscript';
 import { KaspaRestClient, type KaspaNetwork } from '@hashwick/contracts';
 import type { HashwickChain, HashwickNetwork } from '@hashwick/protocol';
@@ -82,25 +81,23 @@ if (policy !== 'free' && !feeAddress) {
   process.exit(1);
 }
 
-// Optional testnet faucet (BCH only): hot wallet key from env. Keep the
-// float small — this key lives on the server. Drip defaults to 500,000 sats.
-const faucetWif = process.env.HASHWICK_FAUCET_WIF?.trim() ?? '';
-let faucet: { privateKey: Uint8Array; dripSats: number } | undefined;
-if (faucetWif) {
+// Optional testnet faucet (BCH only): HASHWICK_FAUCET_ENABLED=1 turns it on.
+// The hot key is generated once and persisted in indexer_state — no key
+// material in env config. Fund the derived address (see startup log or the
+// moderation page). Drip defaults to 500,000 sats.
+const faucetEnabled =
+  process.env.HASHWICK_FAUCET_ENABLED === '1' || process.env.HASHWICK_FAUCET_ENABLED === 'true';
+let faucet: { enabled: boolean; dripSats: number } | undefined;
+if (faucetEnabled) {
   if (chain !== 'bch') {
-    console.error('[hashwick-indexer] HASHWICK_FAUCET_WIF set but chain is not bch; ignoring faucet.');
+    console.error('[hashwick-indexer] HASHWICK_FAUCET_ENABLED set but chain is not bch; ignoring faucet.');
   } else {
-    const decoded = decodePrivateKeyWif(faucetWif);
-    if (typeof decoded === 'string') {
-      console.error(`[hashwick-indexer] Invalid HASHWICK_FAUCET_WIF: ${decoded}`);
-      process.exit(1);
-    }
     const dripSats = Number(process.env.HASHWICK_FAUCET_DRIP_SATS ?? 500_000);
     if (!Number.isInteger(dripSats) || dripSats <= 0) {
       console.error('[hashwick-indexer] HASHWICK_FAUCET_DRIP_SATS must be a positive integer.');
       process.exit(1);
     }
-    faucet = { privateKey: decoded.privateKey, dripSats };
+    faucet = { enabled: true, dripSats };
   }
 }
 

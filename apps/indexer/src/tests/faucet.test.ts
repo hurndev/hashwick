@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { MockNetworkProvider } from 'cashscript';
 import {
   cashAddressToLockingBytecode,
+  decodePrivateKeyWif,
   decodeTransaction,
   encodeLockingBytecodeP2pkh,
   generateSigningSerializationBch,
@@ -20,17 +21,8 @@ import {
 import { secp256k1 } from '@noble/curves/secp256k1';
 import { startIndexerServer, type RunningIndexer } from '../index.js';
 
-const FAUCET_PRIVATE_KEY = new Uint8Array(32).fill(0x11);
 const DRIP_SATS = 500_000;
 const FUNDING_SATS = 600_000;
-
-function faucetAddress(): { address: string; lockingBytecode: Uint8Array; pubkey: Uint8Array } {
-  const pubkey = secp256k1.getPublicKey(FAUCET_PRIVATE_KEY, true);
-  const lockingBytecode = encodeLockingBytecodeP2pkh(hash160(pubkey));
-  const encoded = lockingBytecodeToCashAddress({ prefix: 'bchtest', bytecode: lockingBytecode });
-  assert.notEqual(typeof encoded, 'string');
-  return { address: (encoded as { address: string }).address, lockingBytecode, pubkey };
-}
 
 class FaucetMockProvider extends MockNetworkProvider {
   readonly sent: string[] = [];
@@ -45,12 +37,6 @@ async function startFaucetIndexer(
   fundingSats: number,
 ): Promise<{ indexer: RunningIndexer; workDir: string }> {
   const workDir = mkdtempSync(join(tmpdir(), 'hashwick-faucet-'));
-  const { address } = faucetAddress();
-  provider.addUtxo(address, {
-    txid: 'ab'.repeat(32),
-    vout: 1,
-    satoshis: fundingSats,
-  } as never);
   const indexer = await startIndexerServer({
     dbPath: join(workDir, 'indexer.sqlite'),
     blobDir: join(workDir, 'blobs'),
@@ -62,12 +48,23 @@ async function startFaucetIndexer(
     approvalRequired: false,
     adminToken: 'test-admin',
     provider,
-    faucet: { privateKey: FAUCET_PRIVATE_KEY, dripSats: DRIP_SATS },
+    faucet: { enabled: true, dripSats: DRIP_SATS },
   });
+  assert.ok(indexer.faucetAddress, 'faucet address generated at startup');
+  provider.addUtxo(indexer.faucetAddress, {
+    txid: 'ab'.repeat(32),
+    vout: 1,
+    satoshis: fundingSats,
+  } as never);
   return { indexer, workDir };
 }
 
-const RECIPIENT = 'bchtest:qqtestrecipientaddress0000000000000000000';
+function recipientAddress(hashByte: number): string {
+  const locking = encodeLockingBytecodeP2pkh(new Uint8Array(20).fill(hashByte));
+  return (
+    lockingBytecodeToCashAddress({ prefix: 'bchtest', bytecode: locking }) as { address: string }
+  ).address;
+}
 
 test('faucet is disabled when not configured', async () => {
   const workDir = mkdtempSync(join(tmpdir(), 'hashwick-faucet-off-'));
@@ -83,12 +80,13 @@ test('faucet is disabled when not configured', async () => {
     adminToken: 'test-admin',
   });
   try {
+    assert.equal(indexer.faucetAddress, null);
     const status = await (await fetch(`${indexer.baseUrl}/api/faucet/status`)).json();
     assert.equal(status.enabled, false);
     const claim = await fetch(`${indexer.baseUrl}/api/faucet`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ address: RECIPIENT }),
+      body: JSON.stringify({ address: recipientAddress(7) }),
     });
     assert.equal(claim.status, 503);
     assert.equal(((await claim.json()) as { code: string }).code, 'FAUCET_DISABLED');
@@ -102,8 +100,7 @@ test('faucet pays a signed drip and enforces address cooldown', async () => {
   const provider = new FaucetMockProvider();
   const { indexer, workDir } = await startFaucetIndexer(provider, FUNDING_SATS);
   try {
-    const { address: faucetAddr, lockingBytecode, pubkey } = faucetAddress();
-    assert.equal(indexer.faucetAddress, faucetAddr);
+    const faucetAddr = indexer.faucetAddress!;
 
     // Status reports balance from the mock UTXO set.
     const status = await (await fetch(`${indexer.baseUrl}/api/faucet/status`)).json();
@@ -112,14 +109,38 @@ test('faucet pays a signed drip and enforces address cooldown', async () => {
     assert.equal(status.balanceSats, FUNDING_SATS);
     assert.equal(status.address, faucetAddr);
 
-    // Use a well-formed recipient derived from a fixed pubkey hash.
-    const recipientLocking = encodeLockingBytecodeP2pkh(new Uint8Array(20).fill(7));
-    const recipient = (
-      lockingBytecodeToCashAddress({ prefix: 'bchtest', bytecode: recipientLocking }) as {
-        address: string;
-      }
+    // Admin endpoint: 401 without token, address/balance with it, WIF on reveal.
+    const noAuth = await fetch(`${indexer.baseUrl}/api/admin/faucet`);
+    assert.equal(noAuth.status, 401);
+    const admin = await (
+      await fetch(`${indexer.baseUrl}/api/admin/faucet`, {
+        headers: { 'x-admin-token': 'test-admin' },
+      })
+    ).json();
+    assert.equal(admin.enabled, true);
+    assert.equal(admin.address, faucetAddr);
+    assert.equal(admin.keySource, 'generated');
+    const revealed = await (
+      await fetch(`${indexer.baseUrl}/api/admin/faucet?reveal=1`, {
+        headers: { 'x-admin-token': 'test-admin' },
+      })
+    ).json();
+    assert.equal(typeof revealed.wif, 'string');
+    const decodedKey = decodePrivateKeyWif(revealed.wif);
+    assert.notEqual(typeof decodedKey, 'string');
+    const revealedPub = secp256k1.getPublicKey(
+      (decodedKey as { privateKey: Uint8Array }).privateKey,
+      true,
+    );
+    const revealedAddr = (
+      lockingBytecodeToCashAddress({
+        prefix: 'bchtest',
+        bytecode: encodeLockingBytecodeP2pkh(hash160(revealedPub)),
+      }) as { address: string }
     ).address;
+    assert.equal(revealedAddr, faucetAddr);
 
+    const recipient = recipientAddress(7);
     const claimRes = await fetch(`${indexer.baseUrl}/api/faucet`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -143,11 +164,15 @@ test('faucet pays a signed drip and enforces address cooldown', async () => {
       Buffer.from(tx.outputs[0]!.lockingBytecode),
       Buffer.from((expectedDripLocking as { bytecode: Uint8Array }).bytecode),
     );
-    assert.equal(
-      tx.outputs[1]!.valueSatoshis,
-      BigInt(FUNDING_SATS - DRIP_SATS - 500),
-    );
+    assert.equal(tx.outputs[1]!.valueSatoshis, BigInt(FUNDING_SATS - DRIP_SATS - 500));
+    const unlocking = tx.inputs[0]!.unlockingBytecode;
+    assert.equal(unlocking[0], 65);
+    const sig = unlocking.subarray(1, 65);
     const hashType = SigningSerializationFlag.allOutputs | SigningSerializationFlag.forkId;
+    assert.equal(unlocking[65], hashType);
+    assert.equal(unlocking[66], 33);
+    const pubkey = unlocking.subarray(67);
+    const lockingBytecode = encodeLockingBytecodeP2pkh(hash160(pubkey));
     const sighash = hash256(
       generateSigningSerializationBch(
         {
@@ -161,13 +186,6 @@ test('faucet pays a signed drip and enforces address cooldown', async () => {
         },
       ),
     );
-    const unlocking = tx.inputs[0]!.unlockingBytecode;
-    // push(sig65) || push(pubkey33)
-    assert.equal(unlocking[0], 65);
-    const sig = unlocking.subarray(1, 65);
-    assert.equal(unlocking[65], hashType);
-    assert.equal(unlocking[66], 33);
-    assert.deepEqual(Buffer.from(unlocking.subarray(67)), Buffer.from(pubkey));
     // BCH-construction Schnorr (not BIP340): verify with libauth's counterpart.
     assert.equal(
       libauthSecp256k1.verifySignatureSchnorr(sig.subarray(0, 64), pubkey, sighash),
@@ -188,9 +206,10 @@ test('faucet pays a signed drip and enforces address cooldown', async () => {
 
     // Wrong-network address is rejected before any broadcast.
     const mainnetAddr = (
-      lockingBytecodeToCashAddress({ prefix: 'bitcoincash', bytecode: recipientLocking }) as {
-        address: string;
-      }
+      lockingBytecodeToCashAddress({
+        prefix: 'bitcoincash',
+        bytecode: encodeLockingBytecodeP2pkh(new Uint8Array(20).fill(7)),
+      }) as { address: string }
     ).address;
     const wrongNet = await fetch(`${indexer.baseUrl}/api/faucet`, {
       method: 'POST',
@@ -209,16 +228,10 @@ test('faucet reports empty when no UTXO can fund a drip', async () => {
   const provider = new FaucetMockProvider();
   const { indexer, workDir } = await startFaucetIndexer(provider, 1_000);
   try {
-    const recipientLocking = encodeLockingBytecodeP2pkh(new Uint8Array(20).fill(9));
-    const recipient = (
-      lockingBytecodeToCashAddress({ prefix: 'bchtest', bytecode: recipientLocking }) as {
-        address: string;
-      }
-    ).address;
     const res = await fetch(`${indexer.baseUrl}/api/faucet`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ address: recipient }),
+      body: JSON.stringify({ address: recipientAddress(9) }),
     });
     assert.equal(res.status, 503);
     assert.equal(((await res.json()) as { code: string }).code, 'FAUCET_EMPTY');
@@ -226,5 +239,31 @@ test('faucet reports empty when no UTXO can fund a drip', async () => {
   } finally {
     await indexer.close();
     rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test('faucet key persists across restarts', async () => {
+  const provider = new FaucetMockProvider();
+  const first = await startFaucetIndexer(provider, FUNDING_SATS);
+  const firstAddress = first.indexer.faucetAddress;
+  await first.indexer.close();
+  const second = await startIndexerServer({
+    dbPath: join(first.workDir, 'indexer.sqlite'),
+    blobDir: join(first.workDir, 'blobs'),
+    network: 'chipnet',
+    name: 'Faucet Test Indexer',
+    policy: 'free',
+    feeAddress: null,
+    minFeeSats: 0,
+    approvalRequired: false,
+    adminToken: 'test-admin',
+    provider,
+    faucet: { enabled: true, dripSats: DRIP_SATS },
+  });
+  try {
+    assert.equal(second.faucetAddress, firstAddress);
+  } finally {
+    await second.close();
+    rmSync(first.workDir, { recursive: true, force: true });
   }
 });
