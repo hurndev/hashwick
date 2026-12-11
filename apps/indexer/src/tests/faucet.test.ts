@@ -35,6 +35,7 @@ class FaucetMockProvider extends MockNetworkProvider {
 async function startFaucetIndexer(
   provider: FaucetMockProvider,
   fundingSats: number,
+  dripSats: number = DRIP_SATS,
 ): Promise<{ indexer: RunningIndexer; workDir: string }> {
   const workDir = mkdtempSync(join(tmpdir(), 'hashwick-faucet-'));
   const indexer = await startIndexerServer({
@@ -48,7 +49,7 @@ async function startFaucetIndexer(
     approvalRequired: false,
     adminToken: 'test-admin',
     provider,
-    faucet: { enabled: true, dripSats: DRIP_SATS },
+    faucet: { enabled: true, dripSats },
   });
   assert.ok(indexer.faucetAddress, 'faucet address generated at startup');
   provider.addUtxo(indexer.faucetAddress, {
@@ -224,18 +225,61 @@ test('faucet pays a signed drip and enforces address cooldown', async () => {
   }
 });
 
-test('faucet reports empty when no UTXO can fund a drip', async () => {
+test('faucet reports empty when no UTXO can fund a drip (and the failed attempt burns no IP token)', async () => {
   const provider = new FaucetMockProvider();
   const { indexer, workDir } = await startFaucetIndexer(provider, 1_000);
   try {
+    const recipient = recipientAddress(9);
     const res = await fetch(`${indexer.baseUrl}/api/faucet`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ address: recipientAddress(9) }),
+      body: JSON.stringify({ address: recipient }),
     });
     assert.equal(res.status, 503);
     assert.equal(((await res.json()) as { code: string }).code, 'FAUCET_EMPTY');
     assert.equal(provider.sent.length, 0);
+
+    // Fund the faucet: the same address can claim immediately (the failed
+    // attempt above must not have consumed the per-IP token).
+    provider.addUtxo(indexer.faucetAddress!, {
+      txid: 'cd'.repeat(32),
+      vout: 0,
+      satoshis: FUNDING_SATS,
+    } as never);
+    const retry = await fetch(`${indexer.baseUrl}/api/faucet`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ address: recipient }),
+    });
+    assert.equal(retry.status, 200);
+    assert.equal(provider.sent.length, 1);
+  } finally {
+    await indexer.close();
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test('faucet enforces the per-IP hourly limit across different addresses', async () => {
+  const provider = new FaucetMockProvider();
+  const { indexer, workDir } = await startFaucetIndexer(provider, FUNDING_SATS, 10_000);
+  try {
+    for (let i = 1; i <= 5; i++) {
+      const res = await fetch(`${indexer.baseUrl}/api/faucet`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ address: recipientAddress(i) }),
+      });
+      assert.equal(res.status, 200, `claim ${i} should succeed`);
+    }
+    const sixth = await fetch(`${indexer.baseUrl}/api/faucet`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ address: recipientAddress(6) }),
+    });
+    assert.equal(sixth.status, 429);
+    const body = (await sixth.json()) as { code: string; retryAfterSec: number };
+    assert.equal(body.code, 'RATE_LIMITED');
+    assert.ok(body.retryAfterSec > 0 && body.retryAfterSec <= 3600);
   } finally {
     await indexer.close();
     rmSync(workDir, { recursive: true, force: true });

@@ -9,6 +9,24 @@ export class FixedWindowRateLimiter {
     private readonly windowMs: number,
   ) {}
 
+  /** Non-consuming check: would `consume` succeed right now, and if not, when does the window reset? */
+  peek(key: string): { allowed: boolean; remaining: number; retryAfterSec: number } {
+    const now = Date.now();
+    const windowStart = this.windows.get(key) ?? 0;
+    if (now - windowStart >= this.windowMs) {
+      return { allowed: true, remaining: this.limit, retryAfterSec: 0 };
+    }
+    const used = this.hits.get(key) ?? 0;
+    if (used >= this.limit) {
+      return {
+        allowed: false,
+        remaining: 0,
+        retryAfterSec: Math.max(1, Math.ceil((windowStart + this.windowMs - now) / 1000)),
+      };
+    }
+    return { allowed: true, remaining: this.limit - used, retryAfterSec: 0 };
+  }
+
   consume(key: string): { allowed: boolean; remaining: number } {
     const now = Date.now();
     const windowStart = this.windows.get(key) ?? 0;

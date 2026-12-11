@@ -534,7 +534,7 @@ export async function startIndexerServer(
   const FAUCET_ADDRESS_COOLDOWN_MS = 7 * 24 * 60 * 60 * 1000;
   const FAUCET_DAILY_CAP = 10;
   const faucetInflight = new Set<string>();
-  const faucetIpLimiter = new FixedWindowRateLimiter(1, 60 * 60 * 1000);
+  const faucetIpLimiter = new FixedWindowRateLimiter(5, 60 * 60 * 1000);
   const thumbInflight = new Map<string, Promise<Buffer | null>>();
   const requestLimiter = new FixedWindowRateLimiter(opts.requestRatePerMinute ?? 30, 60_000);
   const blobLimiter = new FixedWindowRateLimiter(opts.blobUploadRatePerMinute ?? 2_400, 60_000);
@@ -1569,12 +1569,13 @@ export async function startIndexerServer(
           );
           return;
         }
-        if (!faucetIpLimiter.consume(clientKey(req, trustProxy)).allowed) {
+        const ipPeek = faucetIpLimiter.peek(clientKey(req, trustProxy));
+        if (!ipPeek.allowed) {
           sendJson(
             res,
             429,
-            { error: 'Faucet rate limit exceeded; retry in an hour', code: 'RATE_LIMITED', retryAfterSec: 3600 },
-            { 'retry-after': '3600' },
+            { error: 'Faucet rate limit exceeded', code: 'RATE_LIMITED', retryAfterSec: ipPeek.retryAfterSec },
+            { 'retry-after': String(ipPeek.retryAfterSec) },
           );
           return;
         }
@@ -1651,6 +1652,18 @@ export async function startIndexerServer(
             ...push(sigWithHashType),
             ...push(faucet.pubkey),
           ]);
+          // Consume the IP token only now that a broadcastable tx exists, so
+          // failed attempts (empty faucet, provider errors) don't burn it.
+          if (!faucetIpLimiter.consume(clientKey(req, trustProxy)).allowed) {
+            const retryAfterSec = faucetIpLimiter.peek(clientKey(req, trustProxy)).retryAfterSec;
+            sendJson(
+              res,
+              429,
+              { error: 'Faucet rate limit exceeded', code: 'RATE_LIMITED', retryAfterSec },
+              { 'retry-after': String(retryAfterSec) },
+            );
+            return;
+          }
           const txid = await opts.provider.sendRawTransaction(binToHex(encodeTransaction(tx)));
           store.recordFaucetClaim(address, txid, faucet.dripSats, Date.now());
           sendJson(res, 200, { txid, amountSats: faucet.dripSats, address });
