@@ -19,6 +19,7 @@ import {
 } from '../lib/walletConnector';
 import {
   chainNetworkBadgeLabel,
+  chainUnit,
   type HashwickChain,
   type HashwickNetwork,
 } from '../lib/chainConfig';
@@ -213,6 +214,9 @@ export const WalletConnectModal: React.FC<WalletConnectModalProps> = ({
       cancelled = true;
     };
   }, [open, isKaspa, connectedWallet?.address]);
+
+  const formatFaucetSats = (sats: number) =>
+    `${(sats / 1e8).toFixed(8).replace(/\.?0+$/, '')} ${chainUnit(chain, network)}`;
 
   const handleClaimFaucet = async () => {
     const address = connectedWallet?.address;
@@ -506,6 +510,7 @@ export const WalletConnectModal: React.FC<WalletConnectModalProps> = ({
           faucetStatus?.enabled &&
           !faucetRecentlyClaimed(connectedWallet.address) && (
             <div className="rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] p-3 space-y-2">
+              <div className="text-sm font-semibold text-[var(--hw-ink)]">Free testnet funds</div>
               {faucetError && (
                 <div className="rounded-lg bg-[var(--hw-warning-soft)] border border-[var(--hw-warning)]/30 px-3 py-2 text-sm text-[var(--hw-warning)]">
                   {faucetError}
@@ -518,7 +523,9 @@ export const WalletConnectModal: React.FC<WalletConnectModalProps> = ({
                 className="w-full inline-flex items-center justify-center gap-2 rounded-xl px-3 py-2 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-60 cursor-pointer"
               >
                 {faucetBusy && <Loader2 className="h-4 w-4 animate-spin" />}
-                Free tBCH
+                {faucetStatus.dripSats
+                  ? `Claim ${formatFaucetSats(faucetStatus.dripSats)}`
+                  : 'Claim test funds'}
               </button>
             </div>
           )}
