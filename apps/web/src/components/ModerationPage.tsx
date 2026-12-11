@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Ban,
   Download,
+  Droplets,
   Eye,
   EyeOff,
   Flag,
@@ -18,10 +19,12 @@ import {
   banCreatorLive,
   fetchAdminBlobObjectUrl,
   fetchAdminListingsLive,
+  fetchAdminFaucetLive,
   fetchBannedCreatorsLive,
   fetchDefectReportsLive,
   moderateListingLive,
   unbanCreatorLive,
+  type LiveAdminFaucetStatus,
   type LiveBannedCreator,
   type LiveDefectReport,
   type LiveWalletStatus,
@@ -36,7 +39,7 @@ interface ModerationPageProps {
   onBack: () => void;
 }
 
-type ModerationTab = 'listings' | 'reports' | 'banned';
+type ModerationTab = 'listings' | 'reports' | 'banned' | 'faucet';
 
 type ListingBody = RemoteSignedListingRow['signedListing']['body'];
 type ListingPreview = ListingBody['previews'][number];
@@ -416,6 +419,9 @@ export const ModerationPage: React.FC<ModerationPageProps> = ({
   const [expandedListingId, setExpandedListingId] = useState<string | null>(null);
   const [banConfirmListingId, setBanConfirmListingId] = useState<string | null>(null);
   const [banReason, setBanReason] = useState('');
+  const [faucetStatus, setFaucetStatus] = useState<LiveAdminFaucetStatus | null>(null);
+  const [faucetWif, setFaucetWif] = useState<string | null>(null);
+  const [faucetRevealBusy, setFaucetRevealBusy] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -423,16 +429,18 @@ export const ModerationPage: React.FC<ModerationPageProps> = ({
     setLoading(true);
     try {
       const token = adminToken.trim();
-      const [nextReports, nextListings, nextBannedCreators] = await Promise.all([
+      const [nextReports, nextListings, nextBannedCreators, nextFaucetStatus] = await Promise.all([
         fetchDefectReportsLive(),
         walletStatus || token
           ? fetchAdminListingsLive(token || undefined).catch(() => [])
           : Promise.resolve([]),
         token ? fetchBannedCreatorsLive(token).catch(() => []) : Promise.resolve([]),
+        token ? fetchAdminFaucetLive(token).catch(() => null) : Promise.resolve(null),
       ]);
       setReports(nextReports);
       setListings(nextListings);
       setBannedCreators(nextBannedCreators);
+      setFaucetStatus(nextFaucetStatus);
     } finally {
       setLoading(false);
     }
@@ -441,6 +449,29 @@ export const ModerationPage: React.FC<ModerationPageProps> = ({
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  const formatFaucetSats = (sats: number | null | undefined) =>
+    sats === null || sats === undefined
+      ? '—'
+      : `${(sats / 1e8).toFixed(8).replace(/\.?0+$/, '')} ${chainUnit()}`;
+
+  const handleRevealFaucetKey = async () => {
+    const confirmed = window.confirm(
+      'Reveal the faucet private key (WIF)? Anyone with this key controls the faucet wallet. Only reveal it to back it up privately.',
+    );
+    if (!confirmed) return;
+    setFaucetRevealBusy(true);
+    setErrorMessage(null);
+    try {
+      const status = await fetchAdminFaucetLive(adminToken.trim(), true);
+      setFaucetStatus(status);
+      setFaucetWif(status.wif ?? null);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : String(err));
+    } finally {
+      setFaucetRevealBusy(false);
+    }
+  };
 
   const handleModerate = async (
     listingId: string,
@@ -605,6 +636,14 @@ export const ModerationPage: React.FC<ModerationPageProps> = ({
               {bannedCreators.length}
             </span>
           )}
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('faucet')}
+          className={tabClass('faucet')}
+        >
+          <Droplets className="h-4 w-4" />
+          Faucet
         </button>
       </div>
 
@@ -945,6 +984,98 @@ export const ModerationPage: React.FC<ModerationPageProps> = ({
                   </button>
                 </div>
               ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {activeTab === 'faucet' && (
+        <div className="space-y-4">
+          {!adminToken.trim() ? (
+            <div className="rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-10 text-center text-sm text-[var(--hw-ink-muted)]">
+              Enter a storefront admin token above to view the faucet.
+            </div>
+          ) : !faucetStatus?.enabled ? (
+            <div className="space-y-2 rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-10 text-center">
+              <Droplets className="mx-auto h-6 w-6 text-[var(--hw-ink-faint)]" />
+              <p className="text-sm font-semibold text-[var(--hw-ink)]">Faucet is disabled</p>
+              <p className="mx-auto max-w-md text-sm text-[var(--hw-ink-muted)]">
+                Set HASHWICK_FAUCET_ENABLED=1 on the indexer and restart it to enable testnet
+                drips. The faucet key is generated and stored server-side — no key env vars.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-4 rounded-2xl border border-[var(--hw-border)] bg-[var(--hw-surface)] p-5 sm:p-6">
+              <div className="space-y-1">
+                <h3 className="text-base font-bold text-[var(--hw-ink)]">Testnet faucet</h3>
+                <p className="text-sm text-[var(--hw-ink-muted)]">
+                  Send chipnet coins to this address to fund the faucet. Visitors claim fixed
+                  drips from the wallet modal; one drip per address per week.
+                </p>
+              </div>
+              <CopyableHash
+                label="Faucet address:"
+                value={faucetStatus.address ?? ''}
+                defaultExpanded
+                expandable={false}
+              />
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 text-sm">
+                <div>
+                  <div className="text-[var(--hw-ink-faint)]">Balance</div>
+                  <div className="font-mono-code font-semibold text-[var(--hw-ink)]">
+                    {formatFaucetSats(faucetStatus.balanceSats)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[var(--hw-ink-faint)]">Drip</div>
+                  <div className="font-mono-code font-semibold text-[var(--hw-ink)]">
+                    {formatFaucetSats(faucetStatus.dripSats)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[var(--hw-ink-faint)]">Claims (24h)</div>
+                  <div className="font-mono-code font-semibold text-[var(--hw-ink)]">
+                    {faucetStatus.claims24h ?? '—'}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[var(--hw-ink-faint)]">Key source</div>
+                  <div className="font-semibold text-[var(--hw-ink)]">
+                    {faucetStatus.keySource ?? '—'}
+                  </div>
+                </div>
+              </div>
+              {faucetWif ? (
+                <div className="space-y-2 rounded-xl border border-[var(--hw-warning)]/40 bg-[var(--hw-warning-soft)] p-4">
+                  <p className="text-sm font-semibold text-[var(--hw-warning)]">
+                    Faucet private key (WIF) — anyone with this key controls the faucet wallet.
+                    Store it privately and never share screenshots showing it.
+                  </p>
+                  <p className="break-all font-mono-code text-sm text-[var(--hw-ink)]">{faucetWif}</p>
+                  <button
+                    type="button"
+                    onClick={() => setFaucetWif(null)}
+                    className="inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-sm font-semibold border border-[var(--hw-border-strong)] bg-[var(--hw-bg)] text-[var(--hw-ink)] hover:border-[var(--hw-accent)] cursor-pointer"
+                  >
+                    <EyeOff className="h-4 w-4" />
+                    Hide key
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void handleRevealFaucetKey()}
+                  disabled={faucetRevealBusy}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--hw-border-strong)] bg-[var(--hw-bg)] px-3.5 py-2 text-sm font-semibold text-[var(--hw-ink)] hover:border-[var(--hw-accent)] disabled:opacity-50 cursor-pointer"
+                >
+                  {faucetRevealBusy ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Eye className="h-4 w-4" />
+                  )}
+                  Reveal faucet key (backup)
+                </button>
+              )}
             </div>
           )}
         </div>

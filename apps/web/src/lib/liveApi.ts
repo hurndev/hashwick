@@ -1944,6 +1944,33 @@ export type LiveRequestsResult =
   | { ok: true; requests: LivePurchaseRequest[] }
   | { ok: false };
 
+export interface LiveAdminFaucetStatus extends LiveFaucetStatus {
+  claims24h?: number;
+  keySource?: string | null;
+  wif?: string;
+}
+
+/** Admin faucet view (address/balance for funding; WIF only when reveal=true). */
+export async function fetchAdminFaucetLive(
+  adminToken: string,
+  reveal = false,
+): Promise<LiveAdminFaucetStatus> {
+  const res = await fetch(
+    `${INDEXER_URL}/api/admin/faucet${reveal ? '?reveal=1' : ''}`,
+    {
+      headers: { 'x-admin-token': adminToken },
+      signal: AbortSignal.timeout(8_000),
+    },
+  );
+  const json = (await res.json().catch(() => null)) as
+    | (LiveAdminFaucetStatus & { error?: string })
+    | null;
+  if (!res.ok || !json) {
+    throw new Error(json?.error ?? `Faucet status fetch failed (${res.status})`);
+  }
+  return json;
+}
+
 export async function fetchLiveRequests(): Promise<LiveRequestsResult> {
   const json = await fetchPolledJson<{ requests: LivePurchaseRequest[] }>(
     'requests',
