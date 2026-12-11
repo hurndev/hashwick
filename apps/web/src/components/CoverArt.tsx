@@ -10,6 +10,8 @@ interface CoverArtProps {
   /** Responsive derivative candidates (catalog surfaces); `imageUrl` is the fallback. */
   thumbSrcSet?: string;
   thumbSizes?: string;
+  /** True when the listing simply has no cover (default art is shown, labelled as such). */
+  noCover?: boolean;
   altText?: string;
   className?: string;
   /** `contain` shows the whole image with breathing room; `cover` fills and crops. */
@@ -28,6 +30,7 @@ export const CoverArt: React.FC<CoverArtProps> = ({
   imageUrl,
   thumbSrcSet,
   thumbSizes,
+  noCover = false,
   altText = 'Listing cover art',
   className = 'w-full h-full',
   fit = 'cover',
@@ -46,7 +49,20 @@ export const CoverArt: React.FC<CoverArtProps> = ({
     );
   }
 
-  return <CategoryCoverArt category={category} className={className} fit={fit} />;
+  return (
+    <div className={`relative ${className}`}>
+      <CategoryCoverArt
+        category={category}
+        className="absolute inset-0 h-full w-full"
+        fit={fit}
+      />
+      {noCover && (
+        <div className="absolute bottom-2 left-2 z-10 rounded-md bg-black/60 px-2 py-0.5 text-xs font-medium text-white/90">
+          No cover provided
+        </div>
+      )}
+    </div>
+  );
 };
 
 async function sha256HexOf(bytes: ArrayBuffer): Promise<string> {
@@ -131,8 +147,9 @@ export const VerifiedCoverArt: React.FC<{
         imageUrl={imageUrl}
         thumbSrcSet={thumbSrcSet}
         thumbSizes={thumbSrcSet ? '(max-width: 1024px) 100vw, 40vw' : undefined}
+        noCover={!cover}
         altText={altText}
-        className="absolute inset-0 h-full w-full"
+        className="h-full w-full"
         fit={fit}
       />
       {showWarning && (

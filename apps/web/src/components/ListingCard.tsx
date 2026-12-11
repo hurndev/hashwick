@@ -52,6 +52,7 @@ export const ListingCard: React.FC<ListingCardProps> = ({
         <CoverArt
           category={listing.category}
           imageUrl={listing.cover?.url ?? null}
+          noCover={!listing.cover}
           thumbSrcSet={
             listing.cover?.thumbBaseUrl ? buildCoverSrcSet(listing.cover.thumbBaseUrl) : undefined
           }
