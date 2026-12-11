@@ -20,7 +20,7 @@ import {
 } from 'lucide-react';
 import type { BrowserBchNetwork } from '@hashwick/contracts/browser';
 import { isValidHdXpub } from '@hashwick/contracts/browser';
-import { chainTicker, type HashwickChain, type HashwickNetwork } from '../lib/chainConfig';
+import { chainTicker, chainUnit, type HashwickChain, type HashwickNetwork } from '../lib/chainConfig';
 import {
   formatInactivityDuration,
   REFUND_TIMEOUT_OPTIONS,
@@ -301,6 +301,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
 
   const bchNetwork: BrowserBchNetwork = network === 'mainnet' ? 'mainnet' : 'chipnet';
   const ticker = chainTicker(chain);
+  const unit = chainUnit(chain);
   const autoFulfilment = useSellerAutoFulfilment({
     enabled: Boolean(browserVault || walletStatus) && !walletStatus?.outboundDaemonRunning,
     requests: relevantRequests,
@@ -898,7 +899,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
       )}
 
       {(browserVault || walletStatus) && (
-        <SellerSalesSummary aggregate={salesAggregate} ticker={ticker} loading={salesLoading} />
+        <SellerSalesSummary aggregate={salesAggregate} ticker={unit} loading={salesLoading} />
       )}
 
       <div id="seller-vault-card" className="scroll-mt-24">
@@ -1022,7 +1023,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
             </div>
             <div className="font-mono-code text-2xl font-bold text-[var(--hw-ink)]">
               {(walletStatus.balanceSats / 1e8).toFixed(6)}{' '}
-              {walletStatus.network === 'mainnet' ? 'BCH' : 'tBCH'}
+              {chainUnit('bch', walletStatus.network)}
             </div>
             <CopyableHash value={walletStatus.funderAddress} head={14} tail={6} />
           </div>
@@ -1034,7 +1035,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
             </div>
             <div className="font-mono-code text-2xl font-bold text-[var(--hw-verified)]">
               {(walletStatus.coldBalanceSats / 1e8).toFixed(6)}{' '}
-              {walletStatus.network === 'mainnet' ? 'BCH' : 'tBCH'}
+              {chainUnit('bch', walletStatus.network)}
             </div>
             <CopyableHash value={walletStatus.sellerColdAddress} head={14} tail={6} />
           </div>
@@ -1139,7 +1140,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                     Missing payout address
                   </div>
                   <p className="text-sm text-[var(--hw-ink-muted)] leading-relaxed">
-                    Add a {ticker} payout address in Settings &amp; Backup so funded escrows
+                    Add a {unit} payout address in Settings &amp; Backup so funded escrows
                     can be claimed automatically.
                   </p>
                   <button
@@ -1271,7 +1272,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                     </div>
                     <div className="truncate text-sm text-[var(--hw-ink-muted)]">
                       rev {row.revision} ·{' '}
-                      {(b.priceSats / 1e8).toFixed(8).replace(/0+$/, '').replace(/\.$/, '')} {ticker}
+                      {(b.priceSats / 1e8).toFixed(8).replace(/0+$/, '').replace(/\.$/, '')} {unit}
                       {' · '}
                       {chain === 'kaspa'
                         ? '~10s finality'
@@ -1361,7 +1362,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                         {hasSales && stats
                           ? `${stats.copies} ${
                               stats.copies === 1 ? 'copy' : 'copies'
-                            } · ${formatSatsAmount(stats.earnedSats, ticker)}`
+                            } · ${formatSatsAmount(stats.earnedSats, unit)}`
                           : salesLoading
                             ? 'Checking sales…'
                             : 'No sales yet'}
@@ -1422,7 +1423,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                         key={req.requestId}
                         request={req}
                         variant="incoming"
-                        ticker={ticker}
+                        ticker={unit}
                         listingTitle={listingTitleFor(req.listingId)}
                         unitPriceSats={listingInfoById.get(req.listingId)?.priceSats ?? null}
                         amount={saleAmountFor(req)}
@@ -1499,7 +1500,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                         key={req.requestId}
                         request={req}
                         variant="funded"
-                        ticker={ticker}
+                        ticker={unit}
                         listingTitle={listingTitleFor(req.listingId)}
                         unitPriceSats={listingInfoById.get(req.listingId)?.priceSats ?? null}
                         amount={saleAmountFor(req)}
@@ -1614,7 +1615,7 @@ export const SellerDashboardPage: React.FC<SellerDashboardPageProps> = ({
                         key={sale.request.requestId}
                         request={sale.request}
                         variant="fulfilled"
-                        ticker={ticker}
+                        ticker={unit}
                         listingTitle={sale.listingTitle}
                         unitPriceSats={sale.unitPriceSats}
                         amount={{

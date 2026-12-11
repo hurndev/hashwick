@@ -3,6 +3,7 @@ import { encodeKaspaAddress } from '@hashwick/contracts/browser';
 import {
   chainNetworkBadgeLabel,
   chainTicker,
+  chainUnit,
   getChainStorefrontUrl,
   getExplorerTxUrl,
   getInstantRefundTimeoutBlocks,
@@ -34,6 +35,13 @@ describe('chainConfig helpers', () => {
     expect(chainNetworkBadgeLabel('kaspa', 'testnet-10')).toBe('KAS Testnet-10');
     expect(chainNetworkBadgeLabel('bch', 'mainnet')).toBe('BCH Mainnet');
     expect(chainNetworkBadgeLabel('bch', 'chipnet')).toBe('BCH Chipnet');
+  });
+
+  it('uses testnet units on testnets and real units on mainnet', () => {
+    expect(chainUnit('bch', 'chipnet')).toBe('tBCH');
+    expect(chainUnit('bch', 'mainnet')).toBe('BCH');
+    expect(chainUnit('kaspa', 'testnet-10')).toBe('tKAS');
+    expect(chainUnit('kaspa', 'mainnet')).toBe('KAS');
   });
 
   it('uses chain-native instant refund timeouts', () => {

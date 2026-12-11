@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import type { WalletTransactionReview } from '../lib/walletConnector';
+import { chainUnit } from '../lib/chainConfig';
 
 interface TransactionBreakdownProps {
   review: WalletTransactionReview;
@@ -26,7 +27,7 @@ interface TransactionBreakdownProps {
 }
 
 function formatBch(satoshis: number): string {
-  return `${(satoshis / 1e8).toFixed(8).replace(/\.?0+$/, '')} BCH`;
+  return `${(satoshis / 1e8).toFixed(8).replace(/\.?0+$/, '')} ${chainUnit()}`;
 }
 
 function shorten(value: string, head = 10, tail = 6): string {

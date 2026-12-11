@@ -21,7 +21,7 @@ import {
 import type { Listing, ListingArtifactItem } from '../data/catalog';
 import {
   buildPaymentUri,
-  chainTicker,
+  chainUnit,
   type HashwickChain,
 } from '../lib/chainConfig';
 import { formatBlocksRemaining, formatFileSize } from '../lib/format';
@@ -127,7 +127,7 @@ const CopyableBchAmount: React.FC<{
   amountBch: number;
   ticker?: string;
   emphasis?: 'normal' | 'warning';
-}> = ({ amountBch, ticker = 'BCH', emphasis = 'normal' }) => {
+}> = ({ amountBch, ticker = chainUnit(), emphasis = 'normal' }) => {
   const [copied, setCopied] = useState(false);
   const amountText = String(amountBch);
   const handleCopy = () => {
@@ -229,7 +229,7 @@ export const ListingCheckoutPanel: React.FC<ListingCheckoutPanelProps> = (props)
     onReportDetailsChange,
     onShareKeyWithModeratorChange,
   } = props;
-  const ticker = chainTicker(chain);
+  const unit = chainUnit(chain);
   const isKaspa = chain === 'kaspa';
   // A known seller claim (mempool or confirmed) always wins over the refund path.
   const claimDetected = Boolean(
@@ -332,7 +332,7 @@ export const ListingCheckoutPanel: React.FC<ListingCheckoutPanelProps> = (props)
                           {negotiationStatus}
                         </p>
                         <p className="pl-6 text-sm text-[var(--hw-ink-muted)]">
-                          No {ticker} has been sent. You can cancel anytime.
+                          No {unit} has been sent. You can cancel anytime.
                         </p>
                       </div>
                     )}
@@ -374,7 +374,7 @@ export const ListingCheckoutPanel: React.FC<ListingCheckoutPanelProps> = (props)
                       Waiting for seller to approve &amp; seal offer
                     </div>
                     <p className="text-sm text-[var(--hw-ink-muted)] leading-relaxed">
-                      <strong className="text-[var(--hw-ink)]">No {ticker} is locked yet.</strong> Once the
+                      <strong className="text-[var(--hw-ink)]">No {unit} is locked yet.</strong> Once the
                       seller approves (usually{' '}
                       <strong className="text-[var(--hw-ink)]">
                         {listing.fulfillment.typicalWait}
@@ -457,21 +457,21 @@ export const ListingCheckoutPanel: React.FC<ListingCheckoutPanelProps> = (props)
                           <div className="flex items-start gap-2 font-semibold text-[var(--hw-warning)]">
                             <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
                             <span>
-                              Received {receivedBch} {ticker} of {expectedAmountBch} {ticker}
+                              Received {receivedBch} {unit} of {expectedAmountBch} {unit}
                             </span>
                           </div>
                           {canTopUpEscrow ? (
                             <p className="text-[var(--hw-ink-muted)] leading-relaxed">
                               Send the remaining{' '}
-                              <CopyableBchAmount amountBch={remainingBch} ticker={ticker} emphasis="warning" />{' '}
+                              <CopyableBchAmount amountBch={remainingBch} ticker={unit} emphasis="warning" />{' '}
                               to this same escrow address to complete your purchase right away (any
                               surplus is automatically refunded on-chain). Or wait for the timeout
-                              below to reclaim your {receivedBch} {ticker}.
+                              below to reclaim your {receivedBch} {unit}.
                             </p>
                           ) : (
                             <p className="text-[var(--hw-ink-muted)] leading-relaxed">
                               Maximum partial payments (4) reached for this escrow. Your{' '}
-                              <strong className="text-[var(--hw-ink)]">{receivedBch} {ticker}</strong> is
+                              <strong className="text-[var(--hw-ink)]">{receivedBch} {unit}</strong> is
                               safe—wait for the timeout below to reclaim it, then start a new
                               purchase.
                             </p>
@@ -550,7 +550,7 @@ export const ListingCheckoutPanel: React.FC<ListingCheckoutPanelProps> = (props)
                                   {refundBusy
                                     ? 'Signing & Refunding…'
                                     : escrowStatus?.canRefund
-                                      ? `Reclaim ${receivedBch} ${ticker}`
+                                      ? `Reclaim ${receivedBch} ${unit}`
                                       : `Reclaim after ${formatBlocksRemaining(escrowStatus?.blocksRemaining ?? refundTimeoutBlocks, chain)}`}
                                 </button>
                               </>
@@ -559,7 +559,7 @@ export const ListingCheckoutPanel: React.FC<ListingCheckoutPanelProps> = (props)
                         </div>
                       ) : (
                         <p className="text-sm text-[var(--hw-ink-muted)] leading-relaxed">
-                          Send <CopyableBchAmount amountBch={expectedAmountBch} ticker={ticker} /> to this escrow
+                          Send <CopyableBchAmount amountBch={expectedAmountBch} ticker={unit} /> to this escrow
                           address. If unclaimed, you can refund after{' '}
                           <strong className="text-[var(--hw-ink)]">{refundAfterLabel}</strong>.
                         </p>
@@ -610,7 +610,7 @@ export const ListingCheckoutPanel: React.FC<ListingCheckoutPanelProps> = (props)
                                     ? 'Submitting payment…'
                                     : `Confirm in ${connectedWallet.walletName}…`
                                   : canTopUpEscrow
-                                    ? `Send remaining (${payNowBch} ${ticker}) with ${connectedWallet.walletName}`
+                                    ? `Send remaining (${payNowBch} ${unit}) with ${connectedWallet.walletName}`
                                     : `Pay with ${connectedWallet.walletName}`}
                               </button>
                               {pendingBroadcast && (
@@ -639,8 +639,8 @@ export const ListingCheckoutPanel: React.FC<ListingCheckoutPanelProps> = (props)
                                 {payingBusy
                                   ? 'Sending from Dev Wallet…'
                                   : canTopUpEscrow
-                                    ? `Send remaining (${payNowBch} ${ticker})`
-                                    : `Pay from Dev Wallet (${payNowBch} ${ticker})`}
+                                    ? `Send remaining (${payNowBch} ${unit})`
+                                    : `Pay from Dev Wallet (${payNowBch} ${unit})`}
                               </button>
                             )}
                           </>
@@ -650,7 +650,7 @@ export const ListingCheckoutPanel: React.FC<ListingCheckoutPanelProps> = (props)
                             disabled={payingBusy}
                             className="inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold bg-[var(--hw-accent)] text-[var(--hw-accent-fg)] hover:bg-[var(--hw-accent-hover)] disabled:opacity-60 transition-colors cursor-pointer"
                           >
-                            Simulate {ticker} Payment
+                            Simulate {unit} Payment
                           </button>
                         )}
                       </div>
@@ -663,7 +663,7 @@ export const ListingCheckoutPanel: React.FC<ListingCheckoutPanelProps> = (props)
                           <Loader2 className="mt-0.5 h-3.5 w-3.5 shrink-0 animate-spin text-[var(--hw-accent)]" />
                           <span>
                             {paymentPhase === 'submitting'
-                              ? `Payment signed. Submitting it to the ${ticker} network and waiting for it to appear…`
+                              ? `Payment signed. Submitting it to the ${unit} network and waiting for it to appear…`
                               : `Confirm the payment in ${connectedWallet.walletName}.`}
                           </span>
                         </div>
@@ -686,7 +686,7 @@ export const ListingCheckoutPanel: React.FC<ListingCheckoutPanelProps> = (props)
                                 ? 'Submitting payment…'
                                 : `Confirm in ${connectedWallet.walletName}…`
                               : canTopUpEscrow
-                                ? `Send remaining (${payNowBch} ${ticker}) in ${connectedWallet.walletName}`
+                                ? `Send remaining (${payNowBch} ${unit}) in ${connectedWallet.walletName}`
                                 : `Pay with ${connectedWallet.walletName}`
                             : undefined
                         }
@@ -889,7 +889,7 @@ export const ListingCheckoutPanel: React.FC<ListingCheckoutPanelProps> = (props)
                   <div className="space-y-3 pt-1">
                     <div className="flex items-center gap-2 text-sm font-semibold text-[var(--hw-warning)]">
                       <RotateCcw className="h-4 w-4 shrink-0" />
-                      Escrow refunded — 100% of your {ticker} returned unilaterally
+                      Escrow refunded — 100% of your {unit} returned unilaterally
                     </div>
                     <p className="text-sm text-[var(--hw-ink-muted)] leading-relaxed">
                       Because {listing.creatorName} did not claim the escrow before the{' '}
@@ -898,7 +898,7 @@ export const ListingCheckoutPanel: React.FC<ListingCheckoutPanelProps> = (props)
                       </code>{' '}
                       timelock elapsed, your client broadcast the unilateral BIP68 CSV refund
                       transaction returning{' '}
-                      <strong className="text-[var(--hw-ink)]">{expectedAmountBch} {ticker}</strong>.
+                      <strong className="text-[var(--hw-ink)]">{expectedAmountBch} {unit}</strong>.
                     </p>
                     {liveSwap?.refundTxId && (
                       <CopyableHash

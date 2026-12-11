@@ -10,7 +10,7 @@ import {
 import { LISTING_CATEGORIES, STOREFRONT_INFO, type Category } from '../data/catalog';
 import {
   chainName,
-  chainTicker,
+  chainTicker, chainUnit,
   getActiveChain,
   getActiveNetwork,
   hoursToRefundBlocks,
@@ -200,6 +200,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
   const editBody = editingListing?.signedListing.body ?? null;
   const isKaspa = chain === 'kaspa';
   const ticker = chainTicker(chain);
+  const unit = chainUnit(chain);
   const [initialDraft] = useState(() => (editingListing ? null : loadPublishDraft()));
   const [title, setTitle] = useState(editBody?.title ?? initialDraft?.title ?? '');
   const [payoutAddress, setPayoutAddress] = useState(
@@ -604,14 +605,14 @@ export const PublishPage: React.FC<PublishPageProps> = ({
           priceSats = convertFiatCentsToSats(targetCents, fiatCurrency, activeRates);
           if (!Number.isFinite(priceSats) || priceSats < 2000) {
             throw new Error(
-              `Live ${ticker}/${fiatCurrency} exchange rate is unavailable right now. Switch to Fixed ${ticker} pricing or retry shortly.`,
+              `Live ${unit}/${fiatCurrency} exchange rate is unavailable right now. Switch to Fixed ${unit} pricing or retry shortly.`,
             );
           }
           pricingSpec = { displayCurrency: fiatCurrency, targetCents };
         } else {
           priceSats = Math.round(Number(priceBch) * 1e8);
           if (!Number.isFinite(priceSats) || priceSats < 2000) {
-            throw new Error(`Enter a valid price of at least 0.00002 ${ticker}.`);
+            throw new Error(`Enter a valid price of at least 0.00002 ${unit}.`);
           }
         }
       }
@@ -1517,7 +1518,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                   <div className={`grid gap-1 rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] p-1 ${isEditing ? 'grid-cols-1 min-[420px]:grid-cols-2' : 'grid-cols-1 min-[420px]:grid-cols-3'}`}>
                     {(
                       [
-                        ['bch', `Fixed ${ticker}`],
+                        ['bch', `Fixed ${unit}`],
                         ['fiat', 'Fiat-pegged'],
                         ...(isEditing ? [] : [['free', 'Free ($0)']]),
                       ] as Array<['bch' | 'fiat' | 'free', string]>
@@ -1542,7 +1543,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                   {pricingMode === 'bch' && (
                     <div>
                       <label className="block text-sm font-medium text-[var(--hw-ink-muted)] mb-1.5">
-                        {allowPayWhatYouWant ? `Minimum price (${ticker})` : `Price (${ticker})`} <span className="font-normal text-[var(--hw-ink-faint)]">(required)</span>
+                        {allowPayWhatYouWant ? `Minimum price (${unit})` : `Price (${unit})`} <span className="font-normal text-[var(--hw-ink-faint)]">(required)</span>
                       </label>
                       <input
                         type="text"
@@ -1595,7 +1596,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
                               fiatRates,
                             ) / 1e8
                           ).toFixed(6)}{' '}
-                          {ticker} at the current rate
+                          {unit} at the current rate
                         </p>
                       )}
                     </div>
@@ -1603,7 +1604,7 @@ export const PublishPage: React.FC<PublishPageProps> = ({
 
                   {pricingMode === 'free' && (
                     <div className="rounded-xl border border-[var(--hw-verified)]/30 bg-[var(--hw-verified-soft)] px-4 py-3 text-sm text-[var(--hw-verified)]">
-                      Anyone can download this release for free and optionally send you a {ticker} tip.
+                      Anyone can download this release for free and optionally send you a {unit} tip.
                     </div>
                   )}
 

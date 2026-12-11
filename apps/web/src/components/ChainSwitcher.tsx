@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, ExternalLink, RefreshCw } from 'lucide-react';
 import {
+  chainUnit,
   getChainStorefrontUrl,
   isKaspaDeployment,
   type HashwickChain,
@@ -123,7 +124,7 @@ export const ChainSwitcher: React.FC<ChainSwitcherProps> = ({
     },
   ];
 
-  const activeTicker = activeChain === 'kaspa' ? 'KAS' : 'BCH';
+  const activeTicker = chainUnit(activeChain, activeNetwork);
 
   const handleSelectChain = (targetChain: HashwickChain) => {
     setOpen(false);

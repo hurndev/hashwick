@@ -39,7 +39,7 @@ import {
   type LivePurchaseRequestStatus,
 } from '../lib/liveApi';
 import { isEscrowLockedSwap, isRequestOffered } from '../lib/requestStatus';
-import { chainTicker, type HashwickChain, type HashwickNetwork } from '../lib/chainConfig';
+import { chainUnit, type HashwickChain, type HashwickNetwork } from '../lib/chainConfig';
 import { downloadJsonFile } from '../lib/download';
 import { hexToBytes, wasmCrypto } from '../lib/wasmCrypto';
 import { sha256HexBrowser } from '../lib/sellerVaultStorage';
@@ -67,7 +67,7 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
   onRefreshLive,
   onBack,
 }) => {
-  const ticker = chainTicker(chain);
+  const unit = chainUnit(chain);
   const refundAddressPlaceholder =
     chain === 'kaspa'
       ? network === 'mainnet'
@@ -396,13 +396,13 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
             (liveUtxos.reduce((sum, u) => sum + u.satoshis, 0) / 1e8).toFixed(8),
           );
           setError(
-            `Cannot delete "${swap.listingTitle}": ${totalBch} ${ticker} is still unspent at ${swap.escrowAddress}. Claim your refund first so you don't lose the recovery key.`,
+            `Cannot delete "${swap.listingTitle}": ${totalBch} ${unit} is still unspent at ${swap.escrowAddress}. Claim your refund first so you don't lose the recovery key.`,
           );
           return;
         }
       } catch {
         setError(
-          `Could not verify whether "${swap.listingTitle}" has unspent ${ticker} on-chain. Save a receipt or check status before deleting.`,
+          `Could not verify whether "${swap.listingTitle}" has unspent ${unit} on-chain. Save a receipt or check status before deleting.`,
         );
         return;
       }
@@ -691,7 +691,7 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
                         </div>
                         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-sm text-[var(--hw-ink-muted)]">
                           <span className="font-mono-code font-semibold text-[var(--hw-ink)]">
-                            {swap.priceBch} {ticker}
+                            {swap.priceBch} {unit}
                           </span>
                           <span>·</span>
                           <span>
@@ -726,7 +726,7 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
                         <button
                           onClick={() => void handleDelete(swap)}
                           className="rounded-xl p-2 border border-[var(--hw-border)] bg-[var(--hw-bg)] text-[var(--hw-ink-muted)] hover:text-[var(--hw-warning)] cursor-pointer"
-                          title={`Remove from browser list (checks on-chain for unspent ${ticker} first)`}
+                          title={`Remove from browser list (checks on-chain for unspent ${unit} first)`}
                         >
                           <Trash2 className="h-4 w-4" />
                         </button>
@@ -742,7 +742,7 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
                       />
                     ) : (
                       <div className="rounded-xl bg-[var(--hw-bg)] border border-[var(--hw-border)] px-3.5 py-2.5 text-sm text-[var(--hw-ink-muted)]">
-                        Zero {ticker} locked yet — open this swap once the seller seals your offer.
+                        Zero {unit} locked yet — open this swap once the seller seals your offer.
                       </div>
                     )}
 
@@ -750,7 +750,7 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({
                       <div className="flex flex-wrap items-center justify-between gap-2 font-mono-code text-sm text-[var(--hw-ink-muted)] px-1">
                         <span>
                           {unspentSats > 0
-                            ? `Unspent: ${Number((unspentSats / 1e8).toFixed(8))} ${ticker} · `
+                            ? `Unspent: ${Number((unspentSats / 1e8).toFixed(8))} ${unit} · `
                             : ''}
                           Confirmations: {st.confirmations} / {swap.refundTimeoutBlocks} blocks
                         </span>

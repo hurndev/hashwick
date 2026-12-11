@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { CheckCircle2, Copy, Download, Loader2, ShieldCheck, Wallet, X } from 'lucide-react';
 import type { Listing } from '../data/catalog';
-import { chainTicker, type HashwickChain } from '../lib/chainConfig';
+import { chainTicker, chainUnit, type HashwickChain } from '../lib/chainConfig';
 import { kaspaWalletConnector } from '../lib/kaspaWalletConnector';
 import {
   exportHashwickReceiptJson,
@@ -41,6 +41,7 @@ export const DirectExtraCopiesPanel: React.FC<DirectExtraCopiesPanelProps> = ({
   onClose,
 }) => {
   const ticker = chainTicker(chain);
+  const unit = chainUnit(chain);
   const isKaspa = chain === 'kaspa';
   const [quantity, setQuantity] = useState(1);
   const [phase, setPhase] = useState<'pick' | 'waiting_invoice' | 'pay' | 'paid'>('pick');
@@ -237,7 +238,7 @@ export const DirectExtraCopiesPanel: React.FC<DirectExtraCopiesPanelProps> = ({
           </div>
           <p className="mt-0.5 text-sm text-[var(--hw-ink-muted)]">
             You already own the decryption key. Skip escrow and settle additional licenses in 1
-            direct {ticker} transaction with a creator-signed receipt.
+            direct {unit} transaction with a creator-signed receipt.
           </p>
         </div>
         <button
@@ -280,7 +281,7 @@ export const DirectExtraCopiesPanel: React.FC<DirectExtraCopiesPanelProps> = ({
               </button>
             </div>
             <span className="font-mono-code text-sm font-semibold text-[var(--hw-ink)]">
-              {totalBch} {ticker}
+              {totalBch} {unit}
             </span>
           </div>
           <button
@@ -304,7 +305,7 @@ export const DirectExtraCopiesPanel: React.FC<DirectExtraCopiesPanelProps> = ({
         <div className="space-y-4">
           <div className="rounded-xl border border-[var(--hw-verified)]/30 bg-[var(--hw-verified-soft)]/30 px-3.5 py-2.5 flex items-center gap-2 text-sm text-[var(--hw-verified)]">
             <ShieldCheck className="h-4 w-4 shrink-0" />
-            Creator ML-DSA-65 invoice verified · {signedInvoice.body.quantity}× ({totalBch} {ticker})
+            Creator ML-DSA-65 invoice verified · {signedInvoice.body.quantity}× ({totalBch} {unit})
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-[auto_1fr] gap-4 items-center">
             <div className="rounded-xl bg-white p-2.5 w-fit">
@@ -328,7 +329,7 @@ export const DirectExtraCopiesPanel: React.FC<DirectExtraCopiesPanelProps> = ({
                   ) : (
                     <Wallet className="h-4 w-4" />
                   )}
-                  {paying ? 'Sending…' : `Pay ${totalBch} {ticker} via ${connectedWallet.walletName}`}
+                  {paying ? 'Sending…' : `Pay ${totalBch} {unit} via ${connectedWallet.walletName}`}
                 </button>
               ) : (
                 <p className="text-sm text-[var(--hw-ink-muted)]">
@@ -346,7 +347,7 @@ export const DirectExtraCopiesPanel: React.FC<DirectExtraCopiesPanelProps> = ({
             <CheckCircle2 className="h-4 w-4 shrink-0" />
             Direct payment sent · {quantity} extra {quantity === 1 ? 'copy' : 'copies'} recorded
           </div>
-          <CopyableHash label={`${ticker} txid:`} value={paidTxId} />
+          <CopyableHash label={`${unit} txid:`} value={paidTxId} />
           <button
             type="button"
             onClick={() =>

@@ -12,7 +12,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { CATEGORIES, type Category, type Listing } from '../data/catalog';
-import { chainTicker, type HashwickChain } from '../lib/chainConfig';
+import { chainTicker, chainUnit, type HashwickChain } from '../lib/chainConfig';
 import { cleanCardFormatSummary } from '../lib/format';
 import { prefetchListingById } from '../lib/liveApi';
 import { buildCoverSrcSet, CoverArt } from './CoverArt';
@@ -75,6 +75,7 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
   onOpenSeller,
 }) => {
   const ticker = chainTicker(chain);
+  const unit = chainUnit(chain);
   const [activeCategory, setActiveCategory] = useState<Category>('All');
   const [onlyInstant, setOnlyInstant] = useState(false);
   const [onlyVerifiedDomain, setOnlyVerifiedDomain] = useState(false);
@@ -410,7 +411,7 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
                 <div className="pt-4 border-t border-[var(--hw-border)] flex flex-wrap items-center justify-between gap-4">
                   <div className="flex items-center gap-2.5">
                     <span className="inline-flex items-center rounded-full px-3 py-1 font-mono-code text-sm font-bold leading-none bg-[var(--hw-lime)] text-[var(--hw-lime-fg)]">
-                      {featuredListing.priceBch} {ticker}
+                      {featuredListing.priceBch} {unit}
                     </span>
                     {featuredListing.priceUsd > 0 && (
                       <span className="font-mono-code text-sm text-[var(--hw-ink-muted)]">

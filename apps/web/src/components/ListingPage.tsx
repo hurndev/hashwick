@@ -21,7 +21,7 @@ import {
 } from '../lib/checkoutTypes';
 import { formatRefundWindow } from '../lib/format';
 import {
-  chainTicker,
+  chainTicker, chainUnit,
   getInstantRefundTimeoutBlocks,
   isValidChainAddress,
   type HashwickChain,
@@ -190,6 +190,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
   const { fulfillment } = listing;
   const isKaspa = chain === 'kaspa';
   const ticker = chainTicker(chain);
+  const unit = chainUnit(chain);
   // Auto-hidden listings remain readable and resumable, but new orders are disabled.
   const isPaused = Boolean(listing.autoHidden && !listing.isFreeRelease);
   const instantRefundTimeout = getInstantRefundTimeoutBlocks(chain);
@@ -266,21 +267,21 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     instantFailureReason === 'offline'
       ? {
           title: 'Seller went offline',
-          body: `The seller went offline, so this Instant purchase was cancelled before any ${ticker} was sent. You can still buy it with Manual delivery, which usually takes ${fulfillment.typicalWait}. If it's never delivered, you can reclaim your ${ticker} after ${manualRefundLabel}.`,
+          body: `The seller went offline, so this Instant purchase was cancelled before any ${unit} was sent. You can still buy it with Manual delivery, which usually takes ${fulfillment.typicalWait}. If it's never delivered, you can reclaim your ${unit} after ${manualRefundLabel}.`,
         }
       : instantFailureReason === 'error'
         ? {
             title: 'Instant checkout failed',
-            body: `Instant checkout couldn't start, and no ${ticker} was sent. You can still buy it with Manual delivery, which usually takes ${fulfillment.typicalWait}. If it's never delivered, you can reclaim your ${ticker} after ${manualRefundLabel}.`,
+            body: `Instant checkout couldn't start, and no ${unit} was sent. You can still buy it with Manual delivery, which usually takes ${fulfillment.typicalWait}. If it's never delivered, you can reclaim your ${unit} after ${manualRefundLabel}.`,
           }
         : instantFailureReason === 'unconfirmed'
           ? {
               title: 'Seller availability unconfirmed',
-              body: `We couldn't confirm the seller is still online, so no ${ticker} was sent. Try again, or use Manual delivery, which usually takes ${fulfillment.typicalWait}. If it's never delivered, you can reclaim your ${ticker} after ${manualRefundLabel}.`,
+              body: `We couldn't confirm the seller is still online, so no ${unit} was sent. Try again, or use Manual delivery, which usually takes ${fulfillment.typicalWait}. If it's never delivered, you can reclaim your ${unit} after ${manualRefundLabel}.`,
             }
           : {
               title: 'Instant offer expired',
-              body: `The seller didn't respond within 30 seconds, so this Instant purchase was cancelled before any ${ticker} was sent. You can still buy it with Manual delivery, which usually takes ${fulfillment.typicalWait}. If it's never delivered, you can reclaim your ${ticker} after ${manualRefundLabel}.`,
+              body: `The seller didn't respond within 30 seconds, so this Instant purchase was cancelled before any ${unit} was sent. You can still buy it with Manual delivery, which usually takes ${fulfillment.typicalWait}. If it's never delivered, you can reclaim your ${unit} after ${manualRefundLabel}.`,
             };
   const ownedSwap =
     loadBuyerVault().swaps.find(
@@ -921,7 +922,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
             notifyOnce({
               key: `buyer-offer:${req.requestId}`,
               title: 'Your Hashwick offer is ready',
-              body: `"${runtime.listing.title}" is sealed and waiting for your ${ticker} payment.`,
+              body: `"${runtime.listing.title}" is sealed and waiting for your ${unit} payment.`,
               tag: `hashwick-buyer-${req.requestId}`,
             });
             setLiveSwap(verifiedSwap);
@@ -996,6 +997,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     runExpiryOnce,
     runUnsealOnce,
     ticker,
+    unit,
     transitionTo,
   ]);
 
@@ -1498,7 +1500,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
         persistSwap(
           { ...liveSwap, fundTxId: first.txid, fundVout: first.vout },
           'funding',
-          `Partial escrow payment (${receivedBch} ${ticker} received; ${remainingBch} ${ticker} remaining)`,
+          `Partial escrow payment (${receivedBch} ${unit} received; ${remainingBch} ${unit} remaining)`,
         );
       } else {
         setUnderpaidUtxos([]);
@@ -1506,7 +1508,7 @@ export const ListingPage: React.FC<ListingPageProps> = ({
     } catch {
       // ignore transient background poll errors
     }
-  }, [completeAfterFunding, listing.priceBch, liveSwap, persistSwap, purchaseQuantity, ticker]);
+  }, [completeAfterFunding, listing.priceBch, liveSwap, persistSwap, purchaseQuantity, unit]);
 
   useEffect(() => {
     if (stage !== 'funding' || !liveSwap?.isOnChainChipnet || liveSwap.fundTxId) return;

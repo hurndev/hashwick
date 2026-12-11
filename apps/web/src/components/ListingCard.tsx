@@ -1,7 +1,7 @@
 import React from 'react';
 import { AlertTriangle, ArrowUpRight, Globe, Pause } from 'lucide-react';
 import type { Listing } from '../data/catalog';
-import { chainTicker, type HashwickChain } from '../lib/chainConfig';
+import { chainUnit, type HashwickChain } from '../lib/chainConfig';
 import { cleanCardFormatSummary } from '../lib/format';
 import { formatFiatCents, prefetchListingById } from '../lib/liveApi';
 import { buildCoverSrcSet, CoverArt } from './CoverArt';
@@ -27,7 +27,7 @@ export const ListingCard: React.FC<ListingCardProps> = ({
   paused = false,
   pausedLabel = 'Paused (away)',
 }) => {
-  const ticker = chainTicker(chain);
+  const unit = chainUnit(chain);
   const handleKeyDown = (event: React.KeyboardEvent) => {
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
@@ -142,7 +142,7 @@ export const ListingCard: React.FC<ListingCardProps> = ({
                 <>
                   <span className="inline-flex items-center rounded-full px-3 py-1 font-mono-code text-sm font-bold leading-none bg-[var(--hw-lime)] text-[var(--hw-lime-fg)]">
                     {listing.priceBch}
-                    {listing.allowPayWhatYouWant ? '+' : ''} {ticker}
+                    {listing.allowPayWhatYouWant ? '+' : ''} {unit}
                   </span>
                   {listing.pricing ? (
                     <span className="font-mono-code text-sm text-[var(--hw-ink-muted)]">

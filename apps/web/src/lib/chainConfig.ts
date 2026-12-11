@@ -75,6 +75,23 @@ export function chainTicker(chain: HashwickChain = activeChain): 'KAS' | 'BCH' {
   return chain === 'kaspa' ? 'KAS' : 'BCH';
 }
 
+/**
+ * Display unit for amounts on this deployment: testnets read `tBCH`/`tKAS`
+ * so nobody mistakes test coins for real money. Derived purely from the
+ * active network — a mainnet deployment (VITE_HASHWICK_NETWORK=mainnet +
+ * indexer on mainnet) flips every label to `BCH`/`KAS` automatically, no
+ * code changes needed. Chain *names* in prose ("BCH wallet", "BCH block
+ * hash") deliberately stay `chainTicker`/`chainName`: tBCH is a unit, not
+ * a different chain.
+ */
+export function chainUnit(
+  chain: HashwickChain = activeChain,
+  network: HashwickNetwork = activeNetwork,
+): 'tBCH' | 'BCH' | 'tKAS' | 'KAS' {
+  if (chain === 'kaspa') return network === 'mainnet' ? 'KAS' : 'tKAS';
+  return network === 'mainnet' ? 'BCH' : 'tBCH';
+}
+
 export function chainName(chain: HashwickChain = activeChain): 'Kaspa' | 'Bitcoin Cash' {
   return chain === 'kaspa' ? 'Kaspa' : 'Bitcoin Cash';
 }

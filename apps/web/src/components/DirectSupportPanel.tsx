@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { CheckCircle2, Heart, Loader2, Wallet, X } from 'lucide-react';
-import { chainTicker, type HashwickChain } from '../lib/chainConfig';
+import { chainTicker, chainUnit, type HashwickChain } from '../lib/chainConfig';
 import { kaspaWalletConnector } from '../lib/kaspaWalletConnector';
 import { bchWalletConnector, type ConnectedWalletState } from '../lib/walletConnector';
 import { CopyableHash } from './CopyableHash';
@@ -30,6 +30,7 @@ export const DirectSupportPanel: React.FC<DirectSupportPanelProps> = ({
   onClose,
 }) => {
   const ticker = chainTicker(chain);
+  const unit = chainUnit(chain);
   const isKaspa = chain === 'kaspa';
   const hasListingBase = typeof defaultAmountBch === 'number' && defaultAmountBch > 0;
   const initialBch = hasListingBase ? defaultAmountBch : 0.01;
@@ -53,9 +54,9 @@ export const DirectSupportPanel: React.FC<DirectSupportPanelProps> = ({
         { label: '5×', bch: defaultAmountBch * 5 },
       ]
     : [
-        { label: `0.005 ${ticker}`, bch: 0.005 },
-        { label: `0.01 ${ticker}`, bch: 0.01 },
-        { label: `0.05 ${ticker}`, bch: 0.05 },
+        { label: `0.005 ${unit}`, bch: 0.005 },
+        { label: `0.01 ${unit}`, bch: 0.01 },
+        { label: `0.05 ${unit}`, bch: 0.05 },
       ];
 
   const handleDirectWalletSend = async () => {
@@ -107,7 +108,7 @@ export const DirectSupportPanel: React.FC<DirectSupportPanelProps> = ({
         <div className="space-y-3">
           <div className="flex items-center gap-2 text-sm font-semibold text-[var(--hw-verified)]">
             <CheckCircle2 className="h-4 w-4 shrink-0" />
-            Sent {formatBchInput(parsedBch)} {ticker} directly to {creatorName}
+            Sent {formatBchInput(parsedBch)} {unit} directly to {creatorName}
           </div>
           <CopyableHash
             variant="box"
@@ -130,7 +131,7 @@ export const DirectSupportPanel: React.FC<DirectSupportPanelProps> = ({
             <div className="space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <label className="text-xs font-semibold uppercase tracking-wider text-[var(--hw-ink-faint)]">
-                  Amount ({ticker})
+                  Amount ({unit})
                 </label>
                 <div className="flex items-center gap-1.5">
                   {presets.map((preset) => {
@@ -190,7 +191,7 @@ export const DirectSupportPanel: React.FC<DirectSupportPanelProps> = ({
                 )}
                 {sending
                   ? `Confirm in ${connectedWallet.walletName}…`
-                  : `Send ${validAmount ? formatBchInput(parsedBch) : '0'} ${ticker}`}
+                  : `Send ${validAmount ? formatBchInput(parsedBch) : '0'} ${unit}`}
               </button>
             )}
           </div>

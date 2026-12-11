@@ -317,12 +317,12 @@ describe('SellerDashboardPage sales tracking', () => {
     const overview = screen.getByLabelText('Sales overview');
     expect(within(overview).getByText('Sales')).toBeInTheDocument();
     expect(within(overview).getAllByText('3')).toHaveLength(2);
-    expect(await within(overview).findByText('0.000170 BCH')).toBeInTheDocument();
+    expect(await within(overview).findByText('0.000170 tBCH')).toBeInTheDocument();
 
     expect(
-      await screen.findByText('2 copies · 0.000150 BCH'),
+      await screen.findByText('2 copies · 0.000150 tBCH'),
     ).toBeInTheDocument();
-    expect(screen.getByText('1 copy · 0.000020 BCH')).toBeInTheDocument();
+    expect(screen.getByText('1 copy · 0.000020 tBCH')).toBeInTheDocument();
     expect(screen.getByText('2 pending')).toBeInTheDocument();
     expect(screen.getAllByText('Blind Album').length).toBeGreaterThan(0);
     expect(screen.getByText('Pay what you want')).toBeInTheDocument();
@@ -334,16 +334,16 @@ describe('SellerDashboardPage sales tracking', () => {
   it('filters fulfilled orders by listing', async () => {
     renderDashboard();
 
-    await screen.findByText('2 copies · 0.000150 BCH');
+    await screen.findByText('2 copies · 0.000150 tBCH');
     const viewOrderButtons = screen.getAllByRole('button', { name: /View orders/i });
     fireEvent.click(viewOrderButtons[0]);
 
     const fulfilledSection = screen.getByText(/Fulfilled Orders/).closest('section');
     expect(fulfilledSection).not.toBeNull();
     await waitFor(() => {
-      expect(within(fulfilledSection!).queryByText('+0.000020 BCH')).not.toBeInTheDocument();
+      expect(within(fulfilledSection!).queryByText('+0.000020 tBCH')).not.toBeInTheDocument();
     });
-    expect(within(fulfilledSection!).getByText('+0.000150 BCH')).toBeInTheDocument();
+    expect(within(fulfilledSection!).getByText('+0.000150 tBCH')).toBeInTheDocument();
     expect(within(fulfilledSection!).getByText(/of 2/)).toBeInTheDocument();
   });
 
@@ -353,12 +353,12 @@ describe('SellerDashboardPage sales tracking', () => {
 
     const overview = screen.getByLabelText('Sales overview');
     await waitFor(() => {
-      expect(within(overview).getByText('0.000170 KAS')).toBeInTheDocument();
+      expect(within(overview).getByText('0.000170 tKAS')).toBeInTheDocument();
     });
     expect(
-      await screen.findByText('2 copies · 0.000150 KAS'),
+      await screen.findByText('2 copies · 0.000150 tKAS'),
     ).toBeInTheDocument();
-    expect(screen.queryByText(/0\.000170 BCH/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/0\.000170 tBCH/)).not.toBeInTheDocument();
   });
 
   it('shows placeholders instead of misleading zeros while the storefront list is loading', () => {

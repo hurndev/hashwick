@@ -1,7 +1,7 @@
 import React from 'react';
 import { FileSearch, Loader2, Shield, Upload, Wallet } from 'lucide-react';
 import type { ConnectedWalletState } from '../lib/walletConnector';
-import { chainTicker, type HashwickChain } from '../lib/chainConfig';
+import { chainUnit, type HashwickChain } from '../lib/chainConfig';
 import { formatRefundWindow } from '../lib/format';
 import { CryptoProgressPanel } from './CryptoProgressPanel';
 
@@ -40,7 +40,7 @@ export const PublishSummary: React.FC<PublishSummaryProps> = ({
   workingLabel,
   encryptionProgress,
 }) => {
-  const ticker = chainTicker(chain);
+  const unit = chainUnit(chain);
   const isKaspa = chain === 'kaspa';
   const canPublishWithoutWallet = isKaspa && (submissionFeeBch === 0 || isEditing);
   // The fee note (and its row) only make sense when a fee is actually charged; editing is free.
@@ -63,7 +63,7 @@ export const PublishSummary: React.FC<PublishSummaryProps> = ({
           <div className="flex items-center justify-between gap-2">
             <span className="text-[var(--hw-ink-muted)]">Submission fee</span>
             <span className="font-mono-code font-semibold text-[var(--hw-ink)]">
-              {isEditing ? 'Free (revision)' : `${submissionFeeBch} ${ticker}`}
+              {isEditing ? 'Free (revision)' : `${submissionFeeBch} ${unit}`}
             </span>
           </div>
         )}
@@ -86,7 +86,7 @@ export const PublishSummary: React.FC<PublishSummaryProps> = ({
           <Shield className="h-4 w-4 shrink-0 mt-0.5 text-[var(--hw-verified)]" />
           <span>
             {isEditing
-              ? `Revisions are free apart from the standard ${ticker} network fee. Your files stay unchanged.`
+              ? `Revisions are free apart from the standard ${unit} network fee. Your files stay unchanged.`
               : isKaspa
                 ? 'Kaspa listings confirm in seconds. The one-time anti-spam fee is paid in the listing anchor.'
                 : 'One-time anti-spam fee paid in the BCH anchor transaction.'}

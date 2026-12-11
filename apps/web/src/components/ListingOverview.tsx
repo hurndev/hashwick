@@ -13,7 +13,7 @@ import {
   Zap,
 } from 'lucide-react';
 import type { Listing, ListingArtifactItem } from '../data/catalog';
-import { chainTicker, type HashwickChain } from '../lib/chainConfig';
+import { chainUnit, type HashwickChain } from '../lib/chainConfig';
 import type { CheckoutStage } from '../lib/checkoutMachine';
 import type { PurchaseMode } from '../lib/checkoutTypes';
 import { formatFiatCents } from '../lib/liveApi';
@@ -72,7 +72,7 @@ export const ListingOverview: React.FC<ListingOverviewProps> = ({
   children,
 }) => {
   const fulfillment = listing.fulfillment;
-  const ticker = chainTicker(chain);
+  const unit = chainUnit(chain);
   const isFree = Boolean(listing.isFreeRelease || listing.priceBch === 0);
   const displayUnitBch = liveQuotedUnitBch ?? listing.priceBch;
   const minTotalBch = Number(displayUnitBch.toFixed(6));
@@ -239,7 +239,7 @@ export const ListingOverview: React.FC<ListingOverviewProps> = ({
                     <>
                       <span className="inline-flex items-center rounded-full px-3.5 py-1.5 font-mono-code text-base font-bold leading-none bg-[var(--hw-lime)] text-[var(--hw-lime-fg)]">
                         {displayUnitBch}
-                        {listing.allowPayWhatYouWant ? '+' : ''} {ticker}
+                        {listing.allowPayWhatYouWant ? '+' : ''} {unit}
                       </span>
                       {listing.pricing ? (
                         <span className="text-sm text-[var(--hw-ink-muted)]">
@@ -388,7 +388,7 @@ export const ListingOverview: React.FC<ListingOverviewProps> = ({
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 rounded-xl border border-[var(--hw-border)] bg-[var(--hw-bg)] px-4 py-3">
                     <div className="text-sm text-[var(--hw-ink-muted)]">
                       <span className="font-semibold text-[var(--hw-ink)]">Pay what you want</span>{' '}
-                      (min {minTotalBch} {ticker})
+                      (min {minTotalBch} {unit})
                     </div>
                     <div className="flex items-center gap-2">
                       <input
@@ -397,10 +397,10 @@ export const ListingOverview: React.FC<ListingOverviewProps> = ({
                         value={pwywBchInput}
                         onChange={(e) => onPwywBchInputChange(e.target.value)}
                         placeholder={String(minTotalBch)}
-                        aria-label={`Custom ${ticker} payment amount`}
+                        aria-label={`Custom ${unit} payment amount`}
                         className="w-36 rounded-lg border border-[var(--hw-border)] bg-[var(--hw-surface)] px-3 py-1.5 font-mono-code text-sm text-[var(--hw-ink)] focus:outline-none focus:border-[var(--hw-accent)]"
                       />
-                      <span className="font-mono-code text-sm text-[var(--hw-ink-muted)]">{ticker}</span>
+                      <span className="font-mono-code text-sm text-[var(--hw-ink-muted)]">{unit}</span>
                     </div>
                   </div>
                 )}

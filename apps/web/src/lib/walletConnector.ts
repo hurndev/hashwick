@@ -20,7 +20,7 @@ import { binToHex, hexToBin, stringify as libauthStringify } from '@bitauth/liba
 import { DappConnectionManager } from '@wizardconnect/dapp';
 import { initiateDappRelay, PATH_RECEIVE, type DappRelayResult, type PathName } from '@wizardconnect/core';
 import type SignClientType from '@walletconnect/sign-client';
-import type { HashwickChain, HashwickNetwork } from './chainConfig';
+import { chainUnit, type HashwickChain, type HashwickNetwork } from './chainConfig';
 import { INDEXER_URL } from './liveApi';
 
 export type WalletProtocol = 'wizardconnect' | 'wc2' | 'kasware' | 'kastle';
@@ -204,7 +204,7 @@ function friendlyWalletError(err: unknown, action: string): Error {
     message.includes('exceeds available')
   ) {
     return new Error(
-      'Your wallet does not have enough spendable BCH for this transaction and its network fee.',
+      `Your wallet does not have enough spendable ${chainUnit('bch')} for this transaction and its network fee.`,
     );
   }
   if (message.includes('chain') && message.includes('mismatch')) {
