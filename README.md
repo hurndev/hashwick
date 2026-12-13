@@ -2,13 +2,13 @@
 
 **Sell and buy DRM-free digital files directly with a 0% sales cut, no custodial middleman, and no trusted setup.**
 
-Hashwick is an open protocol and reference suite for trust-minimized digital commerce (music, books, zines, software, art, datasets). Instead of handing files and 10-30% of every sale to a platform gatekeeper, or sending crypto directly and hoping a stranger delivers, Hashwick exchanges on-chain payment atomically for a file's decryption key using hash-locked escrows and pure-Rust post-quantum zero-knowledge proofs (`KKW MPC-in-the-Head`).
+Hashwick is an open protocol and reference suite for trust-minimized digital commerce (music, books, zines, software, art, datasets). Rather than relying on a custodial marketplace taking 10-30% of every sale, or trusting a seller to deliver a file after an unescrowed cryptocurrency transfer, Hashwick exchanges on-chain payment atomically for a file's decryption key using hash-locked escrows and pure-Rust post-quantum zero-knowledge proofs (`KKW MPC-in-the-Head`).
 
 > **Status:** Public testnet beta (not yet independently audited). Try it live with free testnet funds on Bitcoin Cash Chipnet ([hashwick.org](https://hashwick.org)) and Kaspa Testnet-10 ([kas.hashwick.org](https://kas.hashwick.org)).
 
 ---
 
-## How It Works (in 30 Seconds)
+## How It Works
 
 1. **Encrypt & sign locally:** A creator encrypts their files locally (`AES-256-GCM`, 1 MiB authenticated chunks), signs the listing with their post-quantum identity (`ML-DSA-65`, `hwk1...`), and anchors its hash on-chain (`HWK1`). The master key `K_master` never leaves the creator's device.
 2. **Verify before paying:** When a buyer wants to purchase, the seller derives a fresh per-sale secret `t`, locks `h_t = SHA256(t)` for the escrow, wraps `K_master` as `e = K_master XOR SHA256("hashwick:wrap:v1" || t)`, and proves in zero knowledge (`pi_wrap`, 128.1-bit soundness, zero trusted setup) that `t` behind `h_t` unwraps `e` into the listing's committed key. The offer is sealed to the buyer's one-time `ML-KEM-768` key and verified locally in WebAssembly or native Rust before any funds move.
@@ -73,7 +73,7 @@ npm run build:rust
 # Build all TypeScript packages, indexer, seller daemon, and web storefront
 npm run build
 
-# Run Rust PQ crypto, ZK soundness, and protocol tests (headless crates; no Qt required)
+# Run Rust PQ cryptography, ZK soundness, and protocol tests (headless crates; no Qt required)
 npm run test:rust
 
 # Run TypeScript protocol, CashScript VM, Kaspa HTLC, golden vectors, and app tests

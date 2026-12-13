@@ -33,7 +33,7 @@ This document defines the **Hashwick Core Protocol** independently of any specif
 * **Per-sale on-chain unlinkability:** Public listings omit static payout/claim keys. Every offer derives a fresh claim key and payout address sealed inside the buyer's `ML-KEM-768` envelope.
 * **Post-quantum application security:** Creator identity (`ML-DSA-65`), off-chain envelopes (`ML-KEM-768`), file encryption (`AES-256-GCM`), commitments (`SHA-256`), and zero-knowledge proofs (`KKW MPC-in-the-Head`) rely solely on post-quantum lattice, hash, and symmetric assumptions with **zero trusted setup**.
 
-### 2.2 Explicit Cryptographic Boundaries (What Math Cannot Guarantee)
+### 2.2 Explicit Cryptographic Boundaries
 * **Layer-1 spend authorization:** Final on-chain transaction signatures on Bitcoin Cash and Kaspa use classical `secp256k1` Schnorr as required by each L1's consensus rules. Application-layer PQ security protects confidentiality, creator identity, and swap key secrecy even against harvest-now-decrypt-later adversaries, but L1 UTXO security inherits each blockchain's L1 signature assumptions.
 * **Static content quality:** Cryptography proves you received the exact key to the exact committed file, not that a song sounds good or a binary is bug-free. Content trust relies on creator identity (`hwk1...`, DNS TXT, Nostr WoT), provable free previews (`pi_sample`), block-hash random sampling, and buyer-verified defect reports / objective fraud proofs.
 * **Random-sampling anti-grinding:** Block-hash random sampling deters fake uploads only when anchoring a listing carries non-trivial economic cost (listing fee or time-locked fidelity bond) or reputation visibility. See Section 8.3.
