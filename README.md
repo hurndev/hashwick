@@ -2,7 +2,7 @@
 
 **Sell and buy DRM-free digital files directly with a 0% sales cut, no custodial middleman, and no trusted setup.**
 
-Hashwick is an open protocol and reference suite for trust-minimized digital commerce (music, books, zines, software, art, datasets). Without a middleman taking 10-30% of every sale, direct sales between strangers run into a basic trust problem: either the buyer pays first and hopes the seller delivers, or the seller sends the file first and hopes the buyer pays. Hashwick removes that dilemma by exchanging on-chain payment atomically for a file's decryption key using hash-locked contracts and pure-Rust post-quantum zero-knowledge proofs (`KKW MPC-in-the-Head`).
+Hashwick is an open protocol and reference suite for trust-minimized digital commerce (music, books, zines, software, art, datasets). Without a middleman taking 10-30% of every sale, direct sales between strangers run into a basic trust problem: either the buyer pays first and hopes the seller delivers, or the seller sends the file first and hopes the buyer pays. Hashwick removes that dilemma by exchanging payment atomically for a file's decryption key using hash-locked contracts and pure-Rust post-quantum zero-knowledge proofs (`KKW MPC-in-the-Head`).
 
 > **Status:** Public testnet beta (not yet independently audited). Try it live with free testnet funds on Bitcoin Cash Chipnet ([hashwick.org](https://hashwick.org)) and Kaspa Testnet-10 ([kas.hashwick.org](https://kas.hashwick.org)).
 
