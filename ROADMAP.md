@@ -16,7 +16,7 @@ This roadmap tracks what is already implemented and the technical milestones pla
 * **Immutable multi-artifact listings & pricing:** Per-item `K_item = SHA256(tag16 || K_master)` subkeys, pay-what-you-want, `$0` free releases, fiat-pegged quoting, multi-copy offers, and direct extra-copy invoices.
 * **Verifiable previews & block-hash random sampling:** `pi_sample`-proven free previews and deterministic confirmed-block-hash random sampling (`per-file` equal probability, <=50% per-file cap) with client-side slicing and lossless reassembly for audio, video, masked images, PDF, EPUB, CBZ, and text.
 * **Portable identity, backups & trust layer:** Signed global creator profiles, DNS TXT domain verification, mutual Nostr `npub` attestations, `.hashwick-receipt` and `.hashwick-swap` backups, buyer-verified defect reports, objective fraud proofs, signed seller replies, and opt-in moderator inspection.
-* **Reference apps:** Self-hostable storefront (`apps/indexer` + `apps/web` with Chipnet testnet faucet), headless seller daemon (`@hashwick/seller`), native Rust buyer library and CLI (`hashwick-client`, `hashwick-buyer-cli`), and the official Qt 6 desktop client (`crates/hashwick-qt`).
+* **Reference apps:** Self-hostable storefront (`apps/indexer` + `apps/web` with Chipnet testnet faucet), headless seller daemon (`@hashwick/seller`), native Rust buyer library and CLI (`hashwick-client`, `hashwick-buyer-cli`), and the Qt 6 desktop client (`crates/hashwick-qt`).
 * **Core Protocol & Storefront API specs:** [spec/protocol-v1.md](./spec/protocol-v1.md) and [docs/storefront-api-v1.md](./docs/storefront-api-v1.md).
 
 ---
@@ -40,7 +40,7 @@ This roadmap tracks what is already implemented and the technical milestones pla
    * Extend `HashLockEscrow` to lock fungible CashTokens (`MUSD` as a first-class preset) alongside dust for claim miner fees, eliminating BCH price volatility across manual escrows.
    * Optional single-transaction Cauldron DEX `BCH -> MUSD` checkout for connected wallets.
 2. **Seller tools & background tray mode in `hashwick-qt`:**
-   * Full listing publishing, catalog management, and background system-tray auto-fulfillment inside the official Qt 6 desktop client so sellers can run Instant delivery locally without provisioning a VPS.
+   * Full listing publishing, catalog management, and background system-tray auto-fulfillment inside the Qt 6 desktop client so sellers can run Instant delivery locally without provisioning a VPS.
 3. **Self-hosted BCH full node & Fulcrum backend:**
    * Run a dedicated BCH node + Fulcrum indexer for production storefronts to minimize query latency and eliminate third-party Electrum rate limits and privacy leaks.
 4. **Bitcoin Cash mainnet beta:**

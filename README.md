@@ -24,7 +24,7 @@ Hashwick separates the open protocol from individual storefronts so creators are
 
 1. **Core Protocol ([spec/protocol-v1.md](./spec/protocol-v1.md)):** Chain-agnostic cryptography, `hwk1...` identities, `HWKC` encrypted archives, `pi_wrap` / `pi_sample` ZK circuits, canonical signed envelopes, portable receipts (`.hashwick-receipt`) and swap backups (`.hashwick-swap`), plus **Bitcoin Cash** and **Kaspa** chain bindings.
 2. **Storefront API ([docs/storefront-api-v1.md](./docs/storefront-api-v1.md)):** Optional blind HTTP relay, catalog, content-addressed blob storage, SSE updates, and policy discovery (`x-hashwick-api-version: 1`). Anyone can run an independent storefront with their own niche, curation, and moderation policy.
-3. **Reference Implementations:** Self-hostable storefront (`apps/indexer` + `apps/web`), official Qt 6 desktop client (`crates/hashwick-qt`), headless seller daemon (`apps/seller-daemon`), buyer CLI (`crates/hashwick-buyer-cli`), and Rust/WASM protocol libraries.
+3. **Reference Implementations:** Self-hostable storefront (`apps/indexer` + `apps/web`), Qt 6 desktop client (`crates/hashwick-qt`), headless seller daemon (`apps/seller-daemon`), buyer CLI (`crates/hashwick-buyer-cli`), and Rust/WASM protocol libraries.
 
 Additional docs:
 * [ARCHITECTURE.md](./ARCHITECTURE.md): Repository layout, runtime data flow, and cross-language verification
@@ -44,7 +44,7 @@ Additional docs:
 * `crates/hashwick-cli`: Native JSON-over-stdio bridge (`hashwick-crypto-cli`) used by Node.js services.
 * `crates/hashwick-client`: Native Rust buyer protocol engine, storefront HTTP/SSE client, local vault, and random-sample verifier.
 * `crates/hashwick-buyer-cli`: Headless native CLI buyer client.
-* `crates/hashwick-qt`: **Official native desktop client** (Qt 6 Widgets + CXX-Qt backed by `hashwick-client`; see [crates/hashwick-qt/README.md](./crates/hashwick-qt/README.md)).
+* `crates/hashwick-qt`: Native desktop client (Qt 6 Widgets + CXX-Qt backed by `hashwick-client`; see [crates/hashwick-qt/README.md](./crates/hashwick-qt/README.md)).
 
 ### TypeScript Packages & Apps (`packages/`, `apps/`)
 * `packages/protocol`: Canonical schemas, `ML-DSA-65` signing codecs, `HWK1` BCH/Kaspa anchor codecs, and block-hash random sampling.
@@ -91,7 +91,7 @@ npm run dev:kaspa:indexer
 npm run dev:kaspa:web
 ```
 
-### Run the Official Desktop Client (Qt 6)
+### Run the Desktop Client (Qt 6)
 ```bash
 cargo build -p hashwick-qt
 cargo run -p hashwick-qt -- --storefront https://hashwick.org

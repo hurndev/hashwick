@@ -48,7 +48,7 @@ The core cryptography and zero-knowledge prover live in pure Rust and run in thr
 
 | Target | Crate | Used By |
 | :--- | :--- | :--- |
-| **Native Rust library** | `hashwick-crypto`, `hashwick-zk`, `hashwick-protocol`, `hashwick-client` | `hashwick-qt` (official desktop app), `hashwick-buyer-cli` |
+| **Native Rust library** | `hashwick-crypto`, `hashwick-zk`, `hashwick-protocol`, `hashwick-client` | `hashwick-qt` (desktop client), `hashwick-buyer-cli` |
 | **WebAssembly (`wasm32`)** | `hashwick-wasm` → `apps/web/src/assets/hashwick.wasm` | Browser storefront (`apps/web`) for client-side encryption, ZK proving/verifying, and streaming decryption |
 | **Native CLI bridge** | `hashwick-cli` (`hashwick-crypto-cli` JSON-over-stdio) | Node.js services (`apps/indexer`, `apps/seller-daemon`, `packages/protocol` tests) |
 
@@ -70,7 +70,7 @@ TypeScript (`packages/protocol`, `packages/contracts`) and Rust (`crates/hashwic
 * Built-in Seller Dashboard for publishing immutable multi-artifact listings, client-side random-sample slicing (audio, video, masked images, PDF, EPUB, CBZ, text), live online heartbeats, and automated or manual offer signing.
 * Cross-chain browser `localStorage` isolation so BCH and Kaspa storefronts never collide when run locally.
 
-### `crates/hashwick-qt` (Official Native Desktop Client)
+### `crates/hashwick-qt` (Native Desktop Client)
 * Qt 6 Widgets UI (`src/qt/`) bridged via CXX-Qt to a Rust `Backend` QObject (`src/backend.rs`) backed by `hashwick-client`.
 * Local encrypted buyer vault, multi-storefront connection support, native random-sample verification & preview, local BCH/Kaspa escrow derivation, QR payment codes, automatic swap polling, and unilateral timelock refunds.
 * Included in the root Cargo workspace but excluded from `default-members` so headless server/CI builds do not require Qt 6 dev libraries.

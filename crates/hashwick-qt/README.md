@@ -1,6 +1,6 @@
 # Hashwick Desktop Client (Qt6)
 
-Official native desktop client for Hashwick, built with Qt 6 Widgets and CXX-Qt.
+Native desktop client for Hashwick, built with Qt 6 Widgets and CXX-Qt.
 All cryptography, ZK verification, protocol logic, and vault storage live in Rust
 (`hashwick-client` and below); `src/qt/` is a native Qt Widgets UI talking to the
 Rust `Backend` QObject.

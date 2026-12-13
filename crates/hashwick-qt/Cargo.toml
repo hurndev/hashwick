@@ -3,7 +3,7 @@ name = "hashwick-qt"
 version = "0.2.0"
 edition = "2021"
 license = "MIT"
-description = "Official Hashwick native desktop client (Qt6 / CXX-Qt)"
+description = "Hashwick native desktop client (Qt6 / CXX-Qt)"
 
 [[bin]]
 name = "hashwick-qt"
