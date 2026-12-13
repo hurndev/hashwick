@@ -12,10 +12,9 @@ namespace hashwick_qt {
 
 namespace {
 
-// Best-effort XDG icon + desktop-entry install (mirrors the GTK client's
-// install_desktop_integration): Wayland compositors resolve a window's icon
-// from its desktop file / icon theme rather than an in-process icon, so an
-// unpackaged binary otherwise shows a generic placeholder.
+// Best-effort XDG icon + desktop-entry install: Wayland compositors resolve a
+// window's icon from its desktop file / icon theme rather than an in-process
+// icon, so an unpackaged binary otherwise shows a generic placeholder.
 void installDesktopIntegration() {
     const QString dataHome = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
     if (dataHome.isEmpty())

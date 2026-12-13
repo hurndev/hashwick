@@ -1,4 +1,4 @@
-//! `hashwick-qt`: native Qt6 Hashwick buyer client (CXX-Qt port of the GTK4 desktop app).
+//! `hashwick-qt`: official native Qt6 desktop client for Hashwick.
 //!
 //! The Rust `Backend` QObject owns the vault and spawns one background thread per
 //! operation; the hand-written Qt Widgets UI in `src/qt/` only renders JSON payloads

@@ -1,6 +1,6 @@
 //! QR image generation for locally derived escrow addresses and payment URIs.
 //!
-//! The output is raw RGBA8 pixel data so the GTK layer can wrap it in a `gdk::MemoryTexture`
+//! The output is raw RGBA8 pixel data so the Qt UI layer can wrap it in a `QImage`
 //! without touching a display server, which keeps this module fully headless-testable.
 
 use qrcode::{EcLevel, QrCode};

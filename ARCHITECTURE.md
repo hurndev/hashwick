@@ -1,107 +1,91 @@
-# Hashwick — Technical Architecture & Protocol Specification
+# Hashwick System & Repository Architecture
 
-Hashwick is a trustless, non-custodial, peer-to-peer digital goods marketplace built on **Bitcoin Cash (BCH)** with **post-quantum cryptography** across every layer except Bitcoin Cash Layer-1 spend authorization.
+This document explains how the Hashwick codebase is organized, how its runtime components communicate, and where each specification lives.
 
----
-
-## 1. Core Security Model
-
-| Layer | Primitive | Quantum Status |
-| :--- | :--- | :--- |
-| **File Encryption (`C`)** | Streaming chunked `AES-256-GCM` (1 MiB chunks) with `K_master` / per-item `K_item = SHA256(tag16 \|\| K_master)` | Post-Quantum (128-bit Grover) |
-| **Commitments (`H(C)`, `h_master`)** | `SHA-256` | Post-Quantum |
-| **Atomic Swap Lock (`h_t`)** | BCH `OP_SHA256` hash-lock on random 256-bit preimage `t` | Post-Quantum |
-| **Key & Sample Proofs (`pi_wrap`, `pi_sample`)** | Hash-based MPC-in-the-Head (KKW / Picnic3-style, SHA-256 / SHAKE256) | Post-Quantum (zero trusted setup) |
-| **Off-Chain Confidentiality** | `ML-KEM-768` (FIPS 203) + `AES-256-GCM` envelope (+ PQ TLS) | Post-Quantum |
-| **Creator Root Identity** | `ML-DSA-65` (FIPS 204), public ID `hwk1...` (`Bech32m(SHA256(pk))`) | Post-Quantum |
-| **BCH L1 Spend Auth** | `secp256k1` Schnorr (enforced by Bitcoin Cash consensus) | Classical (L1 constraint) |
-
-### Key Wrapping Relation (`pi_wrap`)
-For each buyer purchase (or pre-signed manual offer slot):
-1. Seller derives or samples a fresh 32-byte secret `t`.
-2. `h_t = SHA256(t)` (32 bytes, placed into BCH `HashLockEscrow`).
-3. `mask = SHA256("hashwick:wrap:v1" || t)` (32 bytes; 48-byte input fits in 1 SHA-256 block).
-4. `e = K_master XOR mask` (32 bytes, sent off-chain inside ML-KEM envelope).
-5. `pi_wrap` proves knowledge of `t` such that:
-   * `SHA256(t) == h_t`
-   * `SHA256(e XOR SHA256("hashwick:wrap:v1" || t)) == h_master`
-
-Anyone observing the BCH blockchain sees `t` when the seller claims, but without `e` (kept off-chain and encrypted via ML-KEM), `t` reveals nothing about `K_master`. An unpaid attacker who obtains `(h_t, e, pi_wrap)` cannot recover `t` from `h_t` even with a quantum computer.
-
-### Per-Item Subkeys & Provable Samples (`pi_sample`)
-Multi-file releases (`artifacts[]`) and sliced random-sample packages derive an independent 256-bit encryption key for every item without changing `pi_wrap` or the escrow contract:
-1. `tag16 = SHA256("hashwick:item:v1" || itemId || salt32)[0..16]` (public)
-2. `K_item = SHA256(tag16 || K_master)` (48-byte input fits in 1 SHA-256 block)
-3. To reveal a free preview or BCH block-hash random sample, the seller publishes `(K_item, pi_sample)` proving:
-   * `SHA256(K_master) == h_master`
-   * `SHA256(tag16 || K_master) == K_item`
-
-This lets any browser verify and decrypt the revealed preview or random sample directly from the committed ciphertext while leaking zero bits of `K_master` or unrevealed items.
+For normative wire formats, cryptographic parameters, and chain bindings, see:
+* **Core Protocol Specification:** [spec/protocol-v1.md](./spec/protocol-v1.md)
+* **Storefront HTTP API Specification:** [docs/storefront-api-v1.md](./docs/storefront-api-v1.md)
 
 ---
 
-## 2. Bitcoin Cash Escrow Contract (`HashLockEscrow`)
+## 1. Layer Separation
 
-```solidity
-pragma cashscript ^0.14.0;
+Hashwick is deliberately split into three independent layers so that **protocol rules**, **storefront relays**, and **user interfaces** can evolve or be replaced independently:
 
-contract HashLockEscrow(
-    pubkey buyerPk,
-    pubkey sellerPk,
-    bytes32 hashLock,
-    int refundTimeout,
-    int priceSats,
-    bytes20 buyerChangePkh
-) {
-    function claim(sig sellerSig, bytes32 preimage) {
-        require(sha256(preimage) == hashLock);
-        require(checkSig(sellerSig, sellerPk));
-        // On input 0: sums 1..4 escrow inputs, enforces totalIn >= priceSats,
-        // and if surplus > 546 + maxFee enforces change >= surplus - maxFee to buyerChangePkh.
-    }
-
-    function refund(sig buyerSig) {
-        require(this.age >= refundTimeout);
-        require(checkSig(buyerSig, buyerPk));
-    }
-}
+```text
+┌─────────────────────────────────────────────────────────────────────────┐
+│  Layer 3: Applications & Clients                                        │
+│  apps/web (React+WASM) · crates/hashwick-qt (Qt6) · hashwick-buyer-cli  │
+│  apps/seller-daemon (@hashwick/seller) · apps/indexer (Storefront srv)  │
+└──────────────────────────────────┬──────────────────────────────────────┘
+                                   │ Storefront API v1 (optional blind HTTP/SSE)
+                                   ▼
+┌─────────────────────────────────────────────────────────────────────────┐
+│  Layer 2: Storefront Interface (docs/storefront-api-v1.md)              │
+│  GET /api/indexer-info · Catalog · Content-Addressed Blobs · Mailbox    │
+│  Moderation Queue · Random Sample Proofs · Chain Helpers (x-api-ver: 1) │
+└──────────────────────────────────┬──────────────────────────────────────┘
+                                   │ Creator-signed envelopes & ML-KEM ciphertexts
+                                   ▼
+┌─────────────────────────────────────────────────────────────────────────┐
+│  Layer 1: Core Protocol (spec/protocol-v1.md)                           │
+│  ML-DSA-65 (hwk1...) · ML-KEM-768 · HWKC AES-256-GCM · KKW ZK Proofs   │
+│  Canonical JSON · Atomic Swap State Machine · BCH & Kaspa Bindings      │
+└─────────────────────────────────────────────────────────────────────────┘
 ```
 
-* Each purchase uses an ephemeral `buyerPk` derived from the buyer's local vault and a fresh per-offer `sellerPk` (plus a per-offer `xpub`/`tpub`-derived or configured payout address sealed inside the `ML-KEM-768` offer envelope—never placed in the public listing).
-* `HashLockEscrow` enforces the agreed `priceSats` on-chain, allows buyers to top up an underpayment across 1–4 UTXOs to the same escrow address, and automatically returns any overpayment above dust + fee allowance to `buyerChangePkh`.
-* Buyers who already own `K_master` can purchase additional copies via a creator-signed `DirectPaymentInvoice` in a single direct BCH transaction (skipping `pi_wrap` and escrow).
+### Key Architectural Invariant: Blind Relays
+Storefronts (`apps/indexer`) are treated as **untrusted relays and caches**:
+* They store creator-signed JSON records and encrypted `HWKC` blobs, and relay opaque `ML-KEM-768` envelopes between buyers and sellers.
+* They never receive plaintext files, `K_master`, unwrapped keys, buyer secrets, or unencrypted on-chain escrow txids.
+* Any client verifies every `ML-DSA-65` signature, `pi_wrap` / `pi_sample` proof, `SHA-256` hash, and on-chain escrow script locally.
 
 ---
 
-## 3. Fulfillment Modes
+## 2. Cryptographic & Protocol Sharing Across Languages
 
-Instant is a purchase-specific service level, not a server feature. The Seller Dashboard, `apps/seller-daemon`, and compatible custom clients all advertise availability through the same ML-DSA-65-signed presence heartbeat and accept requests through the same blind mailbox.
+The core cryptography and zero-knowledge prover live in pure Rust and run in three environments from a single source of truth:
 
-1. **Instant (`0-conf`, fixed `refundTimeout = 2 blocks`):** A buyer eligible for live presence can request Instant terms. The seller must return a valid sealed offer within **30 seconds**; otherwise the buyer cancels before funding and may retry in Manual mode. The seller client claims as soon as it safely sees the funding transaction (0-conf after DSProof / parent-input checks). If unclaimed, the buyer can reclaim the BCH unilaterally 2 blocks after the escrow confirms.
-2. **Next Block (`1-conf`):** An online seller client waits for 1 block confirmation (~10 min) before claiming, with the listing's longer refund timeout.
-3. **Manual:** No online client is required. A buyer can request Manual terms at any time with zero BCH locked until a seller client seals an offer. The seller client claims whenever it next runs; unfilled escrows use the listing's configured longer timeout (`288–432 blocks`, typically `48–72h`).
+| Target | Crate | Used By |
+| :--- | :--- | :--- |
+| **Native Rust library** | `hashwick-crypto`, `hashwick-zk`, `hashwick-protocol`, `hashwick-client` | `hashwick-qt` (official desktop app), `hashwick-buyer-cli` |
+| **WebAssembly (`wasm32`)** | `hashwick-wasm` → `apps/web/src/assets/hashwick.wasm` | Browser storefront (`apps/web`) for client-side encryption, ZK proving/verifying, and streaming decryption |
+| **Native CLI bridge** | `hashwick-cli` (`hashwick-crypto-cli` JSON-over-stdio) | Node.js services (`apps/indexer`, `apps/seller-daemon`, `packages/protocol` tests) |
+
+### Cross-Language Conformance
+TypeScript (`packages/protocol`, `packages/contracts`) and Rust (`crates/hashwick-protocol`) both implement canonical JSON serialization, `HWK1` anchor codecs, BCH `HashLockEscrow` P2SH32 scripts, Kaspa P2SH HTLC scripts/sighashes, and deterministic block-hash random sampling. Byte-for-byte parity is enforced by shared golden test vectors in [packages/contracts/src/golden-vectors.test.ts](./packages/contracts/src/golden-vectors.test.ts) and `crates/hashwick-protocol`.
 
 ---
 
-## 4. Hosting, Listing Anchors, Storefront Fees & Moderation
+## 3. Component Overview
 
-* **Content-Addressed HTTPS Hosting (`{ sha256, sizeBytes, mirrors }`)**:
-  * Every asset (`listing.json`, cover art, previews, encrypted archive `C`) is committed by its exact `SHA-256` hash with one or more HTTPS mirror URLs (and optional `ipfs://` / `ar://` mirrors later).
-  * **Automated-server sellers** serve their own `listing.json`, media, and `C` directly over HTTPS.
-  * **Manual (no-server) sellers** upload to storefront HTTP/object storage (e.g., local disk in dev / Cloudflare R2 in production, covered by the listing fee) or supply their own HTTPS mirror URLs.
-  * **No cross-hosting onto random sellers:** Sellers never host strangers' files. Resilience comes from independent Storefronts/Indexers syncing lightweight signed `listing.json` catalogs from BCH `OP_RETURN` + peer indexers + seller servers.
-  * **Cover art, verified free previews & random sampling:** Sellers may attach one cover image, mark specific files as `pi_sample`-proven free previews (verified and decrypted inline in the browser), and opt into **BCH block-hash random sampling**. When random sampling is enabled, compatible files (MP3/WAV/FLAC/OGG/Opus/AAC/M4A audio clips, MP4/M4V/WebM video clips, 9-band masked PNG/JPG/WebP/BMP/static GIF images, PDF/EPUB/CBZ pages, and text/code/CSV excerpts) are split into partial slices encrypted under per-slice `K_item` keys. Once the listing's `OP_RETURN` anchor confirms, the confirmed BCH block hash deterministically selects partial slices (`per-file` equal probability across compatible files, capped at ≤50% per file so a whole file is never revealed). After purchase, the buyer's browser decrypts and losslessly reassembles the original file(s) locally.
-  * **Large-file streaming & resumable mirrors:** Browser publishing and buyer decryption process archives one authenticated 1 MiB AES-256-GCM chunk at a time in WASM, backed by Origin Private File System storage. Downloads happen after settlement with automatic fallback across HTTPS / Arweave mirrors and HTTP `Range` resume support.
-* **On-Chain Anchor (`OP_RETURN`) & PQ Revisions:**
-  * `OP_RETURN "HWK1" <creator_id_hash_20B> <listing_sha256_32B>`
-  * Every `listing.json` carries `{ listingId, revision, status: "active" | "delisted" }` signed by the creator's **`ML-DSA-65`** key. Revisions can update metadata, pricing (fixed BCH, fiat-pegged, pay-what-you-want, or `$0` free release), fulfillment mode, or delist status while keeping `masterKeyCommitment` and committed artifacts immutable.
-* **Configurable Storefront Policy (`GET /api/indexer-info`):**
-  * Each storefront/indexer sets its own anti-spam policy (`fee` to operator's BCH address, `free`, `burn`, or `bond`) and moderation rules.
-  * The Hashwick storefront requires a non-refundable BCH submission fee output in the initial anchor tx to fund infrastructure and moderation while taking a **0% cut on sales**.
-  * Purchase requests and blob uploads use per-client-IP fixed-window rate limits. Abandoned pre-funding requests expire automatically (default 7 days); funded escrows are never cleaned up by the indexer.
-* **Moderation, Objective Fraud Proofs & Trust Layer:**
-  * Storefronts fetch, `SHA-256`-verify, and cache cover assets on their own origin, with a manual approval queue for new/untrusted sellers.
-  * Defect reports require a buyer proof-of-purchase referencing a settled escrow (or direct extra-copy) txid and attaching the creator-signed offer only on dispute (preserving on-chain privacy for normal sales). Objective fraud proofs mathematically verify corrupted decryptions or `plaintextSha256` mismatches; subjective reports support signed creator replies and opt-in moderator inspection (`K_master` sealed to the storefront's `ML-KEM` moderation key).
-* **Creator Identity, Domain Verification, Nostr & Tipping:**
-  * Optional live DNS TXT record verification of a creator's claimed domain (`_hashwick.<domain>` → `hashwick-verify=<creatorId>`).
-  * Optional mutual BIP-340 + `ML-DSA-65` Nostr attestation (`npub1...`) linking the creator's Nostr profile (linked via `njump.me`), external profile links, and an optional public BCH tip address shown on the creator's profile page (kept separate from private sale payouts).
+### `apps/indexer` (Reference Storefront Server)
+* SQLite-backed catalog, moderation queue, per-IP rate limiting, and content-addressed blob storage (local disk or S3/R2-compatible object store).
+* Chain-agnostic runtime parameterized by `HASHWICK_CHAIN=bch|kaspa` and `HASHWICK_NETWORK`.
+* Verifies `ML-DSA-65` listing signatures, `HWK1` anchors, configurable listing fee policies (`fee`, `free`, `burn`), `pi_sample` random-sample sets, DNS TXT domain claims, Nostr attestations, and buyer-verified defect reports / objective fraud proofs.
+* Optional testnet faucet (auto-funded key stored in `indexer_state`, toggleable in moderation UI).
+
+### `apps/web` (Reference Web Storefront & Seller Dashboard)
+* React/Vite single-page app loading `hashwick.wasm` for all PQ cryptography, KKW ZK verification/proving, and 1 MiB chunked streaming decryption (using Origin Private File System for large files).
+* Built-in Seller Dashboard for publishing immutable multi-artifact listings, client-side random-sample slicing (audio, video, masked images, PDF, EPUB, CBZ, text), live online heartbeats, and automated or manual offer signing.
+* Cross-chain browser `localStorage` isolation so BCH and Kaspa storefronts never collide when run locally.
+
+### `crates/hashwick-qt` (Official Native Desktop Client)
+* Qt 6 Widgets UI (`src/qt/`) bridged via CXX-Qt to a Rust `Backend` QObject (`src/backend.rs`) backed by `hashwick-client`.
+* Local encrypted buyer vault, multi-storefront connection support, native random-sample verification & preview, local BCH/Kaspa escrow derivation, QR payment codes, automatic swap polling, and unilateral timelock refunds.
+* Included in the root Cargo workspace but excluded from `default-members` so headless server/CI builds do not require Qt 6 dev libraries.
+
+### `apps/seller-daemon` (`@hashwick/seller`)
+* Lightweight headless Node.js daemon importing a creator's exported Seller Vault.
+* Broadcasts signed online heartbeats, signs `pi_wrap` offers for incoming Instant / Next-Block orders, verifies 0-conf DSProofs (BCH) or confirmations, derives fresh per-offer payout addresses from a watch-only `xpub`/`tpub`, and claims escrows automatically.
+
+---
+
+## 4. Production Deployment Model
+
+A single storefront deployment runs:
+1. `apps/indexer` behind HTTPS reverse proxy (serving API + static `apps/web` bundle + blobs/R2).
+2. Chain backend: Electrum/Fulcrum server for Bitcoin Cash (self-hosted full node + Fulcrum recommended for mainnet) or Kaspa REST/node endpoint for Kaspa.
+3. Optional always-online `@hashwick/seller` daemon(s) run independently by individual creators on their own hardware or desktop app.
+
+See [Dockerfile](./Dockerfile) and [docker-compose.yml](./docker-compose.yml) for containerized deployment.

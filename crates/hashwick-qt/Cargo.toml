@@ -3,10 +3,7 @@ name = "hashwick-qt"
 version = "0.2.0"
 edition = "2021"
 license = "MIT"
-
-# Standalone crate: intentionally NOT a member of the root workspace, so reverting this
-# port is `rm -rf crates/hashwick-qt` and nothing else changes.
-[workspace]
+description = "Official Hashwick native desktop client (Qt6 / CXX-Qt)"
 
 [[bin]]
 name = "hashwick-qt"
@@ -22,17 +19,9 @@ dirs = "7"
 hashwick-client = { path = "../hashwick-client" }
 hashwick-crypto = { path = "../hashwick-crypto" }
 hashwick-protocol = { path = "../hashwick-protocol" }
-hex = "0.4"
+hex = { workspace = true }
 qrcode = { version = "0.14", default-features = false }
-serde_json = "1"
+serde_json = { workspace = true }
 
 [build-dependencies]
 cxx-qt-build = "0.8"
-
-# Faster iteration: skip debuginfo for dependencies (a large share of first-build
-# and link time); keep it for this crate so backtraces stay useful.
-[profile.dev]
-debug = 0
-
-[profile.dev.package.hashwick-qt]
-debug = 2

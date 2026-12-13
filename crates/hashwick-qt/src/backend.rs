@@ -1,6 +1,5 @@
 //! Rust backend QObject: owns the vault handle and all UI-facing state, spawns a
-//! `std::thread` per operation (mirroring the GTK app's `worker.rs`), and reports back
-//! to the Qt event loop through CXX-Qt queued closures emitting JSON payloads.
+//! `std::thread` per operation and reports back to the Qt event loop through CXX-Qt queued closures emitting JSON payloads.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -54,7 +53,7 @@ impl ConnectionState {
     }
 }
 
-/// Random-samples panel state for the inspected listing (mirrors the GTK panel).
+/// Random-samples panel state for the inspected listing.
 pub struct SamplesPanel {
     pub listing_id: String,
     pub anchor_hash: Option<String>,

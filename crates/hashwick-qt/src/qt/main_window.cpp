@@ -209,7 +209,7 @@ void addCopyButton(QLayout *row, const QString &value) {
     row->addWidget(button);
 }
 
-// Dense key/value row mirroring the GTK inspector's `kv_row`.
+// Dense key/value row for the inspector pane.
 void addKvRow(QBoxLayout *parent, const QString &key, const QString &value, bool copyable = false,
               bool mono = false) {
     auto *row = new QHBoxLayout();
@@ -614,8 +614,7 @@ MainWindow::MainWindow(hashwick_qt::Backend *backend) : QMainWindow(), m_backend
     QMenu *helpMenu = menuBar->addMenu(QStringLiteral("Help"));
     QAction *aboutAction = helpMenu->addAction(QStringLiteral("About Hashwick"));
     connect(aboutAction, &QAction::triggered, this, [this]() {
-        // Mirrors the GTK client's About dialog: logo, name, version, comments,
-        // website, copyright.
+        // About dialog: logo, name, version, comments, website, copyright.
         QDialog dialog(this);
         dialog.setWindowTitle(QStringLiteral("About Hashwick"));
         dialog.setWindowIcon(hashwickAppIcon());
@@ -718,7 +717,7 @@ MainWindow::MainWindow(hashwick_qt::Backend *backend) : QMainWindow(), m_backend
     connect(m_backend, &hashwick_qt::Backend::download_progress, this,
             [this](::rust::String json) { onDownloadProgress(fromRustString(json)); });
 
-    // Auto-poll the selected swap while the Swaps tab is visible (GTK polls every 5s).
+    // Auto-poll the selected swap every 5s while the Swaps tab is visible.
     m_syncTimer = new QTimer(this);
     m_syncTimer->setInterval(5000);
     connect(m_syncTimer, &QTimer::timeout, this, [this]() {

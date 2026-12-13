@@ -1,5 +1,5 @@
-//! Coin/chain formatting helpers copied from the GTK desktop's `theme.rs` (pure logic only;
-//! the GTK stylesheet itself lives in the C++ widgets layer as a small QSS).
+//! Coin/chain formatting helpers and shared palette constants (the Qt Widgets
+//! stylesheet itself lives in the C++ layer as QSS).
 
 use hashwick_protocol::{HashwickChain, HashwickNetwork};
 

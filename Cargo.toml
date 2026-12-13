@@ -8,7 +8,19 @@ members = [
     "crates/hashwick-cli",
     "crates/hashwick-client",
     "crates/hashwick-buyer-cli",
-    "crates/hashwick-desktop",
+    "crates/hashwick-qt",
+]
+# Default workspace commands (`cargo test`, `cargo build`) target headless crates so
+# CI and server builds do not require Qt6 dev libraries. Build the Qt desktop app
+# explicitly with `cargo build -p hashwick-qt` or `cargo run -p hashwick-qt`.
+default-members = [
+    "crates/hashwick-crypto",
+    "crates/hashwick-protocol",
+    "crates/hashwick-zk",
+    "crates/hashwick-wasm",
+    "crates/hashwick-cli",
+    "crates/hashwick-client",
+    "crates/hashwick-buyer-cli",
 ]
 
 [workspace.package]
