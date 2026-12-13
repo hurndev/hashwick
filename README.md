@@ -30,7 +30,6 @@ Additional docs:
 * [ARCHITECTURE.md](./ARCHITECTURE.md): Repository layout, runtime data flow, and cross-language verification
 * [ROADMAP.md](./ROADMAP.md): Shipped features and technical roadmap toward mainnet and `v1.0.0`
 * [docs/about.md](./docs/about.md) & [docs/how-it-works.md](./docs/how-it-works.md): Plain-English overview and walkthrough
-* [docs/PERFORMANCE.md](./docs/PERFORMANCE.md): Prover, verifier, and streaming benchmarks
 
 ---
 
