@@ -8,6 +8,7 @@ import {
   canonicalCreatorProfileBytes,
   canonicalJson,
   canonicalListingBytes,
+  encodeKaspaStorefrontFeePayload,
   pqCrypto,
   sha256Hex,
   type CreatorProfileBody,
@@ -1086,6 +1087,116 @@ test('Kaspa anchor lookups retry freshly broadcast transactions before rejecting
       ((await ghostRes.json()) as { error: string }).error,
       /anchorTxId does not exist/,
     );
+  } finally {
+    if (indexer) await indexer.close();
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test('Kaspa cross-storefront mirroring: reuse HWK1 anchor with separate HWKF storefrontFeeTxId', async () => {
+  const workDir = mkdtempSync(join(tmpdir(), 'hashwick-kaspa-mirror-fee-'));
+  let indexer: Awaited<ReturnType<typeof startIndexerServer>> | null = null;
+  try {
+    const feeKeyA = generateKaspaKeypair('testnet-10');
+    const feeKeyB = generateKaspaKeypair('testnet-10');
+    const { client, state } = createKaspaMock();
+
+    indexer = await startIndexerServer({
+      dbPath: join(workDir, 'indexer-b.sqlite'),
+      blobDir: join(workDir, 'blobs-b'),
+      chain: 'kaspa',
+      network: 'testnet-10',
+      kaspaClient: client,
+      name: 'Kaspa Storefront B',
+      policy: 'fee',
+      feeAddress: feeKeyB.address,
+      minFeeSats: 3_000,
+      approvalRequired: false,
+      adminToken: 'kaspa-admin',
+      listingSubmitRatePerMinute: 1000,
+      kaspaTxLookupTimeoutMs: 0,
+    });
+
+    const creator = await pqCrypto.generateIdentity();
+    const body = listingBody(creator.creator_id, { listingId: 'kaspa-portable-1' });
+    const signed = await signListing(creator, body);
+    const listingSha256Hex = sha256Hex(canonicalJson(signed));
+
+    // Anchor tx originally paid Storefront A (0 sompi to Storefront B).
+    const anchorTxId = 'a5'.repeat(32);
+    const anchorPayloadHex = Buffer.from(
+      encodeKaspaAnchorPayload({
+        creatorIdPrefixHex: creator.creator_id_prefix_hex,
+        listingSha256Hex,
+      }),
+    ).toString('hex');
+    state.transactions.set(anchorTxId, {
+      transaction_id: anchorTxId,
+      is_accepted: true,
+      accepting_block_hash: 'bb'.repeat(32),
+      payload: anchorPayloadHex,
+      outputs: [{ amount: 1_500, script_public_key_address: feeKeyA.address }],
+    });
+
+    // Submitting with anchor alone -> 402
+    const noFeeRes = await postJson(indexer, '/api/listings', {
+      signedListing: signed,
+      anchorTxId,
+    });
+    assert.equal(noFeeRes.status, 402);
+
+    // Separate HWKF fee tx paying Storefront B -> 201
+    const feeTxIdB = 'f5'.repeat(32);
+    const feePayloadHex = Buffer.from(
+      encodeKaspaStorefrontFeePayload({
+        creatorIdPrefixHex: creator.creator_id_prefix_hex,
+        listingSha256Hex,
+      }),
+    ).toString('hex');
+    state.transactions.set(feeTxIdB, {
+      transaction_id: feeTxIdB,
+      is_accepted: true,
+      accepting_block_hash: 'cc'.repeat(32),
+      payload: feePayloadHex,
+      outputs: [{ amount: 3_000, script_public_key_address: feeKeyB.address }],
+    });
+
+    const okRes = await postJson(indexer, '/api/listings', {
+      signedListing: signed,
+      anchorTxId,
+      storefrontFeeTxId: feeTxIdB,
+    });
+    assert.equal(okRes.status, 201);
+    const saved = (await okRes.json()) as {
+      listing: { anchorTxId: string; storefrontFeeTxId: string | null; feePaidSats: number; anchorBound: boolean };
+    };
+    assert.equal(saved.listing.anchorTxId, anchorTxId);
+    assert.equal(saved.listing.storefrontFeeTxId, feeTxIdB);
+    assert.equal(saved.listing.feePaidSats, 3_000);
+    assert.equal(saved.listing.anchorBound, true);
+
+    // Replaying the same storefrontFeeTxId for a different listing -> 409
+    const body2 = listingBody(creator.creator_id, { listingId: 'kaspa-portable-2' });
+    const signed2 = await signListing(creator, body2);
+    const anchorTxId2 = 'a6'.repeat(32);
+    state.transactions.set(anchorTxId2, {
+      transaction_id: anchorTxId2,
+      is_accepted: true,
+      accepting_block_hash: 'dd'.repeat(32),
+      payload: Buffer.from(
+        encodeKaspaAnchorPayload({
+          creatorIdPrefixHex: creator.creator_id_prefix_hex,
+          listingSha256Hex: sha256Hex(canonicalJson(signed2)),
+        }),
+      ).toString('hex'),
+      outputs: [{ amount: 1_500, script_public_key_address: feeKeyA.address }],
+    });
+    const replayRes = await postJson(indexer, '/api/listings', {
+      signedListing: signed2,
+      anchorTxId: anchorTxId2,
+      storefrontFeeTxId: feeTxIdB,
+    });
+    assert.equal(replayRes.status, 409);
   } finally {
     if (indexer) await indexer.close();
     rmSync(workDir, { recursive: true, force: true });

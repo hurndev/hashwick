@@ -5,8 +5,12 @@ import {
   canonicalJson,
   decodeAnchorLockingBytecode,
   decodeKaspaAnchorPayload,
+  decodeKaspaStorefrontFeePayload,
+  decodeStorefrontFeeLockingBytecode,
   encodeAnchorLockingBytecode,
   encodeKaspaAnchorPayload,
+  encodeKaspaStorefrontFeePayload,
+  encodeStorefrontFeeLockingBytecode,
 } from './codec.js';
 
 test('canonicalJson sorts object keys deterministically at every depth', () => {
@@ -74,4 +78,28 @@ test('Kaspa HWK1 payload decoder rejects truncation, wrong magic, and bad hex', 
     () => encodeKaspaAnchorPayload({ creatorIdPrefixHex: '11'.repeat(20), listingSha256Hex: 'ab'.repeat(31) }),
     /listingSha256Hex must be 32 bytes/,
   );
+});
+
+test('HWKF storefront fee commitments round-trip on BCH and Kaspa and stay distinct from HWK1', () => {
+  const input = {
+    creatorIdPrefixHex: '33'.repeat(20),
+    listingSha256Hex: 'ef'.repeat(32),
+  };
+  const bchFeeScript = encodeStorefrontFeeLockingBytecode(input);
+  assert.equal(bchFeeScript.length, 60);
+  assert.deepEqual(decodeStorefrontFeeLockingBytecode(bchFeeScript), input);
+  // Distinct from HWK1 anchors
+  assert.equal(decodeAnchorLockingBytecode(bchFeeScript), null);
+  assert.equal(decodeStorefrontFeeLockingBytecode(encodeAnchorLockingBytecode(input)), null);
+
+  const kaspaFeePayload = encodeKaspaStorefrontFeePayload(input);
+  assert.equal(kaspaFeePayload.length, KASPA_ANCHOR_PAYLOAD_LENGTH);
+  assert.equal(Buffer.from(kaspaFeePayload.subarray(0, 4)).toString('ascii'), 'HWKF');
+  assert.deepEqual(decodeKaspaStorefrontFeePayload(kaspaFeePayload), input);
+  assert.deepEqual(
+    decodeKaspaStorefrontFeePayload(Buffer.from(kaspaFeePayload).toString('hex')),
+    input,
+  );
+  assert.equal(decodeKaspaAnchorPayload(kaspaFeePayload), null);
+  assert.equal(decodeKaspaStorefrontFeePayload(encodeKaspaAnchorPayload(input)), null);
 });

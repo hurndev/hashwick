@@ -30,6 +30,8 @@ export interface StoredListingRow {
   anchorBlockHeight?: number | null;
   /** True when the anchor payload was verified to bind this listing's content (Kaspa HWK1). */
   anchorBound?: boolean;
+  /** Optional separate `HWKF` storefront submission fee txid (when mirroring an already-anchored listing). */
+  storefrontFeeTxId?: string | null;
   feePaidSats: number;
   listingSha256: string;
   signedListing: SignedListing;
@@ -236,6 +238,12 @@ export class IndexerStore {
     if (!listingColumns.some((column) => column.name === 'anchor_bound')) {
       this.db.exec(`ALTER TABLE listings ADD COLUMN anchor_bound INTEGER NOT NULL DEFAULT 0`);
     }
+    if (!listingColumns.some((column) => column.name === 'storefront_fee_txid')) {
+      this.db.exec(`ALTER TABLE listings ADD COLUMN storefront_fee_txid TEXT`);
+    }
+    this.db.exec(
+      `CREATE INDEX IF NOT EXISTS idx_listings_storefront_fee_txid ON listings(storefront_fee_txid)`,
+    );
 
     const requestColumns = this.db.prepare(`PRAGMA table_info(purchase_requests)`).all() as Array<{
       name: string;
@@ -311,6 +319,13 @@ export class IndexerStore {
     return row ? this.mapListing(row) : null;
   }
 
+  getListingByStorefrontFeeTxId(storefrontFeeTxId: string): StoredListingRow | null {
+    const row = this.db
+      .prepare(`SELECT * FROM listings WHERE LOWER(storefront_fee_txid) = ? LIMIT 1`)
+      .get(storefrontFeeTxId.trim().toLowerCase()) as Record<string, unknown> | undefined;
+    return row ? this.mapListing(row) : null;
+  }
+
   /** Persist a revealed HTLC preimage so it survives chain pruning and indexer restarts. */
   cacheClaimPreimage(claimTxId: string, hashLockHex: string, preimageHex: string): void {
     const normalizedTxId = claimTxId.trim().toLowerCase();
@@ -350,13 +365,14 @@ export class IndexerStore {
     const initialAnchorTxId = existing?.initialAnchorTxId ?? existing?.anchorTxId ?? entry.anchorTxId;
     const anchorBlockHash = existing?.anchorBlockHash ?? entry.anchorBlockHash ?? null;
     const anchorBlockHeight = existing?.anchorBlockHeight ?? entry.anchorBlockHeight ?? null;
+    const storefrontFeeTxId = existing?.storefrontFeeTxId ?? entry.storefrontFeeTxId ?? null;
     this.db
       .prepare(
         `INSERT INTO listings (
           listing_id, creator_id, revision, status, approval_status,
           anchor_txid, initial_anchor_txid, anchor_block_hash, anchor_block_height, anchor_bound,
-          fee_paid_sats, listing_sha256, signed_json, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          storefront_fee_txid, fee_paid_sats, listing_sha256, signed_json, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(listing_id) DO UPDATE SET
           revision = excluded.revision,
           status = excluded.status,
@@ -366,6 +382,7 @@ export class IndexerStore {
           anchor_block_hash = COALESCE(listings.anchor_block_hash, excluded.anchor_block_hash),
           anchor_block_height = COALESCE(listings.anchor_block_height, excluded.anchor_block_height),
           anchor_bound = MAX(listings.anchor_bound, excluded.anchor_bound),
+          storefront_fee_txid = COALESCE(listings.storefront_fee_txid, excluded.storefront_fee_txid),
           fee_paid_sats = MAX(listings.fee_paid_sats, excluded.fee_paid_sats),
           listing_sha256 = excluded.listing_sha256,
           signed_json = excluded.signed_json,
@@ -382,6 +399,7 @@ export class IndexerStore {
         anchorBlockHash,
         anchorBlockHeight,
         entry.anchorBound ? 1 : 0,
+        storefrontFeeTxId,
         entry.feePaidSats,
         entry.listingSha256,
         JSON.stringify(entry.signedListing),
@@ -1359,6 +1377,7 @@ export class IndexerStore {
           ? Number(row.anchor_block_height)
           : null,
       anchorBound: Boolean(row.anchor_bound),
+      storefrontFeeTxId: row.storefront_fee_txid ? String(row.storefront_fee_txid) : null,
       feePaidSats: Number(row.fee_paid_sats),
       listingSha256: String(row.listing_sha256),
       signedListing: JSON.parse(String(row.signed_json)) as SignedListing,

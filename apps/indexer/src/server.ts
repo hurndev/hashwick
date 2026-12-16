@@ -19,6 +19,7 @@ import {
   computeAutoHideThresholdHours,
   computeItemTag16Hex,
   decodeKaspaAnchorPayload,
+  decodeKaspaStorefrontFeePayload,
   getInstantRefundTimeoutBlocks,
   INSTANT_OFFER_TIMEOUT_MS,
   pqCrypto,
@@ -2587,9 +2588,11 @@ export async function startIndexerServer(
           signedListing: SignedListing;
           anchorTxHex?: string;
           anchorTxId?: string;
+          storefrontFeeTxHex?: string;
+          storefrontFeeTxId?: string;
         };
 
-        const { signedListing, anchorTxHex } = body;
+        const { signedListing, anchorTxHex, storefrontFeeTxHex } = body;
         if (
           !signedListing?.body ||
           !signedListing.creatorPublicKeyHex ||
@@ -2692,9 +2695,22 @@ export async function startIndexerServer(
             });
             return;
           }
+          // Artifact hashes, salts, filenames, and sizes stay strictly immutable; only mirror URLs
+          // inside `source.mirrors` may be updated on revisions so creators can add new storefronts.
+          const stripArtifactMirrors = (artifacts: typeof prevBody.artifacts) =>
+            (artifacts ?? []).map((artifact) => ({
+              ...artifact,
+              source: artifact.source
+                ? {
+                    sha256: artifact.source.sha256,
+                    sizeBytes: artifact.source.sizeBytes,
+                    mimeType: artifact.source.mimeType,
+                  }
+                : artifact.source,
+            }));
           if (
-            canonicalJson(signedListing.body.artifacts ?? []) !==
-            canonicalJson(prevBody.artifacts ?? [])
+            canonicalJson(stripArtifactMirrors(signedListing.body.artifacts)) !==
+            canonicalJson(stripArtifactMirrors(prevBody.artifacts))
           ) {
             sendJson(res, 409, {
               error:
@@ -2844,12 +2860,18 @@ export async function startIndexerServer(
 
         let txid: string;
         let feePaidSats = 0;
+        let storefrontFeeTxId: string | null = existing?.storefrontFeeTxId ?? null;
         let anchorBound = existing?.anchorBound ?? false;
 
         if (chain === 'kaspa') {
           const suppliedAnchorTxId =
             typeof body.anchorTxId === 'string' ? body.anchorTxId.trim().toLowerCase() : '';
           const hasSuppliedTxId = /^[0-9a-f]{64}$/.test(suppliedAnchorTxId);
+          const suppliedFeeTxId =
+            typeof body.storefrontFeeTxId === 'string'
+              ? body.storefrontFeeTxId.trim().toLowerCase()
+              : '';
+          const hasSuppliedFeeTxId = /^[0-9a-f]{64}$/.test(suppliedFeeTxId);
 
           if (hasSuppliedTxId) {
             txid = suppliedAnchorTxId;
@@ -2881,22 +2903,66 @@ export async function startIndexerServer(
                   expectedFeeScript = null;
                 }
                 const feeAddress = opts.feeAddress.trim().toLowerCase();
-                feePaidSats = (anchorTx.outputs ?? [])
-                  .filter((output) => {
-                    const address =
-                      typeof output.script_public_key_address === 'string'
-                        ? output.script_public_key_address.trim().toLowerCase()
-                        : null;
-                    const script =
-                      typeof output.script_public_key === 'string'
-                        ? output.script_public_key.replace(/^0x/i, '').trim().toLowerCase()
-                        : null;
-                    return (
-                      address === feeAddress ||
-                      (expectedFeeScript !== null && script === expectedFeeScript)
-                    );
-                  })
-                  .reduce((sum, output) => sum + Number(output.amount ?? 0), 0);
+                const sumKaspaFeeOutputs = (
+                  outputs: typeof anchorTx.outputs,
+                ): number =>
+                  (outputs ?? [])
+                    .filter((output) => {
+                      const address =
+                        typeof output.script_public_key_address === 'string'
+                          ? output.script_public_key_address.trim().toLowerCase()
+                          : null;
+                      const script =
+                        typeof output.script_public_key === 'string'
+                          ? output.script_public_key.replace(/^0x/i, '').trim().toLowerCase()
+                          : null;
+                      return (
+                        address === feeAddress ||
+                        (expectedFeeScript !== null && script === expectedFeeScript)
+                      );
+                    })
+                    .reduce((sum, output) => sum + Number(output.amount ?? 0), 0);
+
+                feePaidSats = sumKaspaFeeOutputs(anchorTx.outputs);
+                if (!existing && feePaidSats < opts.minFeeSats && hasSuppliedFeeTxId) {
+                  const feeOwner = store.getListingByStorefrontFeeTxId(suppliedFeeTxId);
+                  if (feeOwner && feeOwner.listingId !== signedListing.body.listingId) {
+                    sendJson(res, 409, {
+                      error: 'storefrontFeeTxId has already been used by another listing',
+                    });
+                    return;
+                  }
+                  const feeTx = await fetchKaspaTransactionWithRetry(
+                    opts.kaspaClient,
+                    suppliedFeeTxId,
+                    opts.kaspaTxLookupTimeoutMs ?? KASPA_TX_LOOKUP_TIMEOUT_MS,
+                  );
+                  if (!feeTx) {
+                    sendJson(res, 400, {
+                      error: 'storefrontFeeTxId does not exist on the configured Kaspa network',
+                    });
+                    return;
+                  }
+                  const decodedFee =
+                    typeof feeTx.payload === 'string'
+                      ? decodeKaspaStorefrontFeePayload(feeTx.payload)
+                      : null;
+                  if (
+                    !decodedFee ||
+                    decodedFee.creatorIdPrefixHex.toLowerCase() !==
+                      sigCheck.creator_id_prefix_hex.toLowerCase() ||
+                    decodedFee.listingSha256Hex.toLowerCase() !== listingSha256.toLowerCase()
+                  ) {
+                    sendJson(res, 400, {
+                      error:
+                        'storefrontFeeTxId must carry an HWKF payload committing to this creator and listing',
+                      code: 'FEE_NOT_BOUND',
+                    });
+                    return;
+                  }
+                  feePaidSats = sumKaspaFeeOutputs(feeTx.outputs);
+                  storefrontFeeTxId = suppliedFeeTxId;
+                }
                 if (!existing && feePaidSats < opts.minFeeSats) {
                   sendJson(res, 402, {
                     error: `Storefront submission fee required: pay >= ${opts.minFeeSats} sompi to ${opts.feeAddress} (got ${feePaidSats})`,
@@ -3036,6 +3102,86 @@ export async function startIndexerServer(
               .reduce((sum, o) => sum + Number(o.amountSats), 0);
 
             if (!existing && feePaidSats < opts.minFeeSats) {
+              let resolvedFeeTxHex =
+                typeof storefrontFeeTxHex === 'string' ? storefrontFeeTxHex.trim() : '';
+              const suppliedFeeTxId =
+                typeof body.storefrontFeeTxId === 'string'
+                  ? body.storefrontFeeTxId.trim().toLowerCase()
+                  : '';
+              if (!resolvedFeeTxHex && /^[0-9a-f]{64}$/.test(suppliedFeeTxId) && opts.provider) {
+                try {
+                  resolvedFeeTxHex = (await opts.provider.getRawTransaction(suppliedFeeTxId)) ?? '';
+                } catch {
+                  resolvedFeeTxHex = '';
+                }
+              }
+              if (resolvedFeeTxHex) {
+                let parsedFee: ReturnType<typeof parseAnchorTxHex>;
+                try {
+                  parsedFee = parseAnchorTxHex(resolvedFeeTxHex, bchNetwork);
+                } catch (err) {
+                  sendJson(res, 400, {
+                    error: `Invalid storefrontFeeTxHex: ${err instanceof Error ? err.message : String(err)}`,
+                  });
+                  return;
+                }
+                const matchingFeeCommitment = parsedFee.storefrontFeeCommitments.find(
+                  (c) =>
+                    c.creatorIdPrefixHex.toLowerCase() ===
+                      sigCheck.creator_id_prefix_hex.toLowerCase() &&
+                    c.listingSha256Hex.toLowerCase() === listingSha256.toLowerCase(),
+                );
+                if (!matchingFeeCommitment) {
+                  sendJson(res, 400, {
+                    error:
+                      'Storefront fee transaction must contain a matching HWKF OP_RETURN commitment for this creator and listing',
+                    code: 'FEE_NOT_BOUND',
+                  });
+                  return;
+                }
+                const computedFeeTxId = createHash('sha256')
+                  .update(createHash('sha256').update(Buffer.from(resolvedFeeTxHex, 'hex')).digest())
+                  .digest()
+                  .reverse()
+                  .toString('hex');
+                const feeOwner = store.getListingByStorefrontFeeTxId(computedFeeTxId);
+                if (feeOwner && feeOwner.listingId !== signedListing.body.listingId) {
+                  sendJson(res, 409, {
+                    error: 'storefrontFeeTxId has already been used by another listing',
+                  });
+                  return;
+                }
+                if (opts.provider) {
+                  let feeVerified = false;
+                  try {
+                    feeVerified = Boolean(await opts.provider.getRawTransaction(computedFeeTxId));
+                  } catch {
+                    feeVerified = false;
+                  }
+                  if (!feeVerified) {
+                    try {
+                      await opts.provider.sendRawTransaction(resolvedFeeTxHex);
+                      feeVerified = true;
+                    } catch {
+                      feeVerified = false;
+                    }
+                  }
+                  if (!feeVerified) {
+                    sendJson(res, 400, {
+                      error:
+                        'Storefront fee transaction is not valid or could not be verified/broadcast on-chain',
+                    });
+                    return;
+                  }
+                }
+                feePaidSats = parsedFee.payments
+                  .filter((o) => o.address === opts.feeAddress)
+                  .reduce((sum, o) => sum + Number(o.amountSats), 0);
+                storefrontFeeTxId = computedFeeTxId;
+              }
+            }
+
+            if (!existing && feePaidSats < opts.minFeeSats) {
               sendJson(res, 402, {
                 error: `Storefront submission fee required: pay >= ${opts.minFeeSats} sats to ${opts.feeAddress} (got ${feePaidSats})`,
               });
@@ -3060,6 +3206,7 @@ export async function startIndexerServer(
           approvalStatus,
           anchorTxId: txid,
           anchorBound,
+          storefrontFeeTxId,
           feePaidSats,
           listingSha256,
           signedListing,

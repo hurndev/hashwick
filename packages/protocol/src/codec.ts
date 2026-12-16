@@ -111,6 +111,15 @@ export function sha256Hex(data: Uint8Array | string): string {
 export const ANCHOR_MAGIC = 'HWK1';
 export const ANCHOR_MAGIC_BYTES = new Uint8Array([0x48, 0x57, 0x4b, 0x31]);
 
+/**
+ * Separate storefront submission fee commitment magic (`HWKF`).
+ * Uses the exact same 56-byte `(magic || creatorIdPrefix || listingSha256)` layout as `HWK1`
+ * so creators can mirror an already-anchored listing onto additional fee-charging storefronts
+ * without re-anchoring (`HWK1`) or risking fee front-running.
+ */
+export const STOREFRONT_FEE_MAGIC = 'HWKF';
+export const STOREFRONT_FEE_MAGIC_BYTES = new Uint8Array([0x48, 0x57, 0x4b, 0x46]);
+
 export interface AnchorData {
   /** First 20 bytes of creator's 32-byte ML-DSA-65 ID hash (40 hex chars). */
   creatorIdPrefixHex: string;
@@ -135,12 +144,7 @@ function bytesToHex(bytes: Uint8Array): string {
     .join('');
 }
 
-/**
- * Encode `HWK1` anchor pushes for a BCH `OP_RETURN` output:
- *   `OP_RETURN <4B "HWK1"> <20B creatorIdPrefix> <32B listingSha256>`
- * Total OP_RETURN locking script size = 60 bytes (well within BCH's 223-byte limit).
- */
-export function encodeAnchorOpReturnChunks(data: AnchorData): Uint8Array[] {
+function encodeCommitmentOpReturnChunks(magicBytes: Uint8Array, data: AnchorData): Uint8Array[] {
   const creatorPrefix = hexToBytes(data.creatorIdPrefixHex);
   const listingHash = hexToBytes(data.listingSha256Hex);
   if (creatorPrefix.length !== 20) {
@@ -149,12 +153,11 @@ export function encodeAnchorOpReturnChunks(data: AnchorData): Uint8Array[] {
   if (listingHash.length !== 32) {
     throw new Error(`listingSha256Hex must be 32 bytes, got ${listingHash.length}`);
   }
-  return [ANCHOR_MAGIC_BYTES, creatorPrefix, listingHash];
+  return [magicBytes, creatorPrefix, listingHash];
 }
 
-/** Encode raw BCH OP_RETURN locking bytecode for a `HWK1` listing anchor. */
-export function encodeAnchorLockingBytecode(data: AnchorData): Uint8Array {
-  const [magic, creatorPrefix, listingHash] = encodeAnchorOpReturnChunks(data);
+function encodeCommitmentLockingBytecode(magicBytes: Uint8Array, data: AnchorData): Uint8Array {
+  const [magic, creatorPrefix, listingHash] = encodeCommitmentOpReturnChunks(magicBytes, data);
   const out = new Uint8Array(1 + 1 + 4 + 1 + 20 + 1 + 32);
   let p = 0;
   out[p++] = 0x6a; // OP_RETURN
@@ -169,13 +172,15 @@ export function encodeAnchorLockingBytecode(data: AnchorData): Uint8Array {
   return out;
 }
 
-/** Decode a BCH OP_RETURN locking bytecode if it is a valid `HWK1` listing anchor; else `null`. */
-export function decodeAnchorLockingBytecode(script: Uint8Array): AnchorData | null {
+function decodeCommitmentLockingBytecode(
+  magicBytes: Uint8Array,
+  script: Uint8Array,
+): AnchorData | null {
   if (script.length !== 60) return null;
   if (script[0] !== 0x6a) return null; // OP_RETURN
   if (script[1] !== 4) return null;
   for (let i = 0; i < 4; i++) {
-    if (script[2 + i] !== ANCHOR_MAGIC_BYTES[i]) return null;
+    if (script[2 + i] !== magicBytes[i]) return null;
   }
   if (script[6] !== 20) return null;
   if (script[27] !== 32) return null;
@@ -186,17 +191,46 @@ export function decodeAnchorLockingBytecode(script: Uint8Array): AnchorData | nu
 }
 
 /**
- * Raw byte length of a Kaspa `HWK1` anchor payload:
- *   `"HWK1" (4B) || creatorIdPrefix (20B) || listingSha256 (32B)`.
+ * Encode `HWK1` anchor pushes for a BCH `OP_RETURN` output:
+ *   `OP_RETURN <4B "HWK1"> <20B creatorIdPrefix> <32B listingSha256>`
+ * Total OP_RETURN locking script size = 60 bytes (well within BCH's 223-byte limit).
+ */
+export function encodeAnchorOpReturnChunks(data: AnchorData): Uint8Array[] {
+  return encodeCommitmentOpReturnChunks(ANCHOR_MAGIC_BYTES, data);
+}
+
+/** Encode raw BCH OP_RETURN locking bytecode for a `HWK1` listing anchor. */
+export function encodeAnchorLockingBytecode(data: AnchorData): Uint8Array {
+  return encodeCommitmentLockingBytecode(ANCHOR_MAGIC_BYTES, data);
+}
+
+/** Decode a BCH OP_RETURN locking bytecode if it is a valid `HWK1` listing anchor; else `null`. */
+export function decodeAnchorLockingBytecode(script: Uint8Array): AnchorData | null {
+  return decodeCommitmentLockingBytecode(ANCHOR_MAGIC_BYTES, script);
+}
+
+/** Encode `HWKF` storefront submission fee pushes for a BCH `OP_RETURN` output. */
+export function encodeStorefrontFeeOpReturnChunks(data: AnchorData): Uint8Array[] {
+  return encodeCommitmentOpReturnChunks(STOREFRONT_FEE_MAGIC_BYTES, data);
+}
+
+/** Encode raw BCH OP_RETURN locking bytecode for a `HWKF` storefront submission fee commitment. */
+export function encodeStorefrontFeeLockingBytecode(data: AnchorData): Uint8Array {
+  return encodeCommitmentLockingBytecode(STOREFRONT_FEE_MAGIC_BYTES, data);
+}
+
+/** Decode a BCH OP_RETURN locking bytecode if it is a valid `HWKF` storefront fee commitment; else `null`. */
+export function decodeStorefrontFeeLockingBytecode(script: Uint8Array): AnchorData | null {
+  return decodeCommitmentLockingBytecode(STOREFRONT_FEE_MAGIC_BYTES, script);
+}
+
+/**
+ * Raw byte length of a Kaspa `HWK1` anchor (or `HWKF` storefront fee) payload:
+ *   `magic (4B) || creatorIdPrefix (20B) || listingSha256 (32B)`.
  */
 export const KASPA_ANCHOR_PAYLOAD_LENGTH = 56;
 
-/**
- * Encode the same `HWK1 || creatorIdPrefix(20B) || listingSha256(32B)` layout as raw bytes for a
- * Kaspa transaction-level `payload` (no BCH `OP_RETURN` wrapper). Kaspa's payload is covered by the
- * Schnorr sighash, so signing the anchor transaction commits the seller to the listing content.
- */
-export function encodeKaspaAnchorPayload(data: AnchorData): Uint8Array {
+function encodeKaspaCommitmentPayload(magicBytes: Uint8Array, data: AnchorData): Uint8Array {
   const creatorPrefix = hexToBytes(data.creatorIdPrefixHex);
   const listingHash = hexToBytes(data.listingSha256Hex);
   if (creatorPrefix.length !== 20) {
@@ -206,17 +240,16 @@ export function encodeKaspaAnchorPayload(data: AnchorData): Uint8Array {
     throw new Error(`listingSha256Hex must be 32 bytes, got ${listingHash.length}`);
   }
   const out = new Uint8Array(KASPA_ANCHOR_PAYLOAD_LENGTH);
-  out.set(ANCHOR_MAGIC_BYTES, 0);
+  out.set(magicBytes, 0);
   out.set(creatorPrefix, 4);
   out.set(listingHash, 24);
   return out;
 }
 
-/**
- * Decode a raw Kaspa transaction `payload` (bytes or hex) if it is a valid `HWK1` listing anchor;
- * else `null`. Truncated/malformed payloads and wrong magic are rejected.
- */
-export function decodeKaspaAnchorPayload(payload: Uint8Array | string): AnchorData | null {
+function decodeKaspaCommitmentPayload(
+  magicBytes: Uint8Array,
+  payload: Uint8Array | string,
+): AnchorData | null {
   let bytes: Uint8Array;
   if (typeof payload === 'string') {
     const clean = payload.trim().replace(/^0x/i, '');
@@ -229,10 +262,37 @@ export function decodeKaspaAnchorPayload(payload: Uint8Array | string): AnchorDa
   }
   if (bytes.length !== KASPA_ANCHOR_PAYLOAD_LENGTH) return null;
   for (let i = 0; i < 4; i++) {
-    if (bytes[i] !== ANCHOR_MAGIC_BYTES[i]) return null;
+    if (bytes[i] !== magicBytes[i]) return null;
   }
   return {
     creatorIdPrefixHex: bytesToHex(bytes.slice(4, 24)),
     listingSha256Hex: bytesToHex(bytes.slice(24, KASPA_ANCHOR_PAYLOAD_LENGTH)),
   };
+}
+
+/**
+ * Encode the same `HWK1 || creatorIdPrefix(20B) || listingSha256(32B)` layout as raw bytes for a
+ * Kaspa transaction-level `payload` (no BCH `OP_RETURN` wrapper). Kaspa's payload is covered by the
+ * Schnorr sighash, so signing the anchor transaction commits the seller to the listing content.
+ */
+export function encodeKaspaAnchorPayload(data: AnchorData): Uint8Array {
+  return encodeKaspaCommitmentPayload(ANCHOR_MAGIC_BYTES, data);
+}
+
+/**
+ * Decode a raw Kaspa transaction `payload` (bytes or hex) if it is a valid `HWK1` listing anchor;
+ * else `null`. Truncated/malformed payloads and wrong magic are rejected.
+ */
+export function decodeKaspaAnchorPayload(payload: Uint8Array | string): AnchorData | null {
+  return decodeKaspaCommitmentPayload(ANCHOR_MAGIC_BYTES, payload);
+}
+
+/** Encode a Kaspa `HWKF` storefront submission fee transaction payload. */
+export function encodeKaspaStorefrontFeePayload(data: AnchorData): Uint8Array {
+  return encodeKaspaCommitmentPayload(STOREFRONT_FEE_MAGIC_BYTES, data);
+}
+
+/** Decode a raw Kaspa transaction `payload` (bytes or hex) if it is a valid `HWKF` storefront fee commitment. */
+export function decodeKaspaStorefrontFeePayload(payload: Uint8Array | string): AnchorData | null {
+  return decodeKaspaCommitmentPayload(STOREFRONT_FEE_MAGIC_BYTES, payload);
 }

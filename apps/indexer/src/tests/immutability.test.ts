@@ -12,7 +12,7 @@ import {
   type ListingBody,
   type SignedListing,
 } from '@hashwick/protocol';
-import { buildAnchorTx, generateBchKeypair } from '@hashwick/contracts';
+import { buildAnchorTx, buildStorefrontFeeTx, generateBchKeypair } from '@hashwick/contracts';
 import { startIndexerServer } from '../server.js';
 
 test('multi-artifact listings enforce immutability of masterKeyCommitment and artifacts[] across revisions', async () => {
@@ -149,9 +149,26 @@ test('multi-artifact listings enforce immutability of masterKeyCommitment and ar
       201,
     );
 
+    // Updating only artifacts[].source.mirrors on a revision succeeds (for cross-storefront mirroring)
+    const mirrorRevRes = await submit(
+      {
+        ...baseBody,
+        revision: 3,
+        artifacts: baseBody.artifacts!.map((a) => ({
+          ...a,
+          source: {
+            ...a.source,
+            mirrors: [...a.source.mirrors, `https://mirror-b.example/api/blobs/${a.source.sha256}`],
+          },
+        })),
+      },
+      3,
+    );
+    assert.equal(mirrorRevRes.status, 201);
+
     // Changing masterKeyCommitment is rejected with 409
     assert.equal(
-      (await submit({ ...baseBody, revision: 3, masterKeyCommitment: 'ff'.repeat(32) }, 3)).status,
+      (await submit({ ...baseBody, revision: 4, masterKeyCommitment: 'ff'.repeat(32) }, 4)).status,
       409,
     );
 
@@ -161,16 +178,226 @@ test('multi-artifact listings enforce immutability of masterKeyCommitment and ar
         await submit(
           {
             ...baseBody,
-            revision: 3,
+            revision: 4,
             artifacts: [baseBody.artifacts![0]],
           },
-          4,
+          5,
+        )
+      ).status,
+      409,
+    );
+
+    // Mutating an artifact's committed ciphertext sha256 is still rejected with 409
+    assert.equal(
+      (
+        await submit(
+          {
+            ...baseBody,
+            revision: 4,
+            artifacts: baseBody.artifacts!.map((a, idx) =>
+              idx === 0 ? { ...a, source: { ...a.source, sha256: 'aa'.repeat(32) } } : a,
+            ),
+          },
+          6,
         )
       ).status,
       409,
     );
   } finally {
     if (indexer) await indexer.close();
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test('cross-storefront BCH mirroring: reuse original HWK1 anchor with a separate HWKF storefrontFeeTxHex', async () => {
+  const workDir = mkdtempSync(join(tmpdir(), 'hashwick-bch-mirror-fee-'));
+  let storefrontA: Awaited<ReturnType<typeof startIndexerServer>> | null = null;
+  let storefrontB: Awaited<ReturnType<typeof startIndexerServer>> | null = null;
+  try {
+    const provider = new MockNetworkProvider();
+    const creator = await pqCrypto.generateIdentity();
+    const funder = generateBchKeypair('chipnet');
+    const feeKeyA = generateBchKeypair('chipnet');
+    const feeKeyB = generateBchKeypair('chipnet');
+
+    storefrontA = await startIndexerServer({
+      dbPath: join(workDir, 'a.sqlite'),
+      blobDir: join(workDir, 'a-blobs'),
+      network: 'chipnet',
+      provider,
+      name: 'Storefront A',
+      policy: 'fee',
+      feeAddress: feeKeyA.p2pkhAddress,
+      minFeeSats: 1_500,
+      approvalRequired: false,
+      adminToken: 'secret-a',
+    });
+    storefrontB = await startIndexerServer({
+      dbPath: join(workDir, 'b.sqlite'),
+      blobDir: join(workDir, 'b-blobs'),
+      network: 'chipnet',
+      provider,
+      name: 'Storefront B',
+      policy: 'fee',
+      feeAddress: feeKeyB.p2pkhAddress,
+      minFeeSats: 2_500,
+      approvalRequired: false,
+      adminToken: 'secret-b',
+    });
+
+    const enc = await pqCrypto.encryptArchive(Buffer.from('portable zine bytes'), '11'.repeat(32));
+    const listingBody: ListingBody = {
+      version: 1,
+      listingId: 'portable-zine-1',
+      revision: 1,
+      status: 'active',
+      creatorId: creator.creator_id,
+      creatorName: 'Portable Author',
+      verifiedDomain: null,
+      title: 'Portable Zine',
+      subtitle: 'Mirrored cleanly across fee-charging storefronts',
+      description: 'Single HWK1 anchor, separate HWKF storefront fee.',
+      category: 'Books & Zines',
+      formatSummary: 'PDF',
+      contents: ['zine.pdf'],
+      priceSats: 10_000,
+      fulfillment: {
+        mode: 'manual',
+        daemonEndpoint: null,
+        typicalWaitLabel: '~1 day',
+        refundTimeoutBlocks: 144,
+      },
+      masterKeyCommitment: enc.h_master_hex,
+      archive: {
+        sha256: enc.ciphertext_sha256,
+        sizeBytes: enc.size_bytes,
+        mimeType: 'application/octet-stream',
+        mirrors: [`${storefrontA.baseUrl}/api/blobs/${enc.ciphertext_sha256}`],
+      },
+      cover: null,
+      previews: [],
+      publishedAt: new Date().toISOString(),
+    };
+    const { signature_hex } = await pqCrypto.sign(
+      creator.public_key_hex,
+      creator.secret_key_hex,
+      canonicalListingBytes(listingBody),
+    );
+    const signedListing: SignedListing = {
+      body: listingBody,
+      creatorPublicKeyHex: creator.public_key_hex,
+      signatureHex: signature_hex,
+    };
+    const listingSha256Hex = sha256Hex(canonicalJson(signedListing));
+
+    // 1. Anchor once on-chain with Storefront A's fee output.
+    provider.addUtxo(funder.p2pkhAddress, {
+      txid: 'a1'.repeat(32),
+      vout: 0,
+      satoshis: 50_000n,
+    });
+    const anchorTx = await buildAnchorTx({
+      provider,
+      sellerPrivateKey: funder.privateKey,
+      sellerUtxos: await provider.getUtxos(funder.p2pkhAddress),
+      changeAddress: funder.p2pkhAddress,
+      anchor: {
+        creatorIdPrefixHex: creator.creator_id_prefix_hex,
+        listingSha256Hex,
+      },
+      storefrontFees: [{ address: feeKeyA.p2pkhAddress, amountSats: 1_500n }],
+    }).send();
+
+    const resA = await fetch(`${storefrontA.baseUrl}/api/listings`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        signedListing,
+        anchorTxHex: anchorTx.hex,
+        anchorTxId: anchorTx.txid,
+      }),
+    });
+    assert.equal(resA.status, 201);
+
+    // 2. Submitting the exact same anchor alone to fee-charging Storefront B returns 402.
+    const resBNoFee = await fetch(`${storefrontB.baseUrl}/api/listings`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        signedListing,
+        anchorTxHex: anchorTx.hex,
+        anchorTxId: anchorTx.txid,
+      }),
+    });
+    assert.equal(resBNoFee.status, 402);
+
+    // 3. An HWKF fee tx bound to the wrong listing hash is rejected with 400 (FEE_NOT_BOUND).
+    provider.addUtxo(funder.p2pkhAddress, {
+      txid: 'b2'.repeat(32),
+      vout: 0,
+      satoshis: 50_000n,
+    });
+    const wrongFeeTx = await buildStorefrontFeeTx({
+      provider,
+      sellerPrivateKey: funder.privateKey,
+      sellerUtxos: await provider.getUtxos(funder.p2pkhAddress),
+      changeAddress: funder.p2pkhAddress,
+      commitment: {
+        creatorIdPrefixHex: creator.creator_id_prefix_hex,
+        listingSha256Hex: '00'.repeat(32),
+      },
+      storefrontFees: [{ address: feeKeyB.p2pkhAddress, amountSats: 2_500n }],
+    }).send();
+    const resBWrong = await fetch(`${storefrontB.baseUrl}/api/listings`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        signedListing,
+        anchorTxHex: anchorTx.hex,
+        anchorTxId: anchorTx.txid,
+        storefrontFeeTxHex: wrongFeeTx.hex,
+      }),
+    });
+    assert.equal(resBWrong.status, 400);
+
+    // 4. Separate HWKF storefrontFeeTxHex bound to this listing succeeds without re-anchoring!
+    provider.addUtxo(funder.p2pkhAddress, {
+      txid: 'c3'.repeat(32),
+      vout: 0,
+      satoshis: 50_000n,
+    });
+    const feeTxB = await buildStorefrontFeeTx({
+      provider,
+      sellerPrivateKey: funder.privateKey,
+      sellerUtxos: await provider.getUtxos(funder.p2pkhAddress),
+      changeAddress: funder.p2pkhAddress,
+      commitment: {
+        creatorIdPrefixHex: creator.creator_id_prefix_hex,
+        listingSha256Hex,
+      },
+      storefrontFees: [{ address: feeKeyB.p2pkhAddress, amountSats: 2_500n }],
+    }).send();
+
+    const resB = await fetch(`${storefrontB.baseUrl}/api/listings`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        signedListing,
+        anchorTxHex: anchorTx.hex,
+        anchorTxId: anchorTx.txid,
+        storefrontFeeTxHex: feeTxB.hex,
+      }),
+    });
+    assert.equal(resB.status, 201);
+    const savedB = (await resB.json()) as {
+      listing: { anchorTxId: string; storefrontFeeTxId: string | null; feePaidSats: number };
+    };
+    assert.equal(savedB.listing.anchorTxId, anchorTx.txid);
+    assert.equal(savedB.listing.storefrontFeeTxId, feeTxB.txid);
+    assert.equal(savedB.listing.feePaidSats, 2_500);
+  } finally {
+    if (storefrontA) await storefrontA.close();
+    if (storefrontB) await storefrontB.close();
     rmSync(workDir, { recursive: true, force: true });
   }
 });

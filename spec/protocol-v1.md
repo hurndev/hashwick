@@ -241,6 +241,7 @@ Every anchored listing commits a 56-byte canonical anchor tuple:
 
 * **On Bitcoin Cash (Appendix A):** Encoded as a 60-byte `OP_RETURN` locking script (`0x6a 0x04 "HWK1" 0x14 <20B> 0x20 <32B>`).
 * **On Kaspa (Appendix B):** Encoded as the raw 56-byte transaction-level `payload` (covered by Kaspa's BIP-340 Schnorr sighash).
+* **Separate storefront admission fees (`HWKF`):** When mirroring an already-anchored listing onto another fee-charging storefront without creating a duplicate `HWK1` anchor, the storefront fee transaction uses the same 56-byte layout with magic `"HWKF"` (`0x48 0x57 0x4b 0x46`) committing to `(creator_id_hash[0..20], SHA256(canonical_signed_listing_json))` alongside the fee output.
 
 ---
 

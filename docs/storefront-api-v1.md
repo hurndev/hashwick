@@ -143,7 +143,7 @@ random samples exactly as before; this is an indicator, not a new read-side requ
 
 ### Kaspa listing anchors and `anchorBound`
 
-`POST /api/listings` accepts `{ signedListing, anchorTxId?, anchorTxHex? }`. On Kaspa storefronts a
+`POST /api/listings` accepts `{ signedListing, anchorTxId?, anchorTxHex?, storefrontFeeTxId?, storefrontFeeTxHex? }`. On Kaspa storefronts a
 **new** listing is anchored by an on-chain `anchorTxId`, and the anchor transaction's
 transaction-level `payload` must bind the listing content:
 
@@ -160,7 +160,13 @@ sampling seed) exists.
 - Applies to **every create** — fee or free, sampled or not. A bare fee payment or a pasted plain
   fee txid does not satisfy the gate because it carries no content binding. This requirement is
   unconditional; there are no operator overrides.
-- Fee policy: the anchor must also pay the storefront fee output. Free policy: the anchor has **no
+- Fee policy: the anchor may pay the storefront fee output directly, **or** when mirroring an
+  already-anchored listing from another storefront, the caller may keep the original `anchorTxId`
+  (preserving its original confirmed random-sampling block) and attach a separate `storefrontFeeTxId`
+  (or `storefrontFeeTxHex` on BCH) paying `>= minFeeSats` to this storefront's `feeAddress` with an
+  `"HWKF" || creatorIdPrefix (20B) || listingSha256 (32B)` commitment (`OP_RETURN` on BCH, tx
+  payload on Kaspa). Each `storefrontFeeTxId` may back at most one listing per storefront.
+- Free policy: the anchor has **no
   fee output**; its only output is the seller's own change, sized at Kaspa's storage-mass-free
   minimum (2 KAS) so the anchor and the wallet's funding payment stay compute-mass-only. Kaspa
   charges storage mass on small outputs, and a dust-sized change makes wallets reject the funding
