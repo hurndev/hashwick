@@ -208,12 +208,8 @@ export async function startSellerDaemon(
           offerId,
           network,
         );
-        let offerPayoutAddress = opts.payoutAddress;
-        let payoutIndex: number | null = null;
-        if (opts.payoutXpub && isValidHdXpub(opts.payoutXpub)) {
-          payoutIndex = store.allocatePayoutIndex();
-          offerPayoutAddress = derivePayoutAddressFromXpub(opts.payoutXpub, payoutIndex, network);
-        }
+        const hasValidXpub = Boolean(opts.payoutXpub && isValidHdXpub(opts.payoutXpub));
+        const offerPayoutAddress = hasValidXpub ? undefined : opts.payoutAddress || undefined;
         const offerBody: WrappedOfferBody = {
           version: 1,
           offerId,
@@ -223,7 +219,7 @@ export async function startSellerDaemon(
           wrappedKeyHex: proven.e_hex,
           piWrapHex: proven.pi_wrap_hex,
           sellerBchPubkeyHex: perOfferKey.publicKeyHex,
-          payoutAddress: offerPayoutAddress,
+          ...(offerPayoutAddress ? { payoutAddress: offerPayoutAddress } : {}),
           ...(quantity > 1 ? { quantity } : {}),
           priceSats: totalPriceSats,
           purchaseMode,
@@ -253,8 +249,8 @@ export async function startSellerDaemon(
           refundTimeoutBlocks,
           sellerBchPrivKeyHex: perOfferKey.privateKeyHex,
           sellerBchPubKeyHex: perOfferKey.publicKeyHex,
-          payoutAddress: offerPayoutAddress,
-          payoutIndex,
+          payoutAddress: offerPayoutAddress ?? null,
+          payoutIndex: null,
         });
 
         if (buyerKemEncapsKeyHex) {
@@ -300,7 +296,6 @@ export async function startSellerDaemon(
 
         const sellerPubkeyHex = session.sellerBchPubKeyHex || opts.sellerBchPublicKeyHex;
         const sellerPrivkeyHex = session.sellerBchPrivKeyHex || opts.sellerBchPrivateKeyHex;
-        const payoutAddress = session.payoutAddress || opts.payoutAddress;
 
         // Reconstruct deterministic HashLockEscrow (v1 or v2) and verify funded UTXO(s) >= priceSats
         const escrow = createHashLockEscrow(opts.provider, {
@@ -385,6 +380,19 @@ export async function startSellerDaemon(
             }
           }
         }
+
+        // Allocate fresh xpub payout address only once the escrow is confirmed funded (zero gap-limit burn).
+        let payoutAddress = session.payoutAddress || '';
+        if (!payoutAddress && opts.payoutXpub && isValidHdXpub(opts.payoutXpub)) {
+          const payoutIndex = store.allocatePayoutIndex();
+          payoutAddress = derivePayoutAddressFromXpub(
+            opts.payoutXpub,
+            payoutIndex,
+            opts.network ?? 'chipnet',
+          );
+          store.setSessionPayout(offerId, payoutAddress, payoutIndex);
+        }
+        if (!payoutAddress) payoutAddress = opts.payoutAddress;
 
         // Broadcast atomic claim(sellerSig, preimage) -> per-offer payout address (+ surplus change output on v2)!
         const claimDetails = await buildClaimEscrowTx({

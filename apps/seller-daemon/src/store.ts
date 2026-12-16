@@ -135,13 +135,18 @@ export class DaemonStore {
     addSessionColumn('claim_confirmed', 'INTEGER NOT NULL DEFAULT 0');
   }
 
-  /** Atomically allocate the next monotonic non-hardened BIP32 receive index for xpub payouts. */
-  allocatePayoutIndex(): number {
+  /** Read the current next BIP32 receive index without advancing it. */
+  getNextPayoutIndex(): number {
     const row = this.db
       .prepare(`SELECT value FROM daemon_state WHERE key = 'next_payout_index'`)
       .get() as { value: string } | undefined;
     const current = row ? Number(row.value) : 0;
-    const next = Number.isInteger(current) && current >= 0 ? current : 0;
+    return Number.isInteger(current) && current >= 0 ? current : 0;
+  }
+
+  /** Atomically allocate the next monotonic non-hardened BIP32 receive index for xpub payouts. */
+  allocatePayoutIndex(): number {
+    const next = this.getNextPayoutIndex();
     this.db
       .prepare(
         `INSERT INTO daemon_state (key, value) VALUES ('next_payout_index', ?)
@@ -149,6 +154,13 @@ export class DaemonStore {
       )
       .run(String(next + 1));
     return next;
+  }
+
+  /** Persist a claim-time payout address/index onto an existing swap session (idempotent on retry). */
+  setSessionPayout(offerId: string, payoutAddress: string, payoutIndex: number | null): void {
+    this.db
+      .prepare(`UPDATE sessions SET payout_address = ?, payout_index = ? WHERE offer_id = ?`)
+      .run(payoutAddress, payoutIndex, offerId);
   }
 
   close(): void {

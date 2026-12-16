@@ -319,27 +319,52 @@ test('Phase 1.1 Privacy E2E: per-offer derived keys, watch-only xpub payouts, bl
       return { signedOffer, buyerEphemeral, fundTxId: fundTx.txid };
     };
 
+    // Spam 25 unfunded offers before any real sale: xpub payout index MUST stay at 0 so
+    // abandoned/spammed offers can never exhaust a standard wallet's 20-address BIP44 gap limit!
+    for (let spamIdx = 0; spamIdx < 25; spamIdx++) {
+      const spamKem = await pqCrypto.generateKem();
+      const spamReqRes = await fetch(`${baseUrl}/api/requests`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          listingId: listingBody.listingId,
+          buyerKemPubkeyHex: spamKem.encaps_key_hex,
+          purchaseMode: 'manual',
+        }),
+      });
+      assert.equal(spamReqRes.status, 201);
+      const { request: spamReq } = (await spamReqRes.json()) as { request: PurchaseRequestRecord };
+      await worker.sealOfferForRequest(spamReq);
+    }
+    assert.equal(sellerStore.getNextPayoutIndex(), 0);
+
     const sale0 = await runPrivatePurchase(0);
     const sale1 = await runPrivatePurchase(1);
 
-    // Every sale MUST use a unique sellerBchPubkeyHex AND a unique xpub-derived payout address!
+    // Every sale MUST use a unique sellerBchPubkeyHex, omit xpub payoutAddress from the offer
+    // (allocated only at claim time), and claim sequentially to xpub indices 0 and 1!
     assert.notEqual(
       sale0.signedOffer.body.sellerBchPubkeyHex,
       sale1.signedOffer.body.sellerBchPubkeyHex,
     );
-    assert.equal(
-      sale0.signedOffer.body.payoutAddress,
-      derivePayoutAddressFromXpub(sellerXpub, 0, 'chipnet'),
-    );
-    assert.equal(
-      sale1.signedOffer.body.payoutAddress,
-      derivePayoutAddressFromXpub(sellerXpub, 1, 'chipnet'),
-    );
-    assert.notEqual(sale0.signedOffer.body.payoutAddress, sale1.signedOffer.body.payoutAddress);
+    assert.equal(sale0.signedOffer.body.payoutAddress, undefined);
+    assert.equal(sale1.signedOffer.body.payoutAddress, undefined);
+    assert.equal(sellerStore.getNextPayoutIndex(), 2);
+
+    const expectedPayout0 = derivePayoutAddressFromXpub(sellerXpub, 0, 'chipnet');
+    const expectedPayout1 = derivePayoutAddressFromXpub(sellerXpub, 1, 'chipnet');
+    assert.notEqual(expectedPayout0, expectedPayout1);
+
+    const session0 = sellerStore.getSession(sale0.signedOffer.body.offerId);
+    const session1 = sellerStore.getSession(sale1.signedOffer.body.offerId);
+    assert.equal(session0?.payoutIndex, 0);
+    assert.equal(session0?.payoutAddress, expectedPayout0);
+    assert.equal(session1?.payoutIndex, 1);
+    assert.equal(session1?.payoutAddress, expectedPayout1);
 
     // Confirm both xpub-derived cold addresses actually received the claimed BCH!
-    const utxos0 = await provider.getUtxos(sale0.signedOffer.body.payoutAddress!);
-    const utxos1 = await provider.getUtxos(sale1.signedOffer.body.payoutAddress!);
+    const utxos0 = await provider.getUtxos(expectedPayout0);
+    const utxos1 = await provider.getUtxos(expectedPayout1);
     assert.equal(utxos0.length, 1);
     assert.equal(utxos1.length, 1);
     assert.ok(utxos0[0].satoshis > 24_000n);

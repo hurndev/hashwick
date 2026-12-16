@@ -456,13 +456,13 @@ test('KASPA E2E: per-offer Schnorr key + P2SH escrow -> accepted UTXO -> dynamic
     );
     assert.equal(body.refundTimeoutBlocks, KASPA_DEFAULT_REFUND_TIMEOUT_DAA);
 
-    // Per-offer xpub payout address is unique and belongs to testnet-10.
+    // xpub payoutAddress is deferred until claim() time so unfunded offers cannot burn gap-limit indices.
+    assert.equal(body.payoutAddress, undefined);
     const expectedPayout = deriveKaspaPayoutAddressFromXpub(
       harness.payoutXpub,
       0,
       KASPA_NETWORK,
     );
-    assert.equal(body.payoutAddress, expectedPayout);
     assert.ok(expectedPayout.startsWith('kaspatest:q'));
     assert.equal(isValidKaspaAddress(expectedPayout, KASPA_NETWORK), true);
 
@@ -654,8 +654,45 @@ test('KASPA payouts: payoutXpub derives unique unlinkable kaspatest:q addresses 
       KASPA_DEFAULT_REFUND_TIMEOUT_DAA,
     );
 
-    const payoutA = saleA.signedOffer.body.payoutAddress!;
-    const payoutB = saleB.signedOffer.body.payoutAddress!;
+    // xpub payout addresses are omitted at offer time and only allocated at claim() time.
+    assert.equal(saleA.signedOffer.body.payoutAddress, undefined);
+    assert.equal(saleB.signedOffer.body.payoutAddress, undefined);
+    assert.equal(harness.store.getNextPayoutIndex(), 0);
+
+    // An unfunded spam offer must not consume a payout index.
+    const spamKem = await pqCrypto.generateKem();
+    const spamReq = await createPurchaseRequest(
+      harness.baseUrl,
+      harness.listingId,
+      spamKem.encaps_key_hex,
+    );
+    await sealOffer(harness.worker, spamReq, spamKem.decaps_key_hex);
+    assert.equal(harness.store.getNextPayoutIndex(), 0);
+
+    // Claiming saleA and saleB allocates sequential indices 0 and 1.
+    const buyerKaspaA = generateKaspaKeypair(KASPA_NETWORK);
+    const buyerKaspaB = generateKaspaKeypair(KASPA_NETWORK);
+    const fundedA = await fundKaspaEscrow({
+      harness,
+      request: requestA,
+      signedOffer: saleA.signedOffer,
+      buyerKaspa: buyerKaspaA,
+      accepted: true,
+    });
+    const fundedB = await fundKaspaEscrow({
+      harness,
+      request: requestB,
+      signedOffer: saleB.signedOffer,
+      buyerKaspa: buyerKaspaB,
+      accepted: true,
+    });
+    const claimA = await harness.worker.claimFundedRequest(fundedA.fundedReq);
+    const claimB = await harness.worker.claimFundedRequest(fundedB.fundedReq);
+    assert.equal(claimA.status, 'claimed');
+    assert.equal(claimB.status, 'claimed');
+
+    const payoutA = harness.store.getSession(saleA.signedOffer.body.offerId)?.payoutAddress ?? '';
+    const payoutB = harness.store.getSession(saleB.signedOffer.body.offerId)?.payoutAddress ?? '';
     assert.equal(payoutA, deriveKaspaPayoutAddressFromXpub(harness.payoutXpub, 0, KASPA_NETWORK));
     assert.equal(payoutB, deriveKaspaPayoutAddressFromXpub(harness.payoutXpub, 1, KASPA_NETWORK));
     assert.notEqual(payoutA, payoutB);
@@ -663,6 +700,7 @@ test('KASPA payouts: payoutXpub derives unique unlinkable kaspatest:q addresses 
     assert.ok(payoutB.startsWith('kaspatest:q'));
     assert.equal(isValidKaspaAddress(payoutA, KASPA_NETWORK), true);
     assert.equal(isValidKaspaAddress(payoutB, KASPA_NETWORK), true);
+    assert.equal(harness.store.getNextPayoutIndex(), 2);
 
     // Per-offer seller keys stay unique as well.
     assert.notEqual(

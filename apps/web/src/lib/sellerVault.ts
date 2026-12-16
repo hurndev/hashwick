@@ -1623,20 +1623,20 @@ export async function approveRequestFromBrowserVault(
     }
     totalPriceSats = request.offerSats;
   }
-  let offerPayoutAddress = vaultWithKem.payoutAddress.trim();
-  let payoutIndex: number | undefined;
-  let nextPayoutIndex = vaultWithKem.nextPayoutIndex ?? 0;
-  if (vaultWithKem.payoutXpub && isValidHdXpub(vaultWithKem.payoutXpub)) {
-    payoutIndex = nextPayoutIndex;
-    offerPayoutAddress = isKaspa
-      ? deriveKaspaPayoutAddressFromXpub(vaultWithKem.payoutXpub, payoutIndex, kaspaNetwork)
-      : derivePayoutAddressFromXpub(vaultWithKem.payoutXpub, payoutIndex, bchNetwork);
-    nextPayoutIndex = payoutIndex + 1;
-  }
+  const hasValidXpub = Boolean(vaultWithKem.payoutXpub && isValidHdXpub(vaultWithKem.payoutXpub));
 
   // Existing-owner extra-copy direct invoice: skip pi_wrap & HashLockEscrow!
   if (request.requestKind === 'direct_invoice') {
-    if (!offerPayoutAddress) {
+    let invoicePayoutAddress = vaultWithKem.payoutAddress.trim();
+    let nextPayoutIndex = vaultWithKem.nextPayoutIndex ?? 0;
+    if (hasValidXpub) {
+      const payoutIndex = nextPayoutIndex;
+      invoicePayoutAddress = isKaspa
+        ? deriveKaspaPayoutAddressFromXpub(vaultWithKem.payoutXpub!, payoutIndex, kaspaNetwork)
+        : derivePayoutAddressFromXpub(vaultWithKem.payoutXpub!, payoutIndex, bchNetwork);
+      nextPayoutIndex = payoutIndex + 1;
+    }
+    if (!invoicePayoutAddress) {
       throw new Error(
         `Set a ${isKaspa ? 'Kaspa' : 'BCH'} payout xpub or address in Settings & Backup to issue direct invoices.`,
       );
@@ -1650,7 +1650,7 @@ export async function approveRequestFromBrowserVault(
       quantity,
       unitPriceSats: Math.floor(totalPriceSats / quantity),
       amountSats: totalPriceSats,
-      payoutAddress: offerPayoutAddress,
+      payoutAddress: invoicePayoutAddress,
       expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
     };
     const { signature_hex: invSig } = await wasmCrypto.sign(
@@ -1667,7 +1667,7 @@ export async function approveRequestFromBrowserVault(
       request.buyerKemPubkeyHex,
       new TextEncoder().encode(JSON.stringify(signedInvoice)),
     );
-    if (vaultWithKem.payoutXpub) {
+    if (hasValidXpub) {
       saveSellerVault({ ...vaultWithKem, nextPayoutIndex });
     }
     const subBody = {
@@ -1719,6 +1719,9 @@ export async function approveRequestFromBrowserVault(
         bchNetwork,
       );
 
+  // Defer xpub payout address allocation to claim() time so unfunded/spammed escrow offers
+  // never advance nextPayoutIndex or exhaust BIP44 wallet gap limits.
+  const offerPayoutAddress = hasValidXpub ? '' : vaultWithKem.payoutAddress.trim();
   const offerBody = {
     version: 1 as const,
     offerId,
@@ -1769,12 +1772,10 @@ export async function approveRequestFromBrowserVault(
     sellerBchPrivKeyHex: perOfferKey.privateKeyHex,
     sellerBchPubKeyHex: perOfferKey.publicKeyHex,
     payoutAddress: offerPayoutAddress || undefined,
-    payoutIndex,
     createdAt: new Date().toISOString(),
   };
   saveSellerVault({
     ...vaultWithKem,
-    ...(vaultWithKem.payoutXpub ? { nextPayoutIndex } : {}),
     sessions: {
       ...vaultWithKem.sessions,
       [request.requestId]: session,
@@ -1820,6 +1821,62 @@ export async function approveRequestFromBrowserVault(
 function toXOnlyHex(pubkeyHex: string | null | undefined): string {
   const trimmed = (pubkeyHex ?? '').trim();
   return /^[0-9a-f]{66}$/i.test(trimmed) ? trimmed.slice(2) : trimmed;
+}
+
+/**
+ * Resolve the payout address for a funded browser claim, allocating and persisting a fresh xpub
+ * index only once the escrow is confirmed funded (preventing abandoned offers from creating BIP44
+ * gap-limit holes, while staying idempotent across claim retries).
+ */
+function resolveBrowserClaimPayoutAddress(
+  vault: SellerVault,
+  request: LivePurchaseRequest,
+  session: SellerOfferSession,
+  chain: 'bch' | 'kaspa',
+  bchNetwork: BrowserBchNetwork,
+  kaspaNetwork: ReturnType<typeof getActiveKaspaNetwork>,
+): string {
+  const latest = loadSellerVault() ?? vault;
+  let sessionKey = request.requestId;
+  if (!latest.sessions[sessionKey]) {
+    const match = Object.entries(latest.sessions).find(
+      ([, candidate]) =>
+        candidate.offerId === session.offerId ||
+        ((session.hashLockHex?.length ?? 0) > 0 &&
+          candidate.hashLockHex === session.hashLockHex),
+    );
+    if (match) sessionKey = match[0];
+  }
+  const persistedSession = latest.sessions[sessionKey] ?? session;
+  const existingAddress = persistedSession.payoutAddress?.trim() || session.payoutAddress?.trim();
+  if (existingAddress) {
+    return existingAddress;
+  }
+  const activeXpub = latest.payoutXpub || vault.payoutXpub;
+  if (activeXpub && isValidHdXpub(activeXpub)) {
+    const payoutIndex = latest.nextPayoutIndex ?? vault.nextPayoutIndex ?? 0;
+    const derived =
+      chain === 'kaspa'
+        ? deriveKaspaPayoutAddressFromXpub(activeXpub, payoutIndex, kaspaNetwork)
+        : derivePayoutAddressFromXpub(activeXpub, payoutIndex, bchNetwork);
+    const updatedSession: SellerOfferSession = {
+      ...persistedSession,
+      payoutAddress: derived,
+      payoutIndex,
+    };
+    saveSellerVault({
+      ...latest,
+      nextPayoutIndex: payoutIndex + 1,
+      sessions: {
+        ...latest.sessions,
+        [sessionKey]: updatedSession,
+      },
+    });
+    session.payoutAddress = derived;
+    session.payoutIndex = payoutIndex;
+    return derived;
+  }
+  return (latest.payoutAddress || vault.payoutAddress).trim();
 }
 
 /**
@@ -1983,15 +2040,14 @@ async function claimKaspaRequestFromBrowserVault(
     );
   }
 
-  const payoutAddress =
-    session.payoutAddress?.trim() ||
-    (vault.payoutXpub && isValidHdXpub(vault.payoutXpub)
-      ? deriveKaspaPayoutAddressFromXpub(
-          vault.payoutXpub,
-          vault.nextPayoutIndex ?? 0,
-          kaspaNetwork,
-        )
-      : vault.payoutAddress.trim());
+  const payoutAddress = resolveBrowserClaimPayoutAddress(
+    vault,
+    request,
+    session,
+    'kaspa',
+    'chipnet',
+    kaspaNetwork,
+  );
   if (!payoutAddress) {
     throw new Error('Set a Kaspa payout xpub or address in Settings & Backup before claiming.');
   }
@@ -2170,12 +2226,11 @@ export async function claimRequestFromBrowserVault(
       `Preimage for request ${request.requestId.slice(0, 8)}… not found in this browser's seller data.`,
     );
   }
-  const payoutAddress =
-    session.payoutAddress?.trim() ||
-    (vault.payoutXpub && isValidHdXpub(vault.payoutXpub)
-      ? derivePayoutAddressFromXpub(vault.payoutXpub, vault.nextPayoutIndex ?? 0, bchNetwork)
-      : vault.payoutAddress.trim());
-  if (!payoutAddress) {
+  if (
+    !session.payoutAddress?.trim() &&
+    !(vault.payoutXpub && isValidHdXpub(vault.payoutXpub)) &&
+    !vault.payoutAddress.trim()
+  ) {
     throw new Error(
       `Set a ${getActiveChain() === 'kaspa' ? 'Kaspa' : 'BCH'} payout xpub or address in Settings & Backup before claiming.`,
     );
@@ -2216,6 +2271,20 @@ export async function claimRequestFromBrowserVault(
       utxos.length === 0
         ? 'No spendable UTXO found at escrow address (already claimed or refunded).'
         : `Escrow balance (${totalFound} sats) is below required offer price (${session.priceSats} sats).`,
+    );
+  }
+
+  const payoutAddress = resolveBrowserClaimPayoutAddress(
+    vault,
+    request,
+    session,
+    'bch',
+    bchNetwork,
+    getActiveKaspaNetwork(),
+  );
+  if (!payoutAddress) {
+    throw new Error(
+      `Set a ${getActiveChain() === 'kaspa' ? 'Kaspa' : 'BCH'} payout xpub or address in Settings & Backup before claiming.`,
     );
   }
 

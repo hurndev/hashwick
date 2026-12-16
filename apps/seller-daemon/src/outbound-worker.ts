@@ -581,17 +581,17 @@ export class OutboundSellerWorker {
       totalPriceSats = request.offerSats;
     }
     const isKaspa = this.chain === 'kaspa';
-    let offerPayoutAddress = this.opts.payoutAddress;
-    let payoutIndex: number | null = null;
-    if (this.opts.payoutXpub && isValidHdXpub(this.opts.payoutXpub)) {
-      payoutIndex = this.opts.store.allocatePayoutIndex();
-      offerPayoutAddress = isKaspa
-        ? deriveKaspaPayoutAddressFromXpub(this.opts.payoutXpub, payoutIndex, this.kaspaNetwork)
-        : derivePayoutAddressFromXpub(this.opts.payoutXpub, payoutIndex, this.bchNetwork);
-    }
+    const hasValidXpub = Boolean(this.opts.payoutXpub && isValidHdXpub(this.opts.payoutXpub));
 
     // Direct extra-copy invoice path (existing owners already hold K_master -> skip pi_wrap & escrow!)
     if (request.requestKind === 'direct_invoice') {
+      let invoicePayoutAddress = this.opts.payoutAddress;
+      if (hasValidXpub) {
+        const payoutIndex = this.opts.store.allocatePayoutIndex();
+        invoicePayoutAddress = isKaspa
+          ? deriveKaspaPayoutAddressFromXpub(this.opts.payoutXpub!, payoutIndex, this.kaspaNetwork)
+          : derivePayoutAddressFromXpub(this.opts.payoutXpub!, payoutIndex, this.bchNetwork);
+      }
       const invoiceId = randomUUID();
       const invoiceBody: DirectPaymentInvoiceBody = {
         version: 1,
@@ -601,7 +601,7 @@ export class OutboundSellerWorker {
         quantity,
         unitPriceSats: Math.floor(totalPriceSats / quantity),
         amountSats: totalPriceSats,
-        payoutAddress: offerPayoutAddress,
+        payoutAddress: invoicePayoutAddress,
         expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
       };
       const { signature_hex: invSig } = await pqCrypto.sign(
@@ -669,6 +669,9 @@ export class OutboundSellerWorker {
           this.kaspaNetwork,
         )
       : derivePerOfferSellerKeypair(this.opts.sellerBchPrivateKeyHex, offerId, this.bchNetwork);
+    // Escrow offers with an xpub defer payout address derivation until claim() time so
+    // unfunded/abandoned offers never burn BIP44 gap-limit indices or leak cold wallet addresses.
+    const offerPayoutAddress = hasValidXpub ? undefined : this.opts.payoutAddress || undefined;
     // Kaspa offers carry the 64-hex x-only Schnorr key both in the legacy field (for existing
     // buyers) and in an explicit `sellerPubkeyHex` field (for chain-aware buyers).
     type ChainAwareOfferBody = WrappedOfferBody & { sellerPubkeyHex?: string };
@@ -682,7 +685,7 @@ export class OutboundSellerWorker {
       piWrapHex: proven.pi_wrap_hex,
       sellerBchPubkeyHex: perOfferKey.publicKeyHex,
       ...(isKaspa ? { sellerPubkeyHex: perOfferKey.publicKeyHex } : {}),
-      payoutAddress: offerPayoutAddress,
+      ...(offerPayoutAddress ? { payoutAddress: offerPayoutAddress } : {}),
       ...(this.opts.sellerKemEncapsKeyHex
         ? { sellerKemPubkeyHex: this.opts.sellerKemEncapsKeyHex }
         : {}),
@@ -723,8 +726,8 @@ export class OutboundSellerWorker {
       refundTimeoutBlocks,
       sellerBchPrivKeyHex: perOfferKey.privateKeyHex,
       sellerBchPubKeyHex: perOfferKey.publicKeyHex,
-      payoutAddress: offerPayoutAddress,
-      payoutIndex,
+      payoutAddress: offerPayoutAddress ?? null,
+      payoutIndex: null,
     });
 
     const subBody: MailboxOfferSubmissionBody = {
@@ -1200,6 +1203,28 @@ export class OutboundSellerWorker {
   }
 
   /**
+   * Allocate (and persist on the session) a fresh xpub payout address only when a funded escrow is
+   * actually ready to be claimed, preventing unfunded/spammed offers from exhausting BIP44 gap limits.
+   */
+  private resolveClaimPayoutAddress(session: SwapSessionRow): string {
+    if (session.payoutAddress && session.payoutAddress.trim()) {
+      return session.payoutAddress.trim();
+    }
+    if (this.opts.payoutXpub && isValidHdXpub(this.opts.payoutXpub)) {
+      const payoutIndex = this.opts.store.allocatePayoutIndex();
+      const derived =
+        this.chain === 'kaspa'
+          ? deriveKaspaPayoutAddressFromXpub(this.opts.payoutXpub, payoutIndex, this.kaspaNetwork)
+          : derivePayoutAddressFromXpub(this.opts.payoutXpub, payoutIndex, this.bchNetwork);
+      this.opts.store.setSessionPayout(session.offerId, derived, payoutIndex);
+      session.payoutAddress = derived;
+      session.payoutIndex = payoutIndex;
+      return derived;
+    }
+    return this.opts.payoutAddress;
+  }
+
+  /**
    * Verify on-chain BCH escrow safety (0-conf DSProof or 1-conf), broadcast `claim(t)` directly
    * to the seller's per-offer payout address, and report the claim to the indexer mailbox.
    */
@@ -1290,7 +1315,6 @@ export class OutboundSellerWorker {
     }
     const sellerPubkeyHex = session.sellerBchPubKeyHex || this.opts.sellerBchPublicKeyHex;
     const sellerPrivkeyHex = session.sellerBchPrivKeyHex || this.opts.sellerBchPrivateKeyHex;
-    const payoutAddress = session.payoutAddress || this.opts.payoutAddress;
 
     const escrow = createHashLockEscrow(provider, {
       buyerPubkey: buyerPubkeyHex,
@@ -1367,6 +1391,12 @@ export class OutboundSellerWorker {
           }
         }
       }
+    }
+
+    // Allocate xpub payout address only after funding & safety checks pass (zero gap-limit burn).
+    const payoutAddress = this.resolveClaimPayoutAddress(session);
+    if (!payoutAddress) {
+      throw new Error('A BCH payout address or xpub is required to claim escrow funds');
     }
 
     // BCH has no RBF. Never build a replacement transaction for a claim: the default claim fee
@@ -1487,8 +1517,7 @@ export class OutboundSellerWorker {
     }
     const sellerPubkeyHex = session.sellerBchPubKeyHex || this.kaspaRootPublicKeyHex();
     const sellerPrivateKeyHex = session.sellerBchPrivKeyHex || this.kaspaRootPrivateKeyHex();
-    const payoutAddress = session.payoutAddress || this.opts.payoutAddress;
-    if (!payoutAddress) {
+    if (!session.payoutAddress && !this.opts.payoutAddress && !(this.opts.payoutXpub && isValidHdXpub(this.opts.payoutXpub))) {
       throw new Error('A Kaspa payout address is required to claim escrow funds');
     }
 
@@ -1548,6 +1577,11 @@ export class OutboundSellerWorker {
     );
     if (!acceptance.ok) {
       return { status: 'waiting_confirmation', message: acceptance.message };
+    }
+
+    const payoutAddress = this.resolveClaimPayoutAddress(session);
+    if (!payoutAddress) {
+      throw new Error('A Kaspa payout address is required to claim escrow funds');
     }
 
     const buildParams = {
