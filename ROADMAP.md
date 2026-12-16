@@ -29,8 +29,8 @@ This roadmap tracks what is already implemented and the technical milestones pla
    * Ephemeral in-browser testnet wallet with automatic faucet funding and a step-by-step live cryptographic trace (ML-KEM envelope, WASM `pi_wrap` verification, escrow funding, on-chain preimage reveal, local decryption) so users can test a full on-chain swap without external wallet setup.
 3. **Random-sampling anti-grinding hardening:**
    * Increase default micro-slice count `k` to raise grinding cost exponentially.
-   * Surface explicit storefront listing-fee / bond indicators alongside random-sample badges (clearly noting when a `$0`-fee storefront offers best-effort sampling only).
-   * Add optional **unslashable BIP68 time-locked fidelity bonds** so sellers can prove anti-grinding skin-in-the-game without paying high non-refundable listing fees.
+   * Display the exact listing fee paid for each listing directly in clients (web and desktop) alongside random-sample badges, clearly noting when a listing paid `$0` and offers best-effort sampling only.
+   * Add optional **pre-committed, unslashable BIP68 time-locked identity fidelity bonds**: creators can lock collateral to themselves under their `hwk1...` identity before anchoring listings (`bond.confirmHeight < listing.anchorHeight`), and clients display the bond alongside the identity's on-chain `anchored / revealed` history so sellers can deter Sybil grinding without paying large non-refundable listing fees.
 
 ---
 
