@@ -1,12 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   adaptSummaryRow,
+  buildBlobMirrorCandidates,
   claimFaucetLive,
+  fetchBlobWithMirrorsAndResume,
   fetchChainStatus,
   fetchFaucetStatusLive,
   fetchListingByIdLive,
   fetchLiveListings,
   fetchLiveRequests,
+  INDEXER_URL,
   loadCatalogSnapshot,
   prefetchListingById,
   resetPolledFetchCacheForTests,
@@ -364,5 +367,72 @@ describe('faucet client', () => {
     await expect(claimFaucetLive('bchtest:qqaddress')).rejects.toThrow(
       /claim again in 6d 3h 1m/,
     );
+  });
+});
+
+describe('cross-storefront blob mirror resolution', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('tries the active storefront /blobs/<sha256> first and deduplicates explicit mirrors', () => {
+    const sha = 'ab'.repeat(32);
+    const candidates = buildBlobMirrorCandidates(
+      [
+        `https://origin-a.example/blobs/${sha}`,
+        `https://storefront-b.example/blobs/${sha}`,
+        `/blobs/${sha}`,
+        'https://arweave.example/blob',
+      ],
+      sha,
+      'https://storefront-b.example/',
+    );
+    expect(candidates).toEqual([
+      `https://storefront-b.example/blobs/${sha}`,
+      `https://origin-a.example/blobs/${sha}`,
+      'https://arweave.example/blob',
+    ]);
+  });
+
+  it('downloads from the local storefront even when mirrors[] is empty or dead, and falls back to explicit mirrors on local 404', async () => {
+    const payload = new TextEncoder().encode('mirrored-blob-bytes');
+    const digestBuf = await crypto.subtle.digest('SHA-256', payload);
+    const sha = Array.from(new Uint8Array(digestBuf), (b) => b.toString(16).padStart(2, '0')).join('');
+    const localUrl = `${INDEXER_URL.replace(/\/+$/, '')}/blobs/${sha}`;
+    const externalUrl = `https://origin-a.example/blobs/${sha}`;
+
+    // Case 1: local storefront serves the blob even when mirrors[] only points to dead origin-a.
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === localUrl) {
+        if (init?.method === 'HEAD') {
+          return new Response(null, { status: 200, headers: { 'content-length': String(payload.byteLength) } });
+        }
+        return new Response(payload, { status: 200 });
+      }
+      throw new Error('origin-a offline');
+    });
+    const localResult = await fetchBlobWithMirrorsAndResume([externalUrl], sha);
+    expect(localResult.mirrorUrl).toBe(localUrl);
+    expect(localResult.blob.size).toBe(payload.byteLength);
+    fetchSpy.mockRestore();
+
+    // Case 2: local storefront returns 404 -> falls back cleanly to explicit external mirror.
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === localUrl) {
+        return new Response('not found', { status: 404 });
+      }
+      if (url === externalUrl) {
+        if (init?.method === 'HEAD') {
+          return new Response(null, { status: 200, headers: { 'content-length': String(payload.byteLength) } });
+        }
+        return new Response(payload, { status: 200 });
+      }
+      return new Response('unexpected', { status: 500 });
+    });
+    const fallbackResult = await fetchBlobWithMirrorsAndResume([externalUrl], sha);
+    expect(fallbackResult.mirrorUrl).toBe(externalUrl);
+    expect(fallbackResult.blob.size).toBe(payload.byteLength);
   });
 });

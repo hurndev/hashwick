@@ -575,8 +575,11 @@ export async function publishRandomSamplesLive(sampleSet: LiveSignedRandomSample
 function remoteSourceToMedia(
   source: { sha256: string; sizeBytes: number; mimeType: string; mirrors: string[] },
 ): SignedMediaSource {
+  const cleanSha = source.sha256?.trim().toLowerCase() ?? '';
+  const localFallback =
+    /^[0-9a-f]{64}$/.test(cleanSha) ? `${INDEXER_URL.replace(/\/+$/, '')}/blobs/${cleanSha}` : '';
   return {
-    url: source.mirrors[0] ?? '',
+    url: source.mirrors[0] ?? localFallback,
     mimeType: source.mimeType,
     sha256: source.sha256,
     sizeBytes: source.sizeBytes,
@@ -2173,9 +2176,46 @@ export function convertFiatCentsToSats(
 }
 
 /**
- * Download a content-addressed blob trying every mirror in order (storefront, Arweave, custom HTTPS),
- * using HTTP `Range` chunked requests with automatic resume on transient failures, and verifying
- * the final SHA-256 digest before returning.
+ * Build deduplicated download URLs for a content-addressed blob.
+ * When `expectedSha256` is known, tries the current storefront's `/blobs/<sha256>` endpoint first
+ * so listings mirrored verbatim from another storefront stay fast and keep working even if the
+ * original storefront in `mirrors[]` goes offline, then falls back to all explicit `mirrors[]`.
+ */
+export function buildBlobMirrorCandidates(
+  mirrors: string[],
+  expectedSha256?: string,
+  indexerUrl: string = INDEXER_URL,
+): string[] {
+  const base = indexerUrl.replace(/\/+$/, '');
+  const candidates: string[] = [];
+  const pushUnique = (raw: string) => {
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    const normalized =
+      trimmed.startsWith('http://') || trimmed.startsWith('https://')
+        ? trimmed
+        : trimmed.startsWith('/')
+          ? `${base}${trimmed}`
+          : `${base}/${trimmed}`;
+    if (!candidates.includes(normalized)) {
+      candidates.push(normalized);
+    }
+  };
+  const cleanSha = expectedSha256?.trim().toLowerCase() ?? '';
+  if (/^[0-9a-f]{64}$/.test(cleanSha) && base) {
+    pushUnique(`${base}/blobs/${cleanSha}`);
+  }
+  for (const mirror of mirrors) {
+    pushUnique(mirror);
+  }
+  return candidates;
+}
+
+/**
+ * Download a content-addressed blob trying the current storefront (when `expectedSha256` is
+ * present) and every explicit mirror in order (storefront, Arweave, custom HTTPS), using HTTP
+ * `Range` chunked requests with automatic resume on transient failures, and verifying the final
+ * SHA-256 digest before returning.
  */
 export async function fetchBlobWithMirrorsAndResume(
   mirrors: string[],
@@ -2186,7 +2226,7 @@ export async function fetchBlobWithMirrorsAndResume(
     onProgress?: (progress: { loadedBytes: number; totalBytes: number; mirrorUrl: string }) => void;
   },
 ): Promise<{ blob: Blob; mirrorUrl: string }> {
-  const uniqueMirrors = [...new Set(mirrors.map((u) => u.trim()).filter(Boolean))];
+  const uniqueMirrors = buildBlobMirrorCandidates(mirrors, expectedSha256);
   if (uniqueMirrors.length === 0) {
     throw new Error('No download mirrors available for this file.');
   }

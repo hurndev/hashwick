@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { AlertTriangle } from 'lucide-react';
 import type { Category, SignedMediaSource } from '../data/catalog';
+import { buildBlobMirrorCandidates } from '../lib/liveApi';
 
 export type ListingCategory = Exclude<Category, 'All'>;
 
@@ -91,12 +92,15 @@ export const VerifiedCoverArt: React.FC<{
   const [state, setState] = useState<'pending' | 'verified' | 'mismatch' | 'unverified'>(
     'pending',
   );
+  const [verifiedUrl, setVerifiedUrl] = useState<string | null>(null);
   const [timedOut, setTimedOut] = useState(false);
 
   useEffect(() => {
     setState('pending');
+    setVerifiedUrl(null);
     setTimedOut(false);
-    if (!url || !expectedSha) {
+    const candidates = buildBlobMirrorCandidates(url ? [url] : [], expectedSha ?? undefined);
+    if (candidates.length === 0 || !expectedSha) {
       setState('unverified');
       return;
     }
@@ -105,13 +109,26 @@ export const VerifiedCoverArt: React.FC<{
       if (!cancelled) setTimedOut(true);
     }, 10_000);
     void (async () => {
+      let sawMismatch = false;
       try {
-        const res = await fetch(url);
-        if (!res.ok) throw new Error(`cover fetch ${res.status}`);
-        const actual = await sha256HexOf(await res.arrayBuffer());
-        if (!cancelled) setState(actual === expectedSha ? 'verified' : 'mismatch');
-      } catch {
-        if (!cancelled) setState('unverified');
+        for (const candidate of candidates) {
+          try {
+            const res = await fetch(candidate);
+            if (!res.ok) continue;
+            const actual = await sha256HexOf(await res.arrayBuffer());
+            if (actual === expectedSha) {
+              if (!cancelled) {
+                setVerifiedUrl(candidate);
+                setState('verified');
+              }
+              return;
+            }
+            sawMismatch = true;
+          } catch {
+            // Try next candidate mirror (e.g. local storefront -> original mirror)
+          }
+        }
+        if (!cancelled) setState(sawMismatch ? 'mismatch' : 'unverified');
       } finally {
         window.clearTimeout(timer);
       }
@@ -127,8 +144,8 @@ export const VerifiedCoverArt: React.FC<{
   // flash. Only a verified hash swaps in the full-resolution original.
   let imageUrl: string | null = null;
   let thumbSrcSet: string | undefined;
-  if (state === 'verified' && url) {
-    imageUrl = url;
+  if (state === 'verified' && (verifiedUrl || url)) {
+    imageUrl = verifiedUrl ?? url;
   } else if (state !== 'mismatch') {
     if (thumbBase) {
       imageUrl = `${thumbBase}?w=800`;

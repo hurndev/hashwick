@@ -486,6 +486,40 @@ impl StorefrontClient {
     // Blobs
     // -------------------------------------------------------------------------------------
 
+    /// Build deduplicated download URLs for a content-addressed blob, trying this storefront's
+    /// local `/blobs/<sha256>` endpoint first so mirrored listings stay fast and work even when
+    /// the original storefront in `mirrors[]` is offline, then falling through to explicit mirrors.
+    pub fn blob_mirror_candidates(
+        base_url: &str,
+        expected_sha256: &str,
+        mirrors: &[String],
+    ) -> Vec<String> {
+        let base = base_url.trim_end_matches('/');
+        let expected = expected_sha256.trim().to_ascii_lowercase();
+        let mut candidates: Vec<String> = Vec::new();
+        if expected.len() == 64 && expected.bytes().all(|b| b.is_ascii_hexdigit()) && !base.is_empty()
+        {
+            candidates.push(format!("{base}/blobs/{expected}"));
+        }
+        for mirror in mirrors {
+            let mirror = mirror.trim();
+            if mirror.is_empty() {
+                continue;
+            }
+            let candidate = if mirror.starts_with("http://") || mirror.starts_with("https://") {
+                mirror.to_string()
+            } else if mirror.starts_with('/') {
+                format!("{base}{mirror}")
+            } else {
+                format!("{base}/{mirror}")
+            };
+            if !candidates.contains(&candidate) {
+                candidates.push(candidate);
+            }
+        }
+        candidates
+    }
+
     /// Download an encrypted/plaintext blob from mirrors or this storefront, verifying
     /// `SHA256(bytes) == sha256` locally before returning it.
     pub fn download_verified_blob(
@@ -512,27 +546,7 @@ impl StorefrontClient {
             )));
         }
 
-        let mut candidates: Vec<String> = Vec::new();
-        for mirror in mirrors {
-            let mirror = mirror.trim();
-            if mirror.is_empty() {
-                continue;
-            }
-            let candidate = if mirror.starts_with("http://") || mirror.starts_with("https://") {
-                mirror.to_string()
-            } else if mirror.starts_with('/') {
-                format!("{}{}", self.base_url, mirror)
-            } else {
-                format!("{}/{}", self.base_url, mirror)
-            };
-            if !candidates.contains(&candidate) {
-                candidates.push(candidate);
-            }
-        }
-        let fallback = format!("{}/blobs/{}", self.base_url, expected);
-        if !candidates.contains(&fallback) {
-            candidates.push(fallback);
-        }
+        let candidates = Self::blob_mirror_candidates(&self.base_url, &expected, mirrors);
 
         let mut errors: Vec<String> = Vec::new();
         for url in candidates {
@@ -982,7 +996,7 @@ pub fn percent_encode(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::EscrowChainStatus;
+    use super::{EscrowChainStatus, StorefrontClient};
     use serde_json::json;
 
     #[test]
@@ -1020,5 +1034,29 @@ mod tests {
         assert!(status.claim_pending);
         assert_eq!(status.claim_tx_id.as_deref(), Some(claim_tx_id.as_str()));
         assert_eq!(status.preimage_hex.as_deref(), Some(preimage.as_str()));
+    }
+
+    #[test]
+    fn blob_mirror_candidates_prefers_local_storefront_and_deduplicates() {
+        let sha = "ab".repeat(32);
+        let mirrors = vec![
+            format!("https://origin-a.example/blobs/{sha}"),
+            format!("https://storefront-b.example/blobs/{sha}"),
+            format!("/blobs/{sha}"),
+            "https://arweave.example/blob123".to_string(),
+        ];
+        let candidates = StorefrontClient::blob_mirror_candidates(
+            "https://storefront-b.example/",
+            &sha,
+            &mirrors,
+        );
+        assert_eq!(
+            candidates,
+            vec![
+                format!("https://storefront-b.example/blobs/{sha}"),
+                format!("https://origin-a.example/blobs/{sha}"),
+                "https://arweave.example/blob123".to_string(),
+            ]
+        );
     }
 }
