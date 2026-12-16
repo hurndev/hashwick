@@ -18,6 +18,8 @@ export interface DaemonCatalogItem {
 export interface SwapSessionRow {
   offerId: string;
   listingId: string;
+  /** Storefront base URL this swap session belongs to (null on legacy single-storefront rows). */
+  storefrontUrl?: string | null;
   /** Purchase request this session belongs to (persisted so claim tracking can resume). */
   requestId?: string | null;
   preimageTHex: string;
@@ -133,6 +135,7 @@ export class DaemonStore {
     addSessionColumn('claim_funding_confirmations', 'INTEGER');
     addSessionColumn('claim_funding_daa_score', 'INTEGER');
     addSessionColumn('claim_confirmed', 'INTEGER NOT NULL DEFAULT 0');
+    addSessionColumn('storefront_url', 'TEXT');
   }
 
   /** Read the current next BIP32 receive index without advancing it. */
@@ -235,14 +238,15 @@ export class DaemonStore {
     this.db
       .prepare(
         `INSERT INTO sessions (
-          offer_id, listing_id, request_id, preimage_t_hex, hash_lock_hex, wrapped_key_hex,
+          offer_id, listing_id, storefront_url, request_id, preimage_t_hex, hash_lock_hex, wrapped_key_hex,
           price_sats, refund_timeout_blocks, seller_bch_privkey_hex, seller_bch_pubkey_hex,
           payout_address, payout_index, status, claim_txid, claim_tx_hex, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'offered', NULL, NULL, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'offered', NULL, NULL, ?)`,
       )
       .run(
         row.offerId,
         row.listingId,
+        row.storefrontUrl ? row.storefrontUrl.replace(/\/+$/, '') : null,
         row.requestId ?? null,
         row.preimageTHex,
         row.hashLockHex,
@@ -277,6 +281,7 @@ export class DaemonStore {
     return {
       offerId: String(row.offer_id),
       listingId: String(row.listing_id),
+      storefrontUrl: row.storefront_url ? String(row.storefront_url) : null,
       requestId: row.request_id ? String(row.request_id) : null,
       preimageTHex: String(row.preimage_t_hex),
       hashLockHex: String(row.hash_lock_hex),
@@ -354,16 +359,31 @@ export class DaemonStore {
       .run(...values);
   }
 
-  /** Sessions whose claim may still need rebroadcasting or an indexer report retry. */
-  listClaimSessions(): SwapSessionRow[] {
-    const rows = this.db
-      .prepare(
-        `SELECT * FROM sessions
-         WHERE status = 'claimed' AND claim_confirmed = 0
-           AND claim_txid IS NOT NULL AND claim_tx_hex IS NOT NULL
-         ORDER BY created_at ASC`,
-      )
-      .all() as Array<Record<string, unknown>>;
+  /**
+   * Sessions whose claim may still need rebroadcasting or an indexer report retry.
+   * When `storefrontUrl` is provided, scopes results to that storefront plus legacy null-URL rows
+   * so multiple workers sharing one `DaemonStore` never report each other's claims to the wrong relay.
+   */
+  listClaimSessions(storefrontUrl?: string): SwapSessionRow[] {
+    const normalizedUrl = storefrontUrl?.trim().replace(/\/+$/, '');
+    const rows = normalizedUrl
+      ? (this.db
+          .prepare(
+            `SELECT * FROM sessions
+             WHERE status = 'claimed' AND claim_confirmed = 0
+               AND claim_txid IS NOT NULL AND claim_tx_hex IS NOT NULL
+               AND (storefront_url IS NULL OR storefront_url = ?)
+             ORDER BY created_at ASC`,
+          )
+          .all(normalizedUrl) as Array<Record<string, unknown>>)
+      : (this.db
+          .prepare(
+            `SELECT * FROM sessions
+             WHERE status = 'claimed' AND claim_confirmed = 0
+               AND claim_txid IS NOT NULL AND claim_tx_hex IS NOT NULL
+             ORDER BY created_at ASC`,
+          )
+          .all() as Array<Record<string, unknown>>);
     return rows.map((row) => this.mapSession(row));
   }
 }

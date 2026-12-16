@@ -16,7 +16,7 @@ import {
   type ZeroConfElectrumClient,
 } from '@hashwick/contracts';
 import { DaemonStore, type DaemonCatalogItem } from './store.js';
-import { OutboundSellerWorker } from './outbound-worker.js';
+import { OutboundSellerWorker, parseStorefrontUrls } from './outbound-worker.js';
 
 interface SavedDaemonConfig {
   createdAt: string;
@@ -69,7 +69,11 @@ interface ImportedSellerVault {
   catalog?: Record<string, ImportedCatalogEntry> | ImportedCatalogEntry[];
 }
 
-const indexerUrl = process.env.HASHWICK_INDEXER_URL ?? 'http://127.0.0.1:4787';
+const indexerUrls = parseStorefrontUrls({
+  argv: process.argv.slice(2),
+  envUrls: process.env.HASHWICK_INDEXER_URLS,
+  envUrl: process.env.HASHWICK_INDEXER_URL,
+});
 const electrumHost = process.env.HASHWICK_ELECTRUM_HOST?.trim();
 const defaultMode = process.env.HASHWICK_DELIVERY_MODE === 'next-block' ? 'next-block' : 'instant';
 
@@ -112,25 +116,39 @@ async function detectChainAndNetwork(): Promise<{
     rawChain === 'bch' || rawChain === 'kaspa' ? rawChain : undefined;
   let indexerNetwork: HashwickNetwork | undefined;
 
-  try {
-    const res = await fetch(`${indexerUrl}/api/indexer-info`, {
-      signal: AbortSignal.timeout(5_000),
-    });
-    if (res.ok) {
+  for (const url of indexerUrls) {
+    try {
+      const res = await fetch(`${url}/api/indexer-info`, {
+        signal: AbortSignal.timeout(5_000),
+      });
+      if (!res.ok) continue;
       const info = (await res.json()) as { chain?: string; network?: string };
-      if (!detectedChain && (info.chain === 'bch' || info.chain === 'kaspa')) {
-        detectedChain = info.chain;
-      }
-      if (
+      const remoteChain =
+        info.chain === 'bch' || info.chain === 'kaspa' ? info.chain : undefined;
+      const remoteNetwork =
         info.network === 'chipnet' ||
         info.network === 'testnet-10' ||
         info.network === 'mainnet'
-      ) {
-        indexerNetwork = info.network;
+          ? info.network
+          : undefined;
+      if (detectedChain && remoteChain && detectedChain !== remoteChain) {
+        throw new Error(
+          `Storefront ${url} is on chain "${remoteChain}", which conflicts with "${detectedChain}". Run one daemon per chain.`,
+        );
       }
+      if (indexerNetwork && remoteNetwork && indexerNetwork !== remoteNetwork) {
+        throw new Error(
+          `Storefront ${url} is on network "${remoteNetwork}", which conflicts with "${indexerNetwork}". Run one daemon per network.`,
+        );
+      }
+      if (!detectedChain && remoteChain) detectedChain = remoteChain;
+      if (!indexerNetwork && remoteNetwork) indexerNetwork = remoteNetwork;
+    } catch (err) {
+      if (err instanceof Error && err.message.includes('conflicts with')) {
+        throw err;
+      }
+      // Offline indexer discovery: keep trying other storefronts or fall back to env defaults.
     }
-  } catch {
-    // Offline indexer discovery: fall back to explicit env vars / defaults.
   }
 
   const resolvedChain = detectedChain ?? 'bch';
@@ -384,9 +402,10 @@ async function main() {
     store.upsertCatalogItem(item);
   }
 
+  const sharedStore = indexerUrls.length > 1;
   const commonOptions = {
-    indexerUrl,
     store,
+    sharedStore,
     creatorId: cfg.creatorIdentity.creator_id,
     creatorPublicKeyHex: cfg.creatorIdentity.public_key_hex,
     creatorSecretKeyHex: cfg.creatorIdentity.secret_key_hex,
@@ -417,7 +436,7 @@ async function main() {
     ),
   } as const;
 
-  let worker: OutboundSellerWorker;
+  let workers: OutboundSellerWorker[];
   if (chain === 'kaspa') {
     const kaspaNetwork: KaspaNetwork = network === 'mainnet' ? 'mainnet' : 'testnet-10';
     if (cfg.payoutAddress && !isValidKaspaAddress(cfg.payoutAddress, kaspaNetwork)) {
@@ -454,16 +473,20 @@ async function main() {
       network: kaspaNetwork,
       baseUrl: process.env.HASHWICK_KASPA_API_URL?.trim() || undefined,
     });
-    worker = new OutboundSellerWorker({
-      ...commonOptions,
-      chain: 'kaspa',
-      network: kaspaNetwork,
-      kaspaClient,
-      sellerBchPrivateKeyHex: bchKey.privateKeyHex,
-      sellerBchPublicKeyHex: bchKey.publicKeyHex,
-      sellerKaspaPrivateKeyHex: sellerKaspa.privateKeyHex,
-      sellerKaspaPublicKeyHex: sellerKaspa.publicKeyHex,
-    });
+    workers = indexerUrls.map(
+      (url) =>
+        new OutboundSellerWorker({
+          ...commonOptions,
+          indexerUrl: url,
+          chain: 'kaspa',
+          network: kaspaNetwork,
+          kaspaClient,
+          sellerBchPrivateKeyHex: bchKey.privateKeyHex,
+          sellerBchPublicKeyHex: bchKey.publicKeyHex,
+          sellerKaspaPrivateKeyHex: sellerKaspa.privateKeyHex,
+          sellerKaspaPublicKeyHex: sellerKaspa.publicKeyHex,
+        }),
+    );
   } else {
     const bchNetwork: BchNetwork = network === 'mainnet' ? 'mainnet' : 'chipnet';
     const provider = new ElectrumNetworkProvider(
@@ -479,24 +502,30 @@ async function main() {
         return provider.performRequest(method, ...(params as Array<string | number | boolean>));
       },
     };
-    worker = new OutboundSellerWorker({
-      ...commonOptions,
-      chain: 'bch',
-      provider,
-      electrumClient,
-      dsProofWaitMs: Number(process.env.HASHWICK_DSPROOF_WAIT_MS ?? 3500),
-      sellerBchPrivateKeyHex: sellerHot.privateKeyHex,
-      sellerBchPublicKeyHex: sellerHot.publicKeyHex,
-      network: bchNetwork,
-    });
+    workers = indexerUrls.map(
+      (url) =>
+        new OutboundSellerWorker({
+          ...commonOptions,
+          indexerUrl: url,
+          chain: 'bch',
+          provider,
+          electrumClient,
+          dsProofWaitMs: Number(process.env.HASHWICK_DSPROOF_WAIT_MS ?? 3500),
+          sellerBchPrivateKeyHex: sellerHot.privateKeyHex,
+          sellerBchPublicKeyHex: sellerHot.publicKeyHex,
+          network: bchNetwork,
+        }),
+    );
   }
 
-  await worker.start();
+  await Promise.all(workers.map((worker) => worker.start()));
 
   console.log(
     `Hashwick Lightweight Outbound Seller Server (${chain} · ${network}) connected`,
   );
-  console.log(`  Indexer Mailbox: ${indexerUrl} (outbound-only · zero port forwarding)`);
+  console.log(
+    `  Indexer Mailbox${indexerUrls.length > 1 ? 'es' : ''}: ${indexerUrls.join(', ')} (outbound-only · zero port forwarding)`,
+  );
   console.log(
     `  Identity Source: ${
       loaded.source === 'phrase'
@@ -510,11 +539,11 @@ async function main() {
   console.log('  Auto-sync:       enabled (new listings picked up automatically)');
   console.log(`  Delivery Mode:   ${defaultMode} (reverts to Manual automatically on stop)`);
   console.log(`  PQ Creator ID:   ${cfg.creatorIdentity.creator_id}`);
-  console.log(`  Cold Payout:     ${cfg.payoutAddress}`);
+  console.log(`  Cold Payout:     ${cfg.payoutXpub ? 'HD xpub (claim-time sequential)' : cfg.payoutAddress}`);
 
   const shutdown = async () => {
     console.log('\nStopping outbound seller server (reverting listings to Manual)…');
-    await worker.stop();
+    await Promise.all(workers.map((worker) => worker.stop()));
     store.close();
     process.exit(0);
   };

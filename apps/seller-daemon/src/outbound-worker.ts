@@ -79,9 +79,59 @@ export function resolveKaspaRefundTimeoutDaa(
   return KASPA_DEFAULT_REFUND_TIMEOUT_DAA;
 }
 
+/**
+ * Parse one or more storefront URLs from `--indexer`/`--storefront` flags,
+ * `HASHWICK_INDEXER_URLS` (comma/whitespace-separated), or legacy `HASHWICK_INDEXER_URL`.
+ */
+export function parseStorefrontUrls(opts: {
+  argv?: string[];
+  envUrls?: string;
+  envUrl?: string;
+}): string[] {
+  const raw: string[] = [];
+  const argv = opts.argv ?? [];
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--indexer' || arg === '--storefront') {
+      const next = argv[i + 1];
+      if (!next) {
+        throw new Error(`${arg} requires a storefront URL`);
+      }
+      raw.push(...next.split(/[\s,]+/));
+      i += 1;
+    } else if (arg.startsWith('--indexer=') || arg.startsWith('--storefront=')) {
+      raw.push(...arg.split('=').slice(1).join('=').split(/[\s,]+/));
+    }
+  }
+  if (raw.length === 0 && opts.envUrls?.trim()) {
+    raw.push(...opts.envUrls.split(/[\s,]+/));
+  }
+  if (raw.length === 0) {
+    raw.push(...(opts.envUrl ?? 'http://127.0.0.1:4787').split(/[\s,]+/));
+  }
+  const seen = new Set<string>();
+  const normalized: string[] = [];
+  for (const entry of raw) {
+    const clean = entry.trim().replace(/\/+$/, '');
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    normalized.push(clean);
+  }
+  if (normalized.length === 0) {
+    return ['http://127.0.0.1:4787'];
+  }
+  return normalized;
+}
+
 export interface OutboundSellerWorkerOptions {
   indexerUrl: string;
   store: DaemonStore;
+  /**
+   * Set to `true` when multiple `OutboundSellerWorker` instances share one `DaemonStore` across
+   * different storefronts. Keeps heartbeats scoped to listings present on this storefront and
+   * prevents one storefront delisting a mirrored item from deleting it from the shared catalog.
+   */
+  sharedStore?: boolean;
   /** BCH chain provider. Required for `chain === 'bch'`; unused in Kaspa mode. */
   provider?: NetworkProvider;
   /** Kaspa REST client used when `chain === 'kaspa'`. */
@@ -186,12 +236,19 @@ export class OutboundSellerWorker {
   private readonly presenceClientId = `daemon-${randomUUID()}`;
   /** Listings this worker discovered from the indexer (safe to prune when they disappear). */
   private readonly autoSyncedIds = new Set<string>();
+  /** Listings currently active on THIS storefront (used to scope heartbeats in multi-storefront mode). */
+  private readonly storefrontListingIds = new Set<string>();
+  private hasSyncedStorefrontCatalog = false;
   private catalogSyncInFlight: Promise<{ added: number; updated: number; removed: number }> | null =
     null;
   private cachedRates: { bchPerCurrency: Record<FiatCurrencyCode, number>; fetchedAtMs: number } | null =
     null;
 
   constructor(private readonly opts: OutboundSellerWorkerOptions) {}
+
+  private get storefrontUrl(): string {
+    return this.opts.indexerUrl.trim().replace(/\/+$/, '');
+  }
 
   private get chain(): HashwickChain {
     return this.opts.chain ?? 'bch';
@@ -267,10 +324,13 @@ export class OutboundSellerWorker {
   }
 
   private getAutoListingIds(): string[] {
-    return this.opts.store
-      .listCatalogItems()
-      .map((item) => item.listingId)
-      .filter((id) => (this.opts.autoListingFilter ? this.opts.autoListingFilter(id) : true));
+    const candidateIds =
+      this.opts.sharedStore && this.hasSyncedStorefrontCatalog
+        ? Array.from(this.storefrontListingIds)
+        : this.opts.store.listCatalogItems().map((item) => item.listingId);
+    return candidateIds.filter((id) =>
+      this.opts.autoListingFilter ? this.opts.autoListingFilter(id) : true,
+    );
   }
 
   /**
@@ -344,6 +404,12 @@ export class OutboundSellerWorker {
       if (!/^[0-9a-f]{64}$/.test(commitment)) continue;
 
       const existing = this.opts.store.getCatalogItem(body.listingId);
+      // In multi-storefront mode, avoid overwriting a newer revision already synced from another storefront.
+      if (this.opts.sharedStore && existing && body.revision < existing.revision) {
+        seenIds.add(body.listingId);
+        this.autoSyncedIds.add(body.listingId);
+        continue;
+      }
       let kMasterHex: string | null = null;
 
       // Preserve pre-existing random-key listings already exported to this device.
@@ -413,17 +479,38 @@ export class OutboundSellerWorker {
       this.autoSyncedIds.add(body.listingId);
     }
 
-    // Only prune items this worker itself discovered. Manually seeded local catalog entries
-    // (and listings not yet visible on the indexer) are never deleted implicitly.
-    for (const item of this.opts.store.listCatalogItems()) {
-      if (seenIds.has(item.listingId)) continue;
-      if (!this.autoSyncedIds.has(item.listingId)) continue;
-      this.opts.store.removeCatalogItem(item.listingId);
-      this.autoSyncedIds.delete(item.listingId);
-      result.removed += 1;
+    const prevStorefrontIds = new Set(this.storefrontListingIds);
+    this.storefrontListingIds.clear();
+    for (const id of seenIds) {
+      this.storefrontListingIds.add(id);
+    }
+    this.hasSyncedStorefrontCatalog = true;
+
+    let storefrontRemoved = 0;
+    for (const id of prevStorefrontIds) {
+      if (!seenIds.has(id)) storefrontRemoved += 1;
     }
 
-    if (result.added > 0 || result.updated > 0 || result.removed > 0) {
+    // Only prune shared catalog rows in single-storefront mode; in multi-storefront mode another
+    // storefront may still actively serve a mirrored listing that was delisted here.
+    if (!this.opts.sharedStore) {
+      for (const item of this.opts.store.listCatalogItems()) {
+        if (seenIds.has(item.listingId)) continue;
+        if (!this.autoSyncedIds.has(item.listingId)) continue;
+        this.opts.store.removeCatalogItem(item.listingId);
+        this.autoSyncedIds.delete(item.listingId);
+        result.removed += 1;
+      }
+    } else {
+      for (const id of Array.from(this.autoSyncedIds)) {
+        if (!seenIds.has(id)) {
+          this.autoSyncedIds.delete(id);
+          result.removed += 1;
+        }
+      }
+    }
+
+    if (result.added > 0 || result.updated > 0 || result.removed > 0 || storefrontRemoved > 0) {
       await this.sendHeartbeat(false).catch(() => {});
     }
     return result;
@@ -718,6 +805,7 @@ export class OutboundSellerWorker {
     this.opts.store.createSession({
       offerId,
       listingId: item.listingId,
+      storefrontUrl: this.storefrontUrl,
       requestId: request.requestId,
       preimageTHex: proven.preimage_t_hex,
       hashLockHex: proven.h_t_hex,
@@ -893,7 +981,7 @@ export class OutboundSellerWorker {
 
   /** Restore claim tracking from the daemon store after a restart. */
   async resumeClaimTracking(): Promise<void> {
-    for (const session of this.opts.store.listClaimSessions()) {
+    for (const session of this.opts.store.listClaimSessions(this.storefrontUrl)) {
       if (!session.requestId || !session.claimTxId || !session.claimTxHex) continue;
       const request = session.claimReported
         ? null
